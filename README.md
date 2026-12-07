@@ -96,6 +96,21 @@ A atualização manual permanece desativada por padrão. Se for habilitada futur
 
 **A chave privada de assinatura nunca deve ser adicionada ao repositório.**
 
+## Compatibilidade com Microsoft Surface Go
+
+O FerOS foi testado em um Microsoft Surface Go, com desenvolvimento e integração de drivers específicos para o dispositivo.
+
+Recursos funcionais testados:
+
+- Tela sensível ao toque (touchscreen).
+- Sensor de rotação da tela.
+- Botões físicos do dispositivo.
+- Controle de brilho da tela.
+- Gráficos Intel.
+- Rede sem fio (Wi-Fi).
+
+A disponibilidade e o funcionamento dos recursos podem variar conforme o modelo e a revisão do hardware do Surface Go.
+
 ---
 
 # Capturas de tela
@@ -116,8 +131,6 @@ Conheça a interface gráfica e alguns dos aplicativos disponíveis no FerOS.
 
 ![Calculadora](FerOS-Public-Release/screenshots/calculadora.png)
 
-![Layout da calculadora](FerOS-Public-Release/screenshots/layoult%20calculadora%20.png)
-
 ![Relógio](FerOS-Public-Release/screenshots/relogio.png)
 
 ![Música](FerOS-Public-Release/screenshots/music.png)
@@ -128,8 +141,4 @@ Conheça a interface gráfica e alguns dos aplicativos disponíveis no FerOS.
 
 ![Instalador do FerOS](FerOS-Public-Release/screenshots/instalador.png)
 
-## Outras capturas
-
-![Captura do sistema](FerOS-Public-Release/screenshots/fb0vm9mi2ozc1.png)
-
-![Captura AliExpress](FerOS-Public-Release/screenshots/Screenshot_20261126-214950.AliExpress.png)
+ 
