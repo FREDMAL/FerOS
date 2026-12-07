@@ -1,0 +1,3 @@
+# o .cargo/config.toml da raiz forca o alvo bare-metal; o fuzzer roda no host
+[build]
+target = "x86_64-unknown-linux-gnu"

@@ -1,0 +1,20 @@
+FerOS C3.139 — relatório de validação
+=====================================
+
+[PASS] C3.138 architecture: 12 contratos/11 namespaces.
+[PASS] C3.139 Team/Thread: 18 verificações estáticas.
+[PASS] C3.134 existing threads: 21 contratos.
+[PASS] C3.135 fine-grained locks: 18 contratos.
+[PASS] C3.131 priority: 21 contratos.
+[PASS] Build inputs: 15/15 verificações.
+
+Preservação por hash em relação à base C3.138:
+[OK] kernel/src/Ps/process.rs inalterado.
+[OK] kernel/src/Ke/sched.rs inalterado.
+[OK] kernel/src/HAL/trap.S inalterado.
+
+Toolchain:
+[PENDENTE] rustc/cargo ausentes no ambiente de edição; não foi possível executar cargo test,
+build bare-metal, geração da ISO ou boot QEMU.
+
+As verificações aprovadas são contratos estáticos e não substituem compilação nem teste em hardware.

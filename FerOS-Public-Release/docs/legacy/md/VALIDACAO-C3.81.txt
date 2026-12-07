@@ -1,0 +1,15 @@
+Fer C3.81 — validacao da auditoria GPIO/ACPI
+
+PASS: scripts/test-c381-gpio-audit.py (11/11 verificacoes estruturais)
+PASS: scripts/test-c380-touch-cadence.py (9/9 verificacoes estruturais da cadencia C3.80)
+PASS: scripts/test-c3-contracts.py (60/60 contratos)
+
+BLOCKED: cargo test / compilacao Rust / ISO — cargo e rustc indisponiveis neste ambiente.
+BLOCKED: QEMU E2E — qemu-system-x86_64 indisponivel neste ambiente.
+PENDING: teste fisico da C3.81 no Surface Go.
+
+Escopo C3.81:
+- Inventario somente de leitura de descritores GPIO em DSDT/SSDT/PSDT.
+- GpioInt e classificado como candidato, nao como prova de linha do touchscreen.
+- Nenhuma escrita GPIO/MMIO; nenhuma ativacao SCI/GPE/IRQ/APIC.
+- Polling adaptativo C3.80 preservado como caminho funcional.

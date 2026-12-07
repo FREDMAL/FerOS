@@ -1,0 +1,23 @@
+[package]
+name = "fer-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+arch-x86_64 = []
+arch-aarch64 = []
+arch-arm32 = []
+
+[dependencies]
+fer-abi.workspace = true
+fer-cap.workspace = true
+fer-ipc.workspace = true
+
+[dev-dependencies]
+# C17: o teste de compatibilidade monta com o NextFS do kernel o volume que o Instalador (Ring 3) formata
+fer-install = { path = "../sdk/fer-install" }

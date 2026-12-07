@@ -1,0 +1,13 @@
+[package]
+name = "fer-window"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "fer-window — servidor de janelas do FerOS (legado: appserver, modelo BeOS): janelas, pilha, recorte por regioes, abas nas bordas e empilhamento por abas, dano, compositor e protocolo por portas. Logica pura testada no host; cliente BWindow com a feature rt"
+
+[features]
+default = []
+rt = ["dep:fer-rt"]
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"], optional = true }

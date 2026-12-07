@@ -1,0 +1,7 @@
+[toolchain]
+channel = "stable"
+# rust-src: o kernel (x86_64-unknown-none) e o userland (alvo próprio
+# x86_64-fer-user.json) são compilados com -Z build-std; com stable os scripts
+# de tools/build ligam RUSTC_BOOTSTRAP=1. Para usar nightly: FER_TOOLCHAIN=nightly.
+components = ["rustfmt", "clippy", "rust-src"]
+profile = "minimal"

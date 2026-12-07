@@ -1,0 +1,6 @@
+//! Escalonamento SMP. `policy` é a implementação única do scheduler atual.
+pub(crate) use crate::smp as topology;
+#[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+pub(crate) use crate::sched as policy;
+#[cfg(all(feature = "baremetal", target_os = "none"))]
+pub(crate) use crate::smp_hw as hardware;

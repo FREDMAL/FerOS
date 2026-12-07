@@ -1,0 +1,8 @@
+[package]
+name = "gpucore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Video Intel Gen9 (HD 615 do Surface Go) em Ring 3: diagnostico dos registradores e, desde a C3.173, o driver de exibicao (AUX/eDP, EDID, treinamento do enlace, modeset, troca de resolucao, energia do painel). Logica pura, testada no host contra um simulador"
+
+[dependencies]

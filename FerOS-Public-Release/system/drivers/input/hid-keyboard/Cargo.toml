@@ -1,0 +1,6 @@
+[package]
+name = "fer-keyboard-driver"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Driver keyboard do Fer para o Surface Go (logica pura, testada no host; sem acesso a hardware real ainda)"

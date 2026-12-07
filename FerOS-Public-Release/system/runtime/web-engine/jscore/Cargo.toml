@@ -1,0 +1,9 @@
+[package]
+name = "jscore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Motor JavaScript do navegador do Fer (léxico, parser, interpretador, objetos nativos e DOM), no_std, testado no host"
+
+[dependencies]
+libm = "0.2"

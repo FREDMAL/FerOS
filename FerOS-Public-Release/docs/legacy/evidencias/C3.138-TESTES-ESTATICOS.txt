@@ -1,0 +1,12 @@
+FerOS C3.138 — evidências de validação estática
+===============================================
+
+make test-c3-contracts: PASSOU (exit 0).
+Inclui 12 verificações específicas C3.138, a suíte unittest com 60 testes,
+e os contratos estáticos das etapas C3.82–C3.135.1.
+
+make c3-build-inputs: PASSOU (15/15 verificações).
+
+Não executado: cargo test, build bare-metal, geração de ISO e boot QEMU.
+Motivo: rustc e cargo não estão instalados no ambiente de edição.
+A validação estática não substitui compilação nem teste de hardware.

@@ -1,0 +1,7 @@
+[BOOT] modo instalado, slot A; 9 modulo(s) do GRUB
+[DISK] modulo 'disk' 31889 bytes; iniciando o driver em Ring 3...
+[disk-svc] sem disco ATA (codigo 1)
+[disk-svc] NVMe 0020: 'QEMU NVMe Ctrl' ns 1 blocos de 512 B, 4194304 setores
+[DISK] driver Ring 3 pid 1 (caps 0x11c0) subiu em 26 ms; discos: NVMe 
+[DISK] disco 2 (NVMe): 4194304 setores (2048 MiB), modelo 'QEMU NVMe Ctrl'
+[NEXTFS] particao FerOS (GPT) montada: setores 616448..649216 do disco 2.

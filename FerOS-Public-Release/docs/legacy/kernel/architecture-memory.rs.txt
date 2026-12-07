@@ -1,0 +1,7 @@
+//! Memória física/virtual, paginação e acesso validado ao espaço de usuário.
+pub(crate) use crate::frames;
+#[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+pub(crate) use crate::{paging, uaccess};
+#[cfg(all(feature = "baremetal", target_os = "none"))]
+pub(crate) use crate::mm as kernel_manager;
+// Areas e pools de superfícies multimídia ainda precisam de API própria.

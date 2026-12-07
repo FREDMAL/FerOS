@@ -1,0 +1,3 @@
+//! Diagnóstico, benchmarks e autotestes.
+#[cfg(all(feature = "baremetal", target_os = "none"))]
+pub(crate) use crate::{benchmark, selftest};

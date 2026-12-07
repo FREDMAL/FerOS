@@ -1,0 +1,13 @@
+[package]
+name = "fer-mediagraph"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "fer-mediagraph — grafo de mídia do FerOS (legado: mediakit, modelo BeOS): grafo de nos, grupos de buffers em areas, fila temporizada, relogio de midia com drift, latencia e descarte. Logica pura testada no host; adaptadores para portas/areas/fontes de tempo do kernel com a feature rt"
+
+[features]
+default = []
+rt = ["dep:fer-rt"]
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"], optional = true }

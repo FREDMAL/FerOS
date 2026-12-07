@@ -1,0 +1,20 @@
+Fer C3.80 — validacao desta etapa
+
+PASS: scripts/test-c380-touch-cadence.py (9/9 verificacoes estruturais)
+PASS: scripts/test-c3-contracts.py (60/60)
+PASS: scripts/test-c372-contracts.py (4/4)
+PASS: scripts/test-c373-contracts.py (3/3)
+PASS: scripts/test-c374-contracts.py (3/3)
+PASS: scripts/test-c375-contracts.py (6/6)
+PASS: scripts/test-c376-contracts.py (5/5)
+PASS: scripts/test-c377-contracts.py (6/6)
+PASS: scripts/test-compare-h1.py (7/7)
+PASS: scripts/test-h1-contracts.py (8/8)
+PASS: Python syntax check of project scripts
+PASS: ZIP input integrity
+
+BLOCKED: test-gui.py / QEMU E2E — qemu-system-x86_64 unavailable.
+BLOCKED: cargo test / Rust compilation / ISO — cargo, rustc, rustup, grub-mkrescue and xorriso unavailable.
+PENDING: Surface Go hardware retest after C3.80. Expected idle poll rate is a target (about 50/s), not yet a measured result.
+
+Safety: no IRQ/SCI/GPIO activation, no DMA/VT-d activation, no memory-map changes, and no driver replacement.

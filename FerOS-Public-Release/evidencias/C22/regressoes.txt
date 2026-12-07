@@ -1,0 +1,114 @@
+FerOS C22 — regressões (2026-12-04 17:55, QEMU, toolchain stable). Nada disto rodou no Surface Go.
+
+== Resumo (build final)
+make iso: rc=0, avisos=0
+make test: 1570 ok, 0 falhas, avisos=0
+contratos: OK: 6 contratos
+test-qemu rc=0
+test-gui rc=0
+test-freeze rc=0
+test-disk-batch rc=0
+test-iommu rc=0
+test-selfheal rc=0
+test-install rc=0
+validate: Resultado: 18/18 verificações OK; 0 falha(s).
+
+== make test-selfheal
+python3 tools/qemu/test-selfheal.py
+== ISO de teste: build/selfheal/teste.iso (fer.test.disk_crash=400 fer.test.crash=acpi,net,usb,audio,input)
+  ok: driver de disco: caiu de proposito e o kernel o recriou (4 ms)
+  ok: a queda foi a do teste (pedido 400)
+  ok: autotestes do kernel todos ok DEPOIS da queda do disco: [FER] SELFTEST COMPLETE: 78/78
+  ok: a interface subiu
+  ok: acpi-svc lancado pela interface (bateria e botoes fora dela)
+  ok: a interface respondeu a todos os 41 pulsos durante as quedas (0 sem resposta)
+  ok: acpi-svc caiu e foi recriado em 110 ms
+  ok: o acpi-svc recriado subiu de novo
+  ok: net-svc caiu e foi recriado em 105 ms
+  ok: o net-svc recriado subiu de novo
+  ok: a rede recriada pegou IP de novo (DHCP)
+  ok: usb-svc lancado pela interface (driver USB fora dela)
+  ok: o usb-svc achou o pendrive
+  ok: usb-svc caiu e foi recriado em 410 ms
+  ok: o pendrive voltou depois da queda (montado de novo pelo usb-svc recriado)
+  ok: a interface listou o pendrive e leu o LEIAME.TXT pelo usb-svc antes e depois da queda (2 vez(es))
+  ok: a interface gravou 300 KiB no pendrive pelo usb-svc e leu de volta igual (2 vez(es))
+  ok: audio-svc lancado pela interface (som fora dela)
+  ok: o audio-svc ligou o HD Audio
+  ok: audio-svc caiu e foi recriado em 110 ms
+  ok: o audio-svc recriado ligou o som de novo
+  ok: a musica tocou pelo audio-svc (fluxo pela area compartilhada) antes e depois da queda: posicoes [0.1, 0.18] s
+  ok: input-svc lancado pela interface (toque e sensor fora dela)
+  ok: input-svc caiu e foi recriado em 938 ms
+  ok: o input-svc recriado subiu de novo
+  ok: a interface responde no fim
+  ok: a interface nunca caiu (o kernel nao precisou recria-la)
+  ok: sem PANIC
+== travadas do laco da interface depois do primeiro quadro: 0; pior 0 ms
+
+AUTO-RECUPERACAO: TUDO OK
+
+== make test-disk-batch
+python3 tools/qemu/test-disk-batch.py
+== boot 'um-setor' fer.disk.batch=1
+  ok: um-setor: autotestes do kernel SELFTEST COMPLETE: 78/78
+  ok: um-setor: arquivo de 6 MiB em 5207 ms
+  um-setor: 26657 idas ao driver, 26657 setores (1.0 por ida)
+== boot 'lote' (padrao)
+  ok: lote: autotestes do kernel SELFTEST COMPLETE: 78/78
+  ok: lote: arquivo de 6 MiB em 3734 ms
+  lote: 3617 idas ao driver, 26657 setores (7.4 por ida)
+  ok: o lote leva 7.4 setores por ida (mais de 4)
+  ok: arquivo de 6 MiB: 5207 ms -> 3734 ms (29% menos)
+== idas ao driver: 26657 -> 3617
+
+DISCO EM LOTE: TUDO OK
+
+== make test-iommu
+python3 tools/qemu/test-iommu.py
+  ok: o kernel leu a DMAR: [IOMMU] DMAR: 1 unidade(s) VT-d, 7 dispositivo
+  ok: o video (00:02.0) aparece no escopo da unidade
+  ok: a traducao continua desligada (so leitura nesta etapa)
+  ok: autotestes do kernel na q35 com IOMMU: SELFTEST COMPLETE: 76/76
+  ok: sem PANIC
+
+IOMMU: TUDO OK
+
+[IOMMU] DMAR: 1 unidade(s) VT-d, 7 dispositivo(s) com unidade propria, 0 regiao(oes) RMRR, enderecos de 39 bits, remapeamento de interrupcoes pedido
+[IOMMU]   unidade em 0xfed90000 segmento 0 (7 escopo(s))
+[IOMMU]   ff:00.0 IOAPIC -> unidade 0
+[IOMMU]   00:00.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:01.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:02.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:1f.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:1f.2 dispositivo PCI -> unidade 0
+[IOMMU]   00:1f.3 dispositivo PCI -> unidade 0
+[IOMMU] traducao DESLIGADA (proxima etapa: cada dispositivo so enxerga as paginas de DMA do seu driver)
+
+== make test-install (fim)
+  ok: a interface subiu e o Instalador viu o sdb livre
+  ok: modo live (abas Instalar e Atualizar)
+  ok: instalacao concluida: [instalador] FIM instalacao ok: Instalação concluída: FerOS 20261204.1738 no slot A. Reinicie sem a mídia.
+  ok: passou pelos passos ['1', '2', '3', '4', '5', '6', '7', '8']
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 4192255)]
+  ok: grub.cfg com o cao de guarda de boot
+  ok: grubenv de 1024 bytes com fer_slot=A
+  ok: carregador UEFI em /EFI/BOOT/BOOTX64.EFI
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+  ok: o GRUB da EFI subiu o slot A (fer.slot=A)
+  ok: raiz = particao FerOS do GPT: [NEXTFS] particao FerOS (GPT) montada: setores 616448..4192256 do disco 0
+  ok: Instalador em modo instalado: so a aba Atualizar
+  ok: a interface confirmou o boot
+  ok: grubenv armado pelo host: fer_slot=A fer_try=B
+  ok: o GRUB tentou o slot B uma vez
+  ok: o boot seguinte voltou sozinho ao slot A
+  ok: slot com problema em quarentena: [instalador] instalado: slot A build 20261204.1738 grubenv fer_try= fer_trying= fer_bad=B
+RESULTADO: TUDO OK
+
+== make test-gui / test-freeze / test-qemu (fim)
+
+GUI: TODOS OS CHECKS OK (capturas em build/gui-shots/)
+
+TRAVAMENTO: a interface respondeu a todos os pulsos
+
+QEMU: TODOS OS BOOTS OK

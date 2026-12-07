@@ -1,0 +1,18 @@
+FerOS C3.164 — Janelas gráficas de aplicativos
+
+Base: C3.163.
+
+Entregue nesta etapa:
+- validação no kernel do endereço/tamanho da superfície compartilhada entre filho e GUI-pai;
+- protocolo IPC para publicar superfície e sinalizar quadro pronto;
+- cópia XRGB8888 para janela composta pelo shell;
+- encaminhamento de teclado, toque e mouse ao processo do aplicativo;
+- APIs de runtime para publicar superfície, apresentar quadros e ler entrada;
+- testes estáticos de contrato e documentação de integração.
+
+Limites conhecidos:
+- uma superfície/janela ativa por vez;
+- até 1280x1024 e 4 MiB por superfície;
+- composição por cópia CPU, sem aceleração de GPU;
+- o pacote .fer precisa usar a nova API para desenhar e apresentar conteúdo;
+- compilação Rust, ISO, QEMU e teste no Surface Go não foram executados neste ambiente.

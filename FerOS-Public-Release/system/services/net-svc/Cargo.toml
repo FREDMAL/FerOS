@@ -1,0 +1,25 @@
+[package]
+name = "net-svc"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Servico de rede do Fer em Ring 3: driver e1000 + TCP/IP (smoltcp) + cliente HTTP"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+netcore = { path = "../../runtime/netcore" }
+athcore = { path = "../../drivers/network/athcore" }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "proto-dns", "socket-tcp", "socket-udp", "socket-dhcpv4", "socket-dns"] }
+
+rustls = { version = "0.23.46", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "1"
+getrandom = { version = "0.2", default-features = false, features = ["custom"] }
+
+[features]
+# SO PARA TESTE (tools/qemu/test-tls.py): confia tambem na CA cujo DER esta em $FER_TEST_ROOT_DER. Nunca na imagem normal.
+test-root = []
+
+[[bin]]
+name = "net-svc"
+path = "src/main.rs"

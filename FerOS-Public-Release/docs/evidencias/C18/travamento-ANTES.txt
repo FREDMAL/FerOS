@@ -1,0 +1,104 @@
+== boot
+  ok: a interface subiu
+  ok: tela de bloqueio
+  ok: desbloqueou
+  ok: pulso respondido na home
+== youtube, rodada 1
+  ok: [youtube 1] navegador na frente
+  ok: [youtube 1] processo do navegador vivo
+  ok: [youtube 1] interface responde depois de Enter + toques na barra
+  ok: [youtube 1] interface responde depois de minimizar
+  ok: [youtube 1] reabriu o navegador
+  ok: [youtube 1] interface responde depois de fechar a janela
+== youtube, rodada 2
+  ok: [youtube 2] navegador na frente
+  ok: [youtube 2] processo do navegador vivo
+  ok: [youtube 2] interface responde depois de Enter + toques na barra
+  ok: [youtube 2] interface responde depois de minimizar
+  ok: [youtube 2] reabriu o navegador
+  ok: [youtube 2] interface responde depois de fechar a janela
+== pesada, rodada 1
+  ok: [pesada 1] navegador na frente
+  ok: [pesada 1] processo do navegador vivo
+  ok: [pesada 1] interface responde depois de Enter + toques na barra
+  ok: [pesada 1] interface responde depois de minimizar
+  ok: [pesada 1] reabriu o navegador
+  ok: [pesada 1] interface responde depois de fechar a janela
+== pesada, rodada 2
+  ok: [pesada 2] navegador na frente
+  ok: [pesada 2] processo do navegador vivo
+  FALHA: [pesada 2] interface responde depois de Enter + toques na barra
+  ok: [pesada 2] interface responde depois de minimizar
+  ok: [pesada 2] reabriu o navegador
+  ok: [pesada 2] interface responde depois de fechar a janela
+== travadas do laco (> 120 ms): 5
+    shell.render (inicio/bloqueio) 177 ms
+    botoes.poll 771 ms
+    botoes.poll 7712 ms
+    botoes.poll 864 ms
+    botoes.poll 7738 ms
+== latencias do kernel: 104
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 0 ms na fila, rodou 19 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 0 ms na fila, rodou 21 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 0 ms na fila, rodou 26 ms (a fila ficou 0 ms parada 1 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 1 ms na fila, rodou 26 ms (a fila ficou 1 ms parada 1 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 1 ms na fila, rodou 27 ms (a fila ficou 1 ms parada 2 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 1 ms na fila, rodou 26 ms (a fila ficou 1 ms parada 2 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 6 ms na fila, rodou 22 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 25 ms na fila, rodou 0 ms (a fila ficou 0 ms parada 2 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 1 ms na fila, rodou 19 ms (a fila ficou 1 ms parada 3 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 0 ms na fila, rodou 23 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 0 ms na fila, rodou 36 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 0 ms na fila, rodou 20 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 257 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 131 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 227 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 363 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 735 ms
+    [LAT] vfs: 'fer' pid 89 syscall 10 esperou 550 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 38 ms na fila, rodou 2 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 44 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 47 ms na fila, rodou 2 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 38 ms na fila, rodou 2 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 42 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 10 esperou 41 ms na fila, rodou 1 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 42 ms na fila, rodou 2 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 42 ms na fila, rodou 0 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 172 ms
+    [LAT] vfs: 'fer' pid 89 syscall 10 esperou 71 ms na fila, rodou 1 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 1 ms na fila, rodou 177 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 177 ms na fila, rodou 13 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 9 ms na fila, rodou 228 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 227 ms na fila, rodou 8 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 6 ms na fila, rodou 222 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 222 ms na fila, rodou 5 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 3 ms na fila, rodou 199 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 199 ms na fila, rodou 0 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 8 ms na fila, rodou 225 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 226 ms na fila, rodou 1 ms (a fila ficou 1 ms parada 2 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 46 ms na fila, rodou 0 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 170 ms
+    [LAT] vfs: 'fer' pid 89 syscall 10 esperou 146 ms na fila, rodou 2 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 9 ms na fila, rodou 7398 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 7398 ms na fila, rodou 2 ms (a fila ficou 1 ms parada 2 vezes: thread irma do dono da cabeca rodando)
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 51 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 46 ms na fila, rodou 2 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 51 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 7 ms na fila, rodou 9 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 7 ms na fila, rodou 13 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 7 ms na fila, rodou 9 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 7 ms na fila, rodou 9 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 8 ms na fila, rodou 10 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 7 ms na fila, rodou 9 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 121 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 127 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 199 ms
+    [LAT] vfs: 'net-svc' pid 94 syscall 2 esperou 0 ms na fila, rodou 519 ms
+    [LAT] vfs: 'fer' pid 89 syscall 10 esperou 470 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 21 ms na fila, rodou 3 ms
+    [LAT] vfs: 'fer' pid 89 syscall 5 esperou 51 ms na fila, rodou 0 ms
+    [LAT] vfs: 'fer' pid 89 syscall 4 esperou 45 ms na fila, rodou 2 ms
+  ok: sem PANIC
+  ok: sem WATCHDOG depois da interface subir
+
+TRAVAMENTO: 1 FALHA(S)

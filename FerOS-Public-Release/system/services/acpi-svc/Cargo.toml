@@ -1,0 +1,15 @@
+[package]
+name = "acpi-svc"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "Bateria e botoes fisicos (motor AML do ACPI) em processo proprio (C21): se o AML travar ou o processo cair, a interface continua e o recria"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+amlcore = { path = "../../drivers/bus/amlcore" }
+acpicore = { path = "../../drivers/bus/acpicore" }
+
+[[bin]]
+name = "acpi-svc"
+path = "src/main.rs"

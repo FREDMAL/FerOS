@@ -1,0 +1,13 @@
+{
+  "cargo_available": false,
+  "rustc_available": false,
+  "static_file_checks": {
+    "kernel/src/arch/traits.rs": true,
+    "kernel/src/mem/frame.rs": true,
+    "kernel/src/sched/thread.rs": true,
+    "kernel/src/irq/mod.rs": true,
+    "kernel/src/diag/ring.rs": true,
+    "docs/STATUS-C3.md": true
+  },
+  "build_status": "not_run_no_cargo"
+}

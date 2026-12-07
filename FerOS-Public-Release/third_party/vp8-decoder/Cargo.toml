@@ -1,0 +1,16 @@
+# Cópia adaptada para o Fer (sem std) do crate vp8-decoder 0.1.1 (https://github.com/Alakazam-211/K2).
+# Licença original: (MIT OR Apache-2.0) AND BSD-3-Clause — veja LICENSE-MIT, LICENSE-APACHE e NOTICE.
+# Mudanças: #![no_std] + alloc (std::fmt -> core::fmt, std::error -> core::error); nada do algoritmo mudou.
+[package]
+name = "vp8-decoder"
+version = "0.1.1"
+edition = "2021"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(vp8_stage_timers)", "cfg(vp8_portable)"]

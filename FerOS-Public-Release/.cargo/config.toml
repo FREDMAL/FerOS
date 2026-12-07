@@ -1,0 +1,29 @@
+# Aliases para manter os artefatos separados por arquitetura.
+# Execute, por exemplo: cargo build -p fer-kernel --target x86_64-unknown-none
+[alias]
+check-host = "check --workspace"
+fmt-check = "fmt --all -- --check"
+test-workspace = "test --workspace"
+
+[build]
+# Não definir um target global: ferramentas host e builds bare-metal
+# precisam coexistir sem configuração implícita.
+
+# FerOS is a fixed-address bare-metal kernel, not a PIE userspace executable.
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]
+
+# Userland Ring 3 (alvo próprio system/runtime/fer-rt/x86_64-fer-user.json, SSE2).
+# O script de ligação fica com o runtime; o caminho é relativo à raiz do workspace,
+# de onde os scripts em tools/build chamam o cargo.
+[target.x86_64-fer-user]
+rustflags = [
+    "-C", "link-arg=-Tsystem/runtime/fer-rt/link.ld",
+    "-C", "link-arg=-zmax-page-size=4096",
+    "-C", "link-arg=--no-rosegment",
+]
+
+# C19: o aviso "future-incompat" do build vem do `core` da propria toolchain (compilado pelo -Z build-std), nao do
+# codigo do FerOS; sem este ajuste ele aparece em todo `make iso` e nao ha o que corrigir deste lado.
+[future-incompat-report]
+frequency = "never"

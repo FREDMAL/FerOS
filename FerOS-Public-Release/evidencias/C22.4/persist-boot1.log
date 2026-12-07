@@ -1,0 +1,588 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU NVMe Ctrl FERC19NV 1" from PciRoot(0x0)/Pci(0x4,0x0)/NVMe(0x1,00-00-00-00-00-00-00-00)
+BdsDxe: starting Boot0001 "UEFI QEMU NVMe Ctrl FERC19NV 1" from PciRoot(0x0)/Pci(0x4,0x0)/NVMe(0x1,00-00-00-00-00-00-00-00)
+
+FerOS C16 - x86_64 kernel entry
+[OK] Multiboot2 magic
+
+--- C13 bring-up preflight ---
+[OK] IDT carregada (256 gates; excecoes 0..31)
+[OK] IDT vector 0xFF bound to dedicated spurious handler
+[OK] IDT vector 0x40 bound to controlled software-interrupt handler
+[OK] INT 0x40 dispatched through dedicated IDT stub
+[OK] Software interrupt returned with IRETQ; CPU IF remained disabled
+[OK] No APIC EOI required for software INT test
+[OK] SMP registry initialized (BSP only)
+[OK] CPU registry invariants
+CPUs online: 1 / 64
+APIC ID: read after guarded MMIO validation; MADT topology is separate
+
+--- C13.15 Framebuffer Mapping ---
+[OK] Multiboot2 framebuffer tag encontrado
+Framebuffer physical address: 0x0000000080000000
+Resolution: 1024x768
+Pitch: 4096 bytes
+Pixel format: RGB, 32 bpp
+Framebuffer size: 0x0000000000300000 bytes
+RGB masks R/G/B positions: 16/8/0
+[INFO] Framebuffer range is NOT mapped by current bootstrap page tables
+[OK] Framebuffer mapping preflight passed
+Page-aligned physical base: 0x0000000080000000
+Page-aligned virtual base: 0x0000000080000000
+Offset inside first page: 0x0000000000000000
+Mapping length: 0x0000000000300000 bytes
+4 KiB pages required: 768
+[OK] Required attributes: READ|WRITE|DEVICE|NO_CACHE (UC policy)
+[OK] Framebuffer page tables installed (4 KiB pages)
+Mapped pages: 768
+[OK] First and last framebuffer pages verified through active page tables
+[INFO] Framebuffer pixels were NOT written in C13.15
+[OK] Framebuffer aperture mapped; pixel memory not accessed
+[OK] ACPI RSDP validada
+[OK] RSDT validada
+[OK] MADT validada
+Processadores habilitados na MADT: 4
+MADT Local APIC address: 0x00000000FEE00000
+MADT PC-AT compatibility: yes
+[OK] CPUID Local APIC supported
+CPUID x2APIC unsupported
+IA32_APIC_BASE: 0x00000000FEE00900
+Local APIC physical base: 0x00000000FEE00000
+[OK] Local APIC already enabled by firmware
+xAPIC mode selected
+[OK] Current CPU identified as BSP
+[OK] IA32_APIC_BASE matches MADT address
+[OK] Local APIC 4 KiB MMIO mapping installed (UC)
+[OK] Local APIC MMIO registers readable
+Local APIC ID register: 0x0000000000000000
+Local APIC ID: 0
+Local APIC Version register: 0x0000000000050014
+Local APIC Version: 0x0000000000000014; Max LVT entry: 5
+[OK] Local APIC firmware handoff state saved (TPR/SVR/LVT)
+[OK] Local APIC software delivery disabled (quiescent mode)
+[OK] Local APIC TPR: 0x00000000000000FF (all maskable priorities blocked)
+[OK] Local APIC LVT entries masked: 6
+[OK] Local APIC SVR vector: 0x00000000000000FF; software-enable=0
+[OK] Local APIC quiescent initialization readback
+[OK] Local APIC software-enable bit set on BSP
+[OK] SVR spurious vector remains: 0x00000000000000FF
+[OK] TPR remains: 0x00000000000000FF (all maskable priorities blocked)
+[OK] All implemented LVT entries remain masked: 6
+[OK] Local APIC software-enable readback; CPU IF remains disabled
+  CPU ACPI 0 APIC ID=0 (xAPIC) enabled
+  CPU ACPI 1 APIC ID=1 (xAPIC) enabled
+  CPU ACPI 2 APIC ID=2 (xAPIC) enabled
+  CPU ACPI 3 APIC ID=3 (xAPIC) enabled
+[C13] APs ligados depois pelo kernel completo (arch::x86_64::smp_hw, INIT/SIPI)
+Multiboot2 info bytes: 8120
+Memory map entries: 20
+Stored regions: 20
+Usable RAM reported: 761 MiB
+Zone DMA16: 14 MiB
+Zone DMA32 tracked (16 MiB..1 GiB): 747 MiB
+Memory above 1 GiB ignored by bootstrap: 0 MiB
+  [0] base=0x0000000000000000 length=0x00000000000A0000 type=1 available
+  [1] base=0x0000000000100000 length=0x0000000000700000 type=1 available
+  [2] base=0x0000000000800000 length=0x0000000000008000 type=4 reserved
+  [3] base=0x0000000000808000 length=0x0000000000003000 type=1 available
+  [4] base=0x000000000080B000 length=0x0000000000001000 type=4 reserved
+  [5] base=0x000000000080C000 length=0x0000000000004000 type=1 available
+  [6] base=0x0000000000810000 length=0x00000000000F0000 type=4 reserved
+  [7] base=0x0000000000900000 length=0x000000002E43F000 type=1 available
+  [8] base=0x000000002ED3F000 length=0x00000000000C1000 type=2 reserved
+  [9] base=0x000000002EE00000 length=0x0000000000AED000 type=1 available
+  [10] base=0x000000002F8ED000 length=0x0000000000100000 type=2 reserved
+  [11] base=0x000000002F9ED000 length=0x0000000000100000 type=20 reserved
+  [12] base=0x000000002FAED000 length=0x0000000000080000 type=2 reserved
+  [13] base=0x000000002FB6D000 length=0x0000000000012000 type=3 reserved
+  [14] base=0x000000002FB7F000 length=0x0000000000080000 type=4 reserved
+  [15] base=0x000000002FBFF000 length=0x00000000002DD000 type=1 available
+  [16] base=0x000000002FEDC000 length=0x0000000000084000 type=2 reserved
+  [17] base=0x000000002FF60000 length=0x00000000000A0000 type=4 reserved
+  [18] base=0x00000000FFC00000 length=0x0000000000400000 type=2 reserved
+  [19] base=0x000000FD00000000 length=0x0000000300000000 type=2 reserved
+[OK] PMM inicializado
+[OK] PMM ownership invariants
+Frames rastreados: 262144
+Frames livres: 172294
+Capacidade rastreada: 1024 MiB
+PMM allocate test: 0x0000000005A03000
+Buddy order-0 allocation: 0x0000000005A04000
+[OK] PMM bloqueou liberacao de frame pertencente ao Buddy
+[OK] PMM + Buddy ownership unificado
+[OK] PMM/Buddy invariants validadas
+[OK] PMM + Buddy sob IRQ-safe lock
+[OK] Memory Discovery + PMM/Buddy ownership concluidos
+[OK] Local APIC devolvida ao estado do firmware (LINT0/TPR/SVR) para o kernel completo
+--- C13 preflight concluido; entregando ao kernel completo ---
+
+
+========================================
+       FerOS Kernel v0.25.0 (C14)
+       x86_64 Long Mode ativo
+       Boot Multiboot2: OK
+========================================
+[FB] 1024x768x32 pitch=4096 addr=0x80000000 (R@16 G@8 B@0)
+[PANEL] modo ativo do firmware: 1024x768 @ framebuffer; EDID do painel ainda nao lido (resolucao nativa desconhecida)
+[DISPLAY-PCI] 00:02.0 1234:1111 class=03:00:00
+[DISPLAY-PCI] controladores de video encontrados: 1 (varredura 0..255)
+[INTEL-DISPLAY] Intel HD 615 8086:591E nao encontrada; framebuffer do firmware preservado
+[CPU] framebuffer do Ring 3: write-combining (PAT)
+[CPU] x87/SSE para Ring 3: ligado (kernel sem SSE; XMM salvo por processo com fxsave)
+[MM-C395] EFI_RUNTIME_RESERVED #0 0x2ed3f000..0x2ee00000 (772 KiB)
+[MM-C395] EFI_RUNTIME_RESERVED #1 0x2f8ed000..0x2f9ed000 (1024 KiB)
+[MM-C395] EFI_RUNTIME_RESERVED #2 0x2f9ed000..0x2faed000 (1024 KiB)
+[MM-C395] EFI_RUNTIME_RESERVED #3 0x2fedc000..0x2ff60000 (528 KiB)
+[MM-C395] EFI_RUNTIME_RESERVED #4 0xffc00000..0x100000000 (4096 KiB)
+[MM-C3128] faixa #0 0x5a03000..0x7000000 (21 MiB)
+[MM-C3128] faixa #1 0x9bca000..0x2ed3f000 (593 MiB)
+[MM-C3128] faixa #2 0x2ee00000..0x2f8ed000 (10 MiB)
+[MM-C3128] faixa #3 0x2fbff000..0x2fedc000 (2 MiB)
+[MM-C3128] pool: 4 faixas, 629 MiB (0 MiB acima de 1 GiB); EFI Runtime excluido; kernel, modulos e MBI tambem
+[MM] RAM: pool de frames 629 MiB (C3.128: toda a RAM livre do mapa GRUB menos reservas EFI Runtime, kernel, modulos e MBI)
+[MM] zonas (modelo C13): DMA16 0 MiB, DMA32 629 MiB, normal 0 MiB; livres 0 / 629 / 0 MiB; blocos DMA so abaixo de 4 GiB
+[EFI-C384] tags=1 efi_bs=0 descriptor_size=48 version=1 descriptors=131 trailing=0 malformed=0 intersecting=0
+[EFI-C384] sem descritor EFI sobreposto (tag ausente ou sem correspondencia); manter faixa 0x8bcde000..0x8bede000 BLOQUEADA
+[MMAP-C375] tags=1 entry_size=24 version=0 entradas=20 bytes_residuais=0 tipos_desconhecidos=1 bytes_desconhecidos=0x100000
+[MMAP-C371] #0 base=0x0000000000000000 end=0x00000000000a0000 len=0xa0000 type=1
+[MMAP-C371] #1 base=0x0000000000100000 end=0x0000000000800000 len=0x700000 type=1
+[MMAP-C371] #2 base=0x0000000000800000 end=0x0000000000808000 len=0x8000 type=4
+[MMAP-C371] #3 base=0x0000000000808000 end=0x000000000080b000 len=0x3000 type=1
+[MMAP-C371] #4 base=0x000000000080b000 end=0x000000000080c000 len=0x1000 type=4
+[MMAP-C371] #5 base=0x000000000080c000 end=0x0000000000810000 len=0x4000 type=1
+[MMAP-C371] #6 base=0x0000000000810000 end=0x0000000000900000 len=0xf0000 type=4
+[MMAP-C371] #7 base=0x0000000000900000 end=0x000000002ed3f000 len=0x2e43f000 type=1
+[MMAP-C371] #8 base=0x000000002ed3f000 end=0x000000002ee00000 len=0xc1000 type=2
+[MMAP-C371] #9 base=0x000000002ee00000 end=0x000000002f8ed000 len=0xaed000 type=1
+[MMAP-C371] #10 base=0x000000002f8ed000 end=0x000000002f9ed000 len=0x100000 type=2
+[MMAP-C371] #11 base=0x000000002f9ed000 end=0x000000002faed000 len=0x100000 type=20
+[MMAP-C371] #12 base=0x000000002faed000 end=0x000000002fb6d000 len=0x80000 type=2
+[MMAP-C371] #13 base=0x000000002fb6d000 end=0x000000002fb7f000 len=0x12000 type=3
+[MMAP-C371] #14 base=0x000000002fb7f000 end=0x000000002fbff000 len=0x80000 type=4
+[MMAP-C371] #15 base=0x000000002fbff000 end=0x000000002fedc000 len=0x2dd000 type=1
+[MMAP-C371] #16 base=0x000000002fedc000 end=0x000000002ff60000 len=0x84000 type=2
+[MMAP-C371] #17 base=0x000000002ff60000 end=0x0000000030000000 len=0xa0000 type=4
+[MMAP-C371] #18 base=0x00000000ffc00000 end=0x0000000100000000 len=0x400000 type=2
+[MMAP-C371] #19 base=0x000000fd00000000 end=0x0000010000000000 len=0x300000000 type=2
+[MMAP-C371] resumo entradas=20 tipo1_RAM=7 tipo2_reservada=6 tipo3_ACPI_reclaim=1 tipo4_ACPI_NVS=5 outros=1 malformadas=0 sobreposicoes=0
+[BOOTFX] 1o quadro da animacao de boot na tela (1024x768); a interface continua dele
+[ACPI] mapa: 0x0 +0xa0000 tipo 1
+[ACPI] mapa: 0x100000 +0x700000 tipo 1
+[ACPI] mapa: 0x800000 +0x8000 tipo 4
+[ACPI] mapa: 0x808000 +0x3000 tipo 1
+[ACPI] mapa: 0x80b000 +0x1000 tipo 4
+[ACPI] mapa: 0x80c000 +0x4000 tipo 1
+[ACPI] mapa: 0x810000 +0xf0000 tipo 4
+[ACPI] mapa: 0x900000 +0x2e43f000 tipo 1
+[ACPI] mapa: 0x2ed3f000 +0xc1000 tipo 2
+[ACPI] mapa: 0x2ee00000 +0xaed000 tipo 1
+[ACPI] mapa: 0x2f8ed000 +0x100000 tipo 2
+[ACPI] mapa: 0x2f9ed000 +0x100000 tipo 20
+[ACPI] mapa: 0x2faed000 +0x80000 tipo 2
+[ACPI] mapa: 0x2fb6d000 +0x12000 tipo 3
+[ACPI] mapa: 0x2fb7f000 +0x80000 tipo 4
+[ACPI] mapa: 0x2fbff000 +0x2dd000 tipo 1
+[ACPI] mapa: 0x2fedc000 +0x84000 tipo 2
+[ACPI] mapa: 0x2ff60000 +0xa0000 tipo 4
+[ACPI] mapa: 0xffc00000 +0x400000 tipo 2
+[ACPI] mapa: 0xfd00000000 +0x300000000 tipo 2
+[ACPI] energia: FADT rev 1 (classica), PM1a_CNT 0xb004, PM1b_CNT 0x0, SLEEP_CONTROL ausente
+[ACPI] reiniciar: sem RESET_REG na FADT; usa 0xCF9, 8042 e triple fault
+[ACPI] desligar: S5 da DSDT SLP_TYPa=0 SLP_TYPb=0
+[ACPI] RSDP rev 2 · 11 regiao(oes) · 7 tabela(s) listada(s)
+[ACPI] janela GPIO dos botoes 0xfdac0000..0xfdb00000: mapeada
+[PAGING] CR3=0x2fedb000: kernel remapeado em 4 KiB com W^X; NXE=true SMEP=true
+[GDT] GDT + TSS carregados (RSP0 e IST1 configurados).
+[IDT] IDT carregada: excecoes 0..31 tratadas (IST1 para #DF/NMI/#MC).
+[SYSCALL] STAR/LSTAR/FMASK configurados.
+[TIMER] PIC remapeado (0x20), PIT a 1000 Hz; watchdog de 1000 tick(s) por processo.
+[SCHED] preempcao por timer: LIGADA (quantum 20 ms)
+[SMP] MADT: 4 processador(es) habilitado(s) [0, 1, 2, 3], 0 slot(s) vazio(s)
+[SMP] APIC local em modo xAPIC (BSP id 0); timer: 1132933 por tick; TSC: 2381731 kHz
+[SMP] 4 de 4 processador(es) trabalhando (trampolim em 0x8000)
+[SMP] kernel em 4 processador(es); trava global do kernel, processos em paralelo
+[TEMPO] relogio sob demanda indisponivel (o processador nao tem timer TSC-deadline (fer.tickless=1 usa o timer da APIC em disparo unico); TSC-deadline=false TSC invariante=false): PIT a 1000 Hz
+[BOOT] modo instalado, slot A; 13 modulo(s) do GRUB
+[DISK] modulo 'disk' 34289 bytes; iniciando o driver em Ring 3...
+[SMP] CPU 1 (APIC id 1) trabalhando
+[SMP] CPU 2 (APIC id 2) trabalhando
+[SMP] CPU 3 (APIC id 3) trabalhando
+[disk-svc] sem disco ATA (codigo 1)
+[disk-svc] NVMe 0020: 'QEMU NVMe Ctrl' ns 1 blocos de 512 B, 4194304 setores
+[DISK] driver Ring 3 pid 1 (caps 0x11c0) subiu em 22 ms; discos: NVMe 
+[DISK] disco 2 (NVMe): 4194304 setores (2048 MiB), modelo 'QEMU NVMe Ctrl'
+[NEXTFS] particao FerOS (GPT) montada: setores 616448..4192256 do disco 2 (NextFS v3).
+[VFS] Montagens: / (nextfs), /tmp (ramfs), /cache (memoria, 32 MiB)
+[RING0] scheduler: RoundRobinAtKernelBoundaries
+[RING0] memoria: 4-level paging; per-process CR3; W^X; NX; U/S
+[RING0] syscall ABI: x86_64 SYSCALL/SYSRET (STAR/LSTAR)
+[ring0/storage] ponte de bloco ativa; driver Ring 3 alive=true
+[ring0/gpu] framebuffer disponivel
+[FER] Autotestes pulados (fer.selftest=0).
+[H1] SKIPPED fer.selftest=0
+[FER] HA FALHAS NOS TESTES
+[BOOTFX] kernel pronto (ultima etapa 56%); o quadro fica para a interface animar
+[GUI] imagem valida: 5631 paginas carregadas (teto 24576), heap pedido 131072 paginas; frames livres 160997
+[GUI] modulo 'gui' 23013521 bytes; tela 1024x768; mouse PS/2: ok
+[NET] modulo 'net' 3110497 bytes
+[MEDIA] modulo 'media' 2380861 bytes (FerMedia Engine)
+[WEB] modulo 'web' 3152257 bytes (navegador em processo proprio)
+[FILES] modulo 'files' 2637321 bytes (Arquivos em processo proprio)
+[WIFIDIAG] modulo 'wifidiag' 1881341 bytes (diagnosticos do Wi-Fi em processo proprio)
+[APPS] modulo 'photos' 2572713 bytes (app em processo proprio)
+[APPS] modulo 'vids' 4581033 bytes (app em processo proprio)
+[APPS] modulo 'acpi' 527205 bytes (app em processo proprio)
+[APPS] modulo 'usb' 464861 bytes (app em processo proprio)
+[APPS] modulo 'audio' 1571937 bytes (app em processo proprio)
+[APPS] modulo 'input' 168363 bytes (app em processo proprio)
+[BOOT-GUI] iniciando grupo do Root Manager; proximo passo: entrada Ring 3
+[BOOT-PROC] entrando Ring 3: pid 2 'root_manager' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 2 'root_manager' raw=0xfffffffffffffffd
+[TREE] pid 2 criou pid 3 'fer' (caps 0xfbf, endpoint 3, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 2 'root_manager' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[RootManager] lancou o Fer por spawn e delegou IPC|FB|INPUT|POWER + SPAWN|PCI|DMA (para o net-svc)
+[RootManager] pronto em Ring 3; politica: somente /public/
+[BOOT-PROC] retorno Ring 3: pid 2 'root_manager' raw=0xffffffffffffffff
+[fer] tela 1024x768 pitch 4096 cores R@16 G@8 B@0
+[fer] boot: o kernel deixou o 1o quadro da animacao na tela; a interface continua dele
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffd
+[THREAD] pid 3 criou a thread 4 (entrada 2)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xffffffffffffffff
+[fer] boot: animacao iniciada (Orbit)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[LAT] vfs: 'fer' pid 3 syscall 4 esperou 17 ms na fila, rodou 2 ms (a fila ficou 17 ms parada 1 vezes: thread irma do dono da cabeca rodando)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[fer] resolucao: tela 1024x768, interna 1024x768 (1024 × 768 na tela de 1024 × 768 (1:1, sem escalonar)), heap 510 MiB
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[LAT] vfs: 'fer' pid 3 syscall 4 esperou 19 ms na fila, rodou 1 ms (a fila ficou 19 ms parada 2 vezes: thread irma do dono da cabeca rodando)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[fer] papel de parede: 3 (Oceano)
+[prefs] brilho 42% e volume 27% da ultima vez
+[prefs] armazenamento: raiz=nextfs-gpt PERSISTE (Configurações e arquivos gravados no disco (NextFS na partição do FerOS); continuam depois de reiniciar)
+[fer] interface na prioridade 15 (B_DISPLAY)
+[THREAD] pid 3 criou a thread 5 (entrada 3)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 0)
+[THREAD] pid 3 criou a thread 6 (entrada 4)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 2)
+[fer] nucleos: 2 auxiliar(es) de quadro pedidas, 2 criadas (threads do kernel)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[apps] 0 pacote(s) .fer encontrado(s) em /apps
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 2)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffffe
+[persist] boot 1: papel=3 foto=- brilho=42 volume=27 apagar=9
+[fer] musica: 15 faixas na biblioteca (o som toca pelo driver HDA se ele iniciar)
+[TREE] pid 3 criou pid 7 'input-svc' (caps 0x83, endpoint 4, profundidade 2)
+[fer] input-svc lancado (pid 7, endpoint 4): toque e sensor de rotacao fora da interface
+[BOOT-PROC] entrando Ring 3: pid 7 'input-svc' (CPU 3)
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:1237 c0600; 00:01.0 8086:7000 c0601; 00:01.1 8086:7010 c0101; 00:01.3 8086:7113 c0680;
+[BOOT-PROC] retorno Ring 3: pid 7 'input-svc' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 7 'input-svc' (CPU 3)
+[toque] PCI: 00:02.0 1234:1111 c0300; 00:03.0 8086:100e c0200; 00:04.0 1b36:0010 c0108;
+[BOOT-PROC] retorno Ring 3: pid 7 'input-svc' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 7 'input-svc' (CPU 3)
+[BOOT-PROC] retorno Ring 3: pid 7 'input-svc' raw=0xffffffffffffffff
+[input-svc] toque e sensor de rotacao em processo proprio (C22)
+[toque] nenhum controlador I2C do chipset encontrado
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:1237 c0600; 00:01.0 8086:7000 c0601; 00:01.1 8086:7010 c0101; 00:01.3 8086:7113 c0680;
+[toque] PCI: 00:02.0 1234:1111 c0300; 00:03.0 8086:100e c0200; 00:04.0 1b36:0010 c0108;
+[video] Fer 0.25.0 — diagnostico do video (Intel HD 615 8086:591E; leitura; so escreve o PWM da luz de fundo se video.cfg tiver brilho=1)
+[video] resultado: GPU 8086:591E nao encontrada (errno 19); este aparelho/QEMU nao tem a HD 615
+[input-svc] toque na prioridade 100 (acima da interface)
+[input-svc] no processador 0x8 (o dos drivers)
+[LAT] vfs: 'fer' pid 3 syscall 10 esperou 21 ms na fila, rodou 1 ms (a fila ficou 21 ms parada 64 vezes: thread irma do dono da cabeca rodando)
+[instalador] atualizacao automatica: ligada (a cada 360 min); servidores: http://192.0.2.2:8090/feros/stable/ http://10.0.2.2:8090/feros/stable/
+[instalador] build 20261205.0821
+[arquivos] em processo proprio (modulo files ou /apps/files-app.fer)
+[imagens] em processo proprio
+[videos] em processo proprio
+[navegador] em processo proprio (modulo web ou /apps/web-app.fer)
+[LAT] vfs: 'fer' pid 3 syscall 7 esperou 35 ms na fila, rodou 0 ms (a fila ficou 35 ms parada 90 vezes: thread irma do dono da cabeca rodando)
+[fer] relogio (RTC) 13:26
+[fer] boot: interface pronta em 369 ms; esperando a animacao terminar
+[fer] boot: Dive em 2613 ms (28%)
+[fer] boot: Fusion em 3631 ms (40%)
+[fer] boot: Pulses em 4109 ms (40%)
+[fer] boot: Hold em 6851 ms (100%)
+[fer] boot: Fade em 7275 ms (100%)
+[fer] boot: Done em 7814 ms (100%)
+[fer] boot: animacao terminou (397 quadros em 7814 ms)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffff9
+[video] escrita no framebuffer: ja medida (/downloads/video-escrita.txt); pulada no boot
+[toque] input-svc sem resposta (Timeout)
+[toque] nova procura do painel: o input-svc nao respondeu
+[toque] tentativa 1 em 15001 ms: ainda sem toque
+[instalador] boot: live=false slot=Some('A') teste=false raiz=nextfs-gpt (modo instalado: so Atualizar)
+[THREAD] pid 3 criou a thread 8 (entrada 2)
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xffffffffffffffff
+[fer] estado: tela Lock, app None
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 3 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xffffffffffffffff
+[persist] mudou: foto=640x400/7cdc19c5 brilho=77
+[LAT] vfs: 'fer' pid 3 syscall 84 esperou 19 ms na fila, rodou 1 ms (a fila ficou 19 ms parada 14 vezes: thread irma do dono da cabeca rodando)
+[LAT] vfs: 'fer' pid 3 syscall 84 esperou 21 ms na fila, rodou 1 ms (a fila ficou 21 ms parada 17 vezes: thread irma do dono da cabeca rodando)
+[LAT] vfs: 'fer' pid 3 syscall 84 esperou 20 ms na fila, rodou 2 ms (a fila ficou 19 ms parada 14 vezes: thread irma do dono da cabeca rodando)
+[BOOT-PROC] retorno Ring 3: pid 3 'fer' raw=0xfffffffffffffff9
+[fer] brilho: 77%
+[fer] primeiro quadro em 68 ms (desde o inicio 23512 ms); heap 10593 KiB (pico 12547 KiB)
+[audio] Fer 0.25.0 — diagnostico do audio (Intel HD Audio; ESTAGIO 1, SOMENTE LEITURA: nada e escrito no controlador)
+[audio] [1] ler o controlador (somente leitura) — FEITO
+[audio] [2] liberar DMA/bus-master para o controlador no kernel — FEITO (9D71/QEMU)
+[audio] [3] resetar o controlador, iniciar o link e enumerar o codec (CORB/RIRB) — FEITO (nao testado no aparelho)
+[audio] [4] caminho de saida do codec e fluxo com BDL, audio cíclico por DMA — FEITO (nao testado no aparelho)
+[audio] [5] no Surface Go 1: confirmar se o audio e HDA puro ou DSP SST — o diagnostico /downloads/som.txt mostra
+[audio] [6] mixer/volume do sistema ligado ao app Musica — FEITO (volume por software)
+[audio] resultado: nenhum controlador HDA conhecido (9D71/9D70/2668/293E) encontrado; no Surface Go o audio pode ser um DSP SST de outro ID
+[fer] boot tardio: etapa 0 (diagnosticos ACPI/Wi-Fi/audio) em 17 ms; 23529 ms desde o inicio
+[TREE] pid 3 criou pid 9 'acpi-svc' (caps 0x83, endpoint 5, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 9 'acpi-svc' (CPU 1)
+[fer] acpi-svc lancado (pid 9, endpoint 5): bateria e botoes fora da interface
+[acpi-svc] bateria e botoes em processo proprio (interface no endpoint 3)
+[TREE] pid 3 criou pid 10 'audio-svc' (caps 0x183, endpoint 6, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 10 'audio-svc' (CPU 2)
+[fer] audio-svc lancado (pid 10, endpoint 6): som fora da interface
+[fer] som: audio-svc lancado (pid 10)
+[BOOT-PROC] retorno Ring 3: pid 9 'acpi-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 9 'acpi-svc' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 10 'audio-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 10 'audio-svc' (CPU 2)
+[BOOT-PROC] retorno Ring 3: pid 10 'audio-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 10 'audio-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'audio-svc' raw=0xffffffffffffffff
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:1237 c0600; 00:01.0 8086:7000 c0601; 00:01.1 8086:7010 c0101; 00:01.3 8086:7113 c0680;
+[toque] PCI: 00:02.0 1234:1111 c0300; 00:03.0 8086:100e c0200; 00:04.0 1b36:0010 c0108;
+[acpi] Fer 0.26.0 — diagnostico ACPI (so leitura)
+[acpi] 7 tabelas: XSDT FACP DSDT APIC HPET WAET BGRT + 0 SSDT; DSDT 7115 bytes
+[acpi] FADT rev 1 perfil 0 SCI 9 PM1a_EVT 0xb000 PM1a_CNT 0xb004 GPE0 0xafe0
+[acpi] flags 0x80a5: botao de energia FIXO · sleep-button por metodo · HW reduzido nao
+[acpi] PNP0C0C: nao achado
+[acpi] PNP0C0E: nao achado
+[acpi] INT33D3: nao achado
+[acpi] MSHW0040: nao achado
+[acpi] MSHW0028: nao achado
+[acpi] INT344B: nao achado
+[acpi] INT3452: nao achado
+[acpi] INT34BB: nao achado
+[acpi] INT3453: nao achado
+[BOOT-PROC] retorno Ring 3: pid 9 'acpi-svc' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 9 'acpi-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'acpi-svc' raw=0xffffffffffffffff
+[audio-svc] som em processo proprio (C22): som: nenhum controlador HD Audio (9D71/2668/293E) encontrado; no Surface Go 1 o audio pode estar so no DSP SST 9D70 (64 ms)
+[audio-svc] saida de audio na prioridade 120 (tempo real)
+[audio-svc] no processador 0x8 (o dos drivers)
+[TREE] pid 3 criou pid 11 'wifi-diag' (caps 0x183, endpoint 7, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 11 'wifi-diag' (CPU 2[wifi-diag] diagnostico 0 no PID 11 (endpoint 7)
+)
+[wifi-diag] diagnostico 0 (processo proprio)
+[BOOT-PROC] retorno Ring 3: pid 11 'wifi-diag' raw=0xffffffffffffffff
+[instalador] discos: nvme0n1=InUse(FerOS 20261205.0821); midia ausente
+[instalador] instalado: slot A build 20261205.0821 grubenv fer_try= fer_trying= fer_bad=B
+[BOOT-PROC] entrando Ring 3: pid 11 'wifi-diag' (CPU 2)
+[BOOT-PROC] retorno Ring 3: pid 11 'wifi-diag' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 11 'wifi-diag' (CPU 2)
+[wifi] Fer 0.24.0 — diagnostico do Wi-Fi (Marvell 88W8897 11AB:2B38; ESTAGIO 1, SOMENTE LEITURA: nada e escrito no chip)
+[wifi] dispositivos PCI visiveis (barras 0..7): bus:dev.fn vendor:device classe
+[wifi]   00:00.0 8086:1237 classe 0600
+[wifi]   00:01.0 8086:7000 classe 0601
+[wifi]   00:01.1 8086:7010 classe 0101
+[wifi]   00:01.3 8086:7113 classe 0680
+[wifi]   00:02.0 1234:1111 classe 0300
+[wifi]   00:03.0 8086:100e classe 0200
+[wifi]   00:04.0 1b36:0010 classe 0108
+[wifi] 7 dispositivos; algum da Marvell (11AB): NAO
+[wifi] [1] ler o chip (somente leitura) — FEITO (este diagnóstico)
+[wifi] [2] arquivo de firmware mrvl/pcie8897_uapsta.bin — NÃO ENCONTRADO; copie-o para /downloads (a Marvell não permite redistribuí-lo)
+[wifi] [3] liberar DMA/bus-master para o 88W8897 no kernel (hoje dma:false) — A FAZER
+[wifi] [4] baixar o firmware e iniciar as filas de descritores (comando, resposta, eventos, TX, RX) — A FAZER
+[wifi] [5] comandos do firmware: ligar o rádio, varrer redes (scan), associar — A FAZER
+[wifi] [6] WPA2-PSK (PBKDF2 + 4-way handshake + AES-CCMP) e pilha IP sobre o Wi-Fi — A FAZER
+[wifi] resultado: chip 11AB:2B38 nao encontrado (errno 19); 7 dispositivos PCI visiveis, Marvell: nenhuma
+[BOOT-PROC] retorno Ring 3: pid 11 'wifi-diag' raw=0xffffffffffffffff
+[aml] AML: 366 nos, 1 tabelas, 0 erros de carga
+[aml] _GPE: _E01 _E02 _HID
+[aml] memoria ACPI real: 0 leituras ok; fora das regioes (paginas): fed00000
+[aml] acessos a regioes (sandbox, 6 no total; esp end larg r/w valor):
+[aml]  2 100000060 8 R 0
+[aml]  2 100000061 8 R 0
+[aml]  2 100000062 8 R 0
+[aml]  2 100000063 8 R 0
+[aml]  0 fed00000 32 R 0
+[aml]  0 fed00004 32 R 0
+[aml] 53 dispositivos: caminho HID sta
+[aml] PCI0 PNP0A03 -
+[aml] LNKA PNP0C0F b
+[aml] LNKB PNP0C0F b
+[aml] LNKC PNP0C0F b
+[aml] LNKD PNP0C0F b
+[aml] LNKS PNP0C0F b
+[aml] HPET PNP0103 0
+[aml] PCI0.PRES PNP0A06 -
+[aml] CPUS ACPI0010 -
+[aml] PCI0.GPE0 PNP0A06 b
+[aml] PCI0.PHPR PNP0A06 b
+[aml] PCI0.FWCF QEMU0002 b
+[aml] PCI0.S00 - -
+[aml] PCI0.S08 - -
+[aml] PCI0.S08.KBD PNP0303 f
+[aml] PCI0.S08.MOU PNP0F13 f
+[aml] PCI0.S08.FDC0 PNP0700 -
+[aml] PCI0.S08.FDC0.FLPA - -
+[aml] PCI0.S08.LPT1 PNP0400 f
+[aml] PCI0.S08.COM1 PNP0501 f
+[aml] PCI0.S08.RTC PNP0B00 -
+[aml] PCI0.S09 - -
+[aml] PCI0.S0B - -
+[aml] PCI0.S10 - -
+[aml] PCI0.S18 - -
+[aml] PCI0.S20 - -
+[aml] PCI0.S28 - -
+[aml] PCI0.S30 - -
+[aml] PCI0.S38 - -
+[aml] PCI0.S40 - -
+[aml] PCI0.S48 - -
+[aml] PCI0.S50 - -
+[aml] PCI0.S58 - -
+[aml] PCI0.S60 - -
+[aml] PCI0.S68 - -
+[aml] PCI0.S70 - -
+[aml] PCI0.S78 - -
+[aml] PCI0.S80 - -
+[aml] PCI0.S88 - -
+[aml] PCI0.S90 - -
+[aml] PCI0.S98 - -
+[aml] PCI0.SA0 - -
+[aml] PCI0.SA8 - -
+[aml] PCI0.SB0 - -
+[aml] PCI0.SB8 - -
+[aml] PCI0.SC0 - -
+[aml] PCI0.SC8 - -
+[aml] PCI0.SD0 - -
+[aml] PCI0.SD8 - -
+[aml] PCI0.SE0 - -
+[aml] PCI0.SE8 - -
+[aml] PCI0.SF0 - -
+[aml] PCI0.SF8 - -
+[LAT] vfs: 'fer' pid 3 syscall 10 esperou 20 ms na fila, rodou 0 ms (ultima fatia)
+[prefs] papel de parede (foto 640x400): 383269 bytes codificados em 38 ms; gravando em /downloads/wallpaper-a.qoi
+[fer] papel de parede: 10 (foto), gravando no disco
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 33 ms na fila, rodou 36 ms (ultima fatia)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 47 ms na fila, rodou 38 ms (ultima fatia)
+[wifi-diag] diagnostico 0 terminou em 242 ms
+[BOOT-PROC] retorno Ring 3: pid 11 'wifi-diag' raw=0x0
+[fer] mapa de memoria do boot: 20 entrada(s), relatorio /downloads/mapa-memoria-boot.txt
+[fer] boot tardio: etapa 1 (relatorios do mapa de memoria) em 44 ms; 23866 ms desde o inicio
+[TREE] pid 3 criou pid 12 'usb-svc' (caps 0x183, endpoint 8, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 12 'usb-svc' (CPU 3)
+[BOOT-PROC] retorno Ring 3: pid 12 'usb-svc' raw=0xfffffffffffffffe
+[fer] usb-svc lancado (pid 12, endpoint 8): driver USB fora da interface
+[BOOT-PROC] entrando Ring 3: pid 12 'usb-svc' (CPU 2)
+[usb-svc] driver USB em processo proprio (C22)
+[fer] audio-svc: som: nenhum controlador HD Audio (9D71/2668/293E) encontrado; no
+[BOOT-PROC] retorno Ring 3: pid 12 'usb-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 12 'usb-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'usb-svc' raw=0xffffffffffffffff
+[acpi-svc] diagnostico ACPI gravado em /downloads em 352 ms
+[usb-svc] usb: nenhum controlador xHCI (8086:9D2F / 1b36:000d) encontrado (15 ms)
+[bateria] ligando o driver ACPI
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:1237 c0600; 00:01.0 8086:7000 c0601; 00:01.1 8086:7010 c0101; 00:01.3 8086:7113 c0680;
+[toque] PCI: 00:02.0 1234:1111 c0300; 00:03.0 8086:100e c0200; 00:04.0 1b36:0010 c0108;
+[bateria] AML: 366 nos, 0 erros de carga
+[bateria] _PIC nao existe
+[bateria] _SB._INI nao existe
+[bateria] sem EC (PNP0C09)
+[bateria] sem bateria ACPI
+[bateria] sem adaptador ACPI0003/_PSR: tomada deduzida do _BST
+[toque] nova procura do painel: nenhum controlador I2C do chipset encontrado
+[toque] tentativa 2 em 113 ms: ainda sem toque
+[wifi-diag] diagnostico 0 terminou (396 ms)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 36 ms na fila, rodou 35 ms (ultima fatia)
+[acpi-svc] bateria: sem bateria ACPI
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 31 ms na fila, rodou 26 ms (ultima fatia)
+[botoes] ligando o motor ACPI
+[TREE] sem memoria para 'net-svc': NoMemory (frames livres: 589)
+[fer] sem servico de rede (spawn errno -12)
+[fer] boot tardio: etapa 2 (net-svc) em 3 ms; 24143 ms desde o inicio
+[acpi-svc] bateria: sem bateria ACPI
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 28 ms na fila, rodou 25 ms (ultima fatia)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 27 ms na fila, rodou 27 ms (ultima fatia)
+[fer] usb: nenhum controlador xHCI (8086:9D2F / 1b36:000d) encontrado (usb-svc pid 12, 389 ms)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 32 ms na fila, rodou 38 ms (ultima fatia)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 37 ms na fila, rodou 34 ms (ultima fatia)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 73 ms na fila, rodou 57 ms (ultima fatia)
+[LAT] vfs: 'acpi-svc' pid 9 syscall 2 esperou 128 ms na fila, rodou 4 ms (ultima fatia)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 59 ms na fila, rodou 55 ms (ultima fatia)
+[LAT] vfs: 'acpi-svc' pid 9 syscall 5 esperou 111 ms na fila, rodou 0 ms (ultima fatia)
+[fer] pendrives: []
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 57 ms na fila, rodou 49 ms (ultima fatia)
+[LAT] vfs: 'acpi-svc' pid 9 syscall 2 esperou 106 ms na fila, rodou 7 ms (ultima fatia)
+[LAT] vfs: 'fer' pid 3 syscall 2 esperou 51 ms na fila, rodou 21 ms (ultima fatia)
+[prefs] papel de parede (foto 640x400) gravado: 383269 bytes em 1241 ms
+[fer] papel de parede: 10 (foto), gravado no disco
+[botoes] motor: 366 nos AML, 0 erros de carga; PM1 b000/4 GPE0 afe0/4
+[botoes] abrindo o EC
+[botoes] sem EC (PNP0C09)
+[botoes] lendo _AEI
+[botoes] sem controlador GPIO INT344B
+[botoes] PM1_STS=0001 GPE0_STS=0000
+[botoes] PM1_EN=0000 PM1_CNT=0001 (SCI_EN=1) GPE0_EN=0000
+[botoes] lendo GPIO (comunidades F E C)
+[botoes] GPIO: 480 pinos lidos (bases 400 400 400)
+[botoes] modo ACPI ja estava ligado (SCI_EN=1)
+[botoes] volume chega por: sem pinos de volume pelo GPIO (modo ACPI mantido pelo botao de energia; crie /downloads/sem-acpi.txt para o volume pelo teclado do firmware)
+[acpi-svc] botoes: Ligado (GPIO: 480 pinos lidos (bases 400 400 400)). Aperte os botões; o log está em /downloads/botoes-1.txt e botoes-2.txt
+[acpi-svc] botoes: Ligado (GPIO: 480 pinos lidos (bases 400 400 400)). Aper
+[prefs] gravado: brilho 77% volume 27%
+[persist] reiniciando pelo SYS_POWER
+[prefs] discos descarregados antes de reiniciar em 2 ms: 2=ok
+[POWER] pid 3 pediu reiniciar
+[POWER] reiniciar: registrador 0xCF9

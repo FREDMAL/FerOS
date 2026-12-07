@@ -1,0 +1,7 @@
+//! Entrada, armazenamento e interfaces de dispositivos.
+pub(crate) use crate::input;
+pub(crate) use crate::irq_completion;
+#[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+pub(crate) use crate::storage;
+#[cfg(all(feature = "baremetal", target_os = "none"))]
+pub(crate) use crate::{devices, drivers_ring3};

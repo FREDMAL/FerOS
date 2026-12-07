@@ -1,0 +1,18 @@
+[package]
+name = "fer-host-demo"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Demonstração no host (sem hardware): Root Manager + driver de disco modelo + fila IPC do kernel. Legado: modo host-demo do kernel e apps/shell."
+
+[dependencies]
+fer-kernel = { path = "../../kernel" }
+fer-root-manager = { path = "../../system/services/security-svc/root-manager" }
+
+[[bin]]
+name = "fer-host-demo"
+path = "src/main.rs"
+
+[[bin]]
+name = "fer-shell"
+path = "src/bin/fer-shell.rs"

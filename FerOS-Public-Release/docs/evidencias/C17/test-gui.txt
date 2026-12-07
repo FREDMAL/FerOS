@@ -1,0 +1,74 @@
+== boot
+  ok: [boot] o kernel carregou o modulo da GUI
+  ok: [boot] a interface desenhou o primeiro quadro
+  ok: [boot] a interface comecou na tela de bloqueio
+  ok: os autotestes do kernel passaram
+  ok: mouse PS/2 iniciado
+  ok: o relogio (RTC) foi lido
+  ok: sem PANIC/FAULT depois do inicio da interface
+== arvore: o Root Manager lanca o Fer e delega as capabilities
+  ok: o Root Manager (Ring 3) lancou o Fer com spawn
+  ok: o kernel registrou o Fer como FILHO do Root Manager (profundidade 1)
+  ok: o Fer recebeu FS|IPC|FB|INPUT|POWER|SPAWN|PCI|DMA e CAP_BLOCK (caps 0xfbf)
+  ok: nenhum bit reservado foi delegado
+== bloqueio
+  ok: modo de video 1024x768
+  ok: o relogio grande aparece na tela de bloqueio
+== teclado: Enter desbloqueia
+  ok: [home] Enter desbloqueia (tela: home)
+  ok: a tela mudou do bloqueio para a home
+  ok: a grade de icones aparece
+== busca e janelas
+  ok: digitar filtrou a grade (a tela mudou)
+  ok: Enter abriu o Relogio (unico resultado)
+  ok: a janela do Relogio aparece
+  ok: Esc minimiza um app da interface (volta para a home)
+== Configuracoes: paginas pelo teclado
+  ok: abrir Configuracoes pela busca
+  ok: a lista lateral de paginas aparece
+  ok: Baixo -> pagina 1
+  ok: Baixo -> pagina 2
+  ok: o conteudo da pagina mudou
+  ok: Cima -> volta a pagina 1
+  ok: Esc minimiza as Configuracoes
+== Arquivos (processo proprio; listagem REAL do NextFS)
+  ok: abrir Arquivos pela busca
+  ok: o Arquivos roda em processo proprio
+  ok: a leitura da raiz nao falhou
+  ok: a barra lateral do Arquivos aparece
+  ok: a grade mostra as pastas da raiz (icones amarelos)
+  ok: a tecla Windows minimiza o Arquivos (processo proprio)
+== Instalador (modo live: abas Instalar e Atualizar)
+  ok: o Instalador sabe que o boot e live (ISO)
+  ok: abrir o Instalador pela busca
+  ok: o Instalador listou os discos
+  ok: abas Instalar | Atualizar com Instalar marcada (azul)
+  ok: nenhum disco fantasma (so o sda do QEMU)
+  ok: Direita troca para a aba Atualizar (azul do outro lado)
+  ok: a tecla Windows minimiza o Instalador
+== Navegador
+  ok: abrir o Navegador pela busca
+  ok: digitar um endereco + Enter mudou a pagina
+  ok: a tecla Windows minimiza o Navegador
+== bloquear e desbloquear com o mouse
+  ok: Esc na home sem busca -> bloqueia
+  ok: arrastar para cima com o mouse -> home
+== painel rapido e menu Energia
+  ok: Tab abriu o painel rapido sobre a home
+  ok: Enter no painel abriu o menu Energia
+  ok: Enter sozinho so cancela (nao pediu nada ao kernel)
+== energia: REINICIAR
+  ok: o Fer pediu ao kernel para REINICIAR
+  ok: a maquina reiniciou (QEMU com -no-reboot para no reset)
+  ok: sem PANIC/FAULT/WATCHDOG em toda a interacao
+  ok: power() nao falhou por falta de capability
+== fase 2 (novo boot): energia -> DESLIGAR
+  ok: [fase2] o kernel carregou o modulo da GUI
+  ok: [fase2] a interface desenhou o primeiro quadro
+  ok: [fase2] a interface comecou na tela de bloqueio
+  ok: [fase2] Enter desbloqueia (tela: home)
+  ok: o Fer pediu ao kernel para DESLIGAR
+  ok: a maquina desligou (status do QEMU: '[D\x1b[D\x1b[Dinfo status\x1b[K\r\nVM status: paused (shutdown)\r\n(qemu)')
+  ok: sem PANIC
+
+GUI: TODOS OS CHECKS OK (capturas em build/gui-shots/)

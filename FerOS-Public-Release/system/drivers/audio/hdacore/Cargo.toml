@@ -1,0 +1,12 @@
+[package]
+name = "hdacore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Audio Intel HD Audio em Ring 3: diagnostico (leitura) + driver de saida (controlador, CORB/RIRB, codec generico, fluxo DMA ciclico, player de WAV); logica pura testada no host com um simulador"
+
+[dependencies]
+libm = "0.2"
+
+[dev-dependencies]
+fer-core = { path = "../../../../sdk/fer-core" }

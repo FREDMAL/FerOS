@@ -1,0 +1,65 @@
+FerOS C22.7 — regressões (2026-12-05 20:52, QEMU). Nada disto rodou no Surface Go.
+
+make iso: rc=0, avisos=0
+make test rc=0 1586 ok 0 falhas 69s
+validate tentativa 1 rc=0 0s
+contracts rc=2 (contratos C3.130 e C3.201 desatualizados; atualizados)
+test-qemu tentativa 1 rc=0 42s
+test-selfheal tentativa 1 rc=0 56s
+test-gui tentativa 1 rc=0 142s
+test-freeze tentativa 1 rc=0 152s
+test-install-nvme tentativa 1 rc=0 181s
+test-video-disco vp8 rc=1 118s
+test-video-disco h264 rc=0 64s
+test-persist-nvme rc=0 54s
+contracts (depois de atualizar C3.130 e C3.201): rc=0
+test-toque rc=0
+
+== make test-toque
+python3 tools/qemu/test-toque.py
+== ISO de teste: build/toque/teste.iso (fer.test.crash=toque); processadores: 2
+  ok: a interface subiu
+  ok: 16 arrastos inteiros na interface, toca/solta sempre alternando
+  ok: a interface nunca soltou o dedo no meio do arrasto
+   maior intervalo entre movimentos por arrasto (ms): [40, 28, 17, 22, 18, 15, 15, 16, 18, 15, 12, 17, 16, 27, 21, 15]
+   movimentos entregues por arrasto (de 60): [54, 54, 58, 58, 58, 58, 54, 59, 59, 59, 55, 54, 57, 56, 53, 56]
+   maior intervalo entre buscas da interface por arrasto (ms): [34, 21, 17, 22, 17, 9, 13, 9, 17, 7, 6, 8, 6, 27, 21, 10]
+  ok: arrasto continuo: mediana do maior intervalo 17 ms (ate 50 ms)
+   travadas da interface no periodo: 0 []
+
+TOQUE: TUDO OK
+
+== test-video-disco (H.264)
+  ok   video de teste com 29 MB
+  ok   video gravado em /downloads no disco instalado
+  ok   teste ligado no boot.cfg do slot A
+  ok   feros-x86_64.elf desta compilacao no slot A
+  ok   gui.nximg desta compilacao no slot A
+  ok   o sistema instalado ve o video em /downloads
+  ok   o video comecou: [fer] video: primeiro quadro na tela 1416 ms depois do clique; 0 leituras de 64 KiB do disco
+  ok   tempo de ler o arquivo inteiro medido: [vteste] ler o arquivo inteiro (31170185 bytes) do disco: 8049 ms
+
+  antes (so a leitura do arquivo inteiro, sem contar a decodificacao): 8049 ms
+  agora (do clique ao primeiro quadro, decodificacao inclusa):        1416 ms
+  ok   o primeiro quadro chega antes do que so a leitura do arquivo inteiro levava
+
+RESULTADO: TUDO OK
+
+== test-video-disco --codec vp8 (antes de o teste deixar de comparar tempo no VP8 por software do QEMU)
+  ok   video de teste com 24 MB
+  ok   video gravado em /downloads no disco instalado
+  ok   teste ligado no boot.cfg do slot A
+  ok   feros-x86_64.elf desta compilacao no slot A
+  ok   gui.nximg desta compilacao no slot A
+  ok   o sistema instalado ve o video em /downloads
+  ok   o video comecou: [fer] video: primeiro quadro na tela 46147 ms depois do clique; 0 leituras de 64 KiB do disco
+  ok   tempo de ler o arquivo inteiro medido: [vteste] ler o arquivo inteiro (25727860 bytes) do disco: 6825 ms
+  ok   o FerMedia leu o video direto do disco (a GUI nao serviu blocos)
+
+  antes (so a leitura do arquivo inteiro, sem contar a decodificacao): 6825 ms
+  agora (do clique ao primeiro quadro, decodificacao inclusa):        46147 ms
+  FALHA o primeiro quadro chega antes do que so a leitura do arquivo inteiro levava
+
+RESULTADO: 1 falha(s)
+
+test-video-disco --codec vp8 (final): rc=0

@@ -1,0 +1,3 @@
+//! Object Manager: ponto de extensão arquitetural.
+//! Não há implementação executável de Object Manager no C3.137 de origem.
+pub(crate) const IMPLEMENTED: bool = false;

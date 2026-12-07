@@ -1,0 +1,15 @@
+[package]
+name = "audio-svc"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "Som (Intel HD Audio, mixer e sons do sistema) em processo proprio (C22): se o driver travar ou cair, a interface continua e o recria"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+hdacore = { path = "../../drivers/audio/hdacore" }
+fer-mediagraph = { path = "../../../sdk/fer-mediagraph" }
+
+[[bin]]
+name = "audio-svc"
+path = "src/main.rs"

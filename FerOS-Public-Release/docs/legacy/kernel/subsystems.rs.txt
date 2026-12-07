@@ -1,0 +1,81 @@
+//! Fachada de compatibilidade C3.136+.
+//!
+//! Código novo deve importar `crate::architecture::*`. Os nomes abaixo
+//! preservam a organização anterior enquanto os consumidores são migrados.
+//! Nenhuma implementação é compilada duas vezes.
+
+pub(crate) mod nt {
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::syscall;
+}
+
+pub(crate) mod ke {
+    pub(crate) use crate::architecture::ipc::messages as ipc;
+    pub(crate) use crate::architecture::scheduler::topology as smp;
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::architecture::scheduler::policy as sched;
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::shm;
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::{kernel, serial};
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::architecture::scheduler::hardware as smp_hw;
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::ring0;
+}
+
+pub(crate) mod mm {
+    pub(crate) use crate::architecture::memory::frames;
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::architecture::memory::{paging, uaccess};
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::architecture::memory::kernel_manager as mm;
+}
+
+pub(crate) mod ps {
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::architecture::team::{image, process, tree};
+}
+
+pub(crate) mod io {
+    pub(crate) use crate::architecture::io::input;
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::architecture::io::storage;
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::{devices, drivers_ring3};
+}
+
+pub(crate) mod fs {
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::architecture::filesystem::{nextfs, vfs};
+}
+
+pub(crate) mod hal {
+    pub(crate) use crate::architecture::platform::{acpi, bootmap, mbinfo, power};
+    #[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+    pub(crate) use crate::architecture::platform::pci;
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::architecture::platform::{arch, bootfx, msi};
+}
+
+pub(crate) mod ex {
+    #[cfg(all(feature = "baremetal", target_os = "none"))]
+    pub(crate) use crate::architecture::diagnostics::{benchmark, selftest};
+}
+
+pub(crate) mod ob {
+    pub(crate) use crate::architecture::object::IMPLEMENTED;
+}
+
+pub(crate) mod team {
+    pub(crate) use crate::architecture::team::{
+        belongs_to_team, is_team_member, leader_slot_for, may_finalize,
+        MembershipError, TeamId, TeamIdentity, ThreadId, ThreadIdentity, ThreadKind,
+    };
+}
+
+pub(crate) mod synchronization {
+    pub(crate) use crate::architecture::synchronization::{
+        ConditionVariable, KernelMutex, LockTracker, Semaphore, SpinLock, SyncError, TicketLock, WaitQueue,
+    };
+}

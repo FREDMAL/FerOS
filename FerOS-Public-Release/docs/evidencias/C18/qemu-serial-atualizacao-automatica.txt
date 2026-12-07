@@ -1,0 +1,24 @@
+[instalador] atualizacao automatica: ligada (a cada 360 min); servidores: http://192.0.2.2:8090/feros/stable/ http://10.0.2.2:8090/feros/stable/
+[instalador] build 20261203.1200
+[instalador] boot: live=false slot=Some('A') teste=false raiz=nextfs-gpt (modo instalado: so Atualizar)
+[instalador] discos: sda=InUse(FerOS 20261203.1200); midia ausente
+[instalador] instalado: slot A build 20261203.1200 grubenv fer_try= fer_trying= fer_bad=
+[instalador] boot no slot A confirmado
+[instalador] procura automatica em http://192.0.2.2:8090/feros/stable/ http://10.0.2.2:8090/feros/stable/
+[instalador] servidor: versao nova 20261203.1815 (2097152 bytes a baixar)
+[instalador] baixando em segundo plano 20261203.1815 no slot B; passo 1: Conferindo a assinatura
+[instalador] passo 2: Baixando a versão nova
+[instalador] passo 3: Verificando os arquivos
+[instalador] passo 4: Atualizando o carregador de boot
+[instalador] passo 5: Finalizando
+[instalador] slot B limpo; 2 MB a baixar
+[instalador] slot B preparado com o build 20261203.1815 (conferido); instala quando a pessoa quiser
+[instalador] FIM download ok: FerOS 20261203.1815 pronto no slot B (baixados 2097152 bytes); espera a pessoa mandar instalar
+[instalador] discos: sda=InUse(FerOS 20261203.1200); midia ausente
+[instalador] instalado: slot A build 20261203.1200 grubenv fer_try= fer_trying= fer_bad=
+[instalador] versao 20261203.1815 ja baixada no slot livre: espera a pessoa mandar instalar
+[instalador] instalando a versao baixada 20261203.1815 (slot B): conferindo de novo
+[instalador] passo 4: Atualizando o carregador de boot
+[instalador] passo 5: Finalizando
+[instalador] slot B pronto com o build 20261203.1815; o próximo boot o testa
+[instalador] FIM instalar baixada ok: FerOS 20261203.1815 conferido de novo e armado no slot B. Reiniciando…

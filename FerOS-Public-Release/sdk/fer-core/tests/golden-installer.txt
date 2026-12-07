@@ -1,0 +1,8 @@
+i1_discos 59ad0c3d448e2446
+i2_confirmar 9b26f72e3631bd40
+i3_confirmar_de_novo c3b4c1a8a678ffbc
+i4_instalando 11a19d020e5c6e17
+i5_concluido b32c0a839b0e5298
+i6_live_atualizar a443e6731a74618f
+i7_atualizacao_disponivel 9bc4599c5e099f84
+i8_atualizando be045209c2552630

@@ -1,0 +1,57 @@
+FerOS C22.3 — regressões (2026-12-05 02:06, QEMU). Nada disto rodou no Surface Go.
+
+validate rc=0 0s
+test-qemu rc=0 35s
+test-toque rc=0 68s
+test-selfheal rc=0 53s
+test-gui rc=0 137s
+test-freeze rc=0 144s
+test-install rc=0 381s
+make test rc=0 (depois de atualizar a imagem de referencia da tela de Configuracoes > Tela: "Automatica (nativa)" e Alta marcada) 214s
+contracts rc=0
+make iso: rc=0, avisos=0
+make test: 1571 ok, 0 falhas
+
+== Atividade no make test-gui (por segundo; contadores do kernel a cada 30 s)
+c22-gui-main.log:
+  entradas em Ring 3 1980, esperas pela trava global 622, acordes 812, syscalls 5971
+  entradas em Ring 3 1991, esperas pela trava global 620, acordes 810, syscalls 5937
+  linhas do serial 'retorno Ring 3 ... raw=-3' (pergunta 'ainda vive?'): 10840
+c221-gui-main.log:
+  entradas em Ring 3 1304, esperas pela trava global 315, acordes 488, syscalls 4591
+  entradas em Ring 3 1296, esperas pela trava global 298, acordes 524, syscalls 4589
+  linhas do serial 'retorno Ring 3 ... raw=-3' (pergunta 'ainda vive?'): 12580
+c223-gui-main.log:
+  entradas em Ring 3 1222, esperas pela trava global 284, acordes 441, syscalls 4694
+  entradas em Ring 3 1218, esperas pela trava global 273, acordes 476, syscalls 4647
+  linhas do serial 'retorno Ring 3 ... raw=-3' (pergunta 'ainda vive?'): 19
+
+== make test-toque (2 processadores)
+python3 tools/qemu/test-toque.py
+== ISO de teste: build/toque/teste.iso (fer.test.crash=toque); processadores: 2
+  ok: a interface subiu
+  ok: 18 arrastos inteiros na interface, toca/solta sempre alternando
+  ok: a interface nunca soltou o dedo no meio do arrasto
+   maior intervalo entre movimentos por arrasto (ms): [273, 42, 30, 19, 18, 19, 19, 21, 16, 25, 18, 18, 19, 21, 18, 23, 17, 24]
+   movimentos entregues por arrasto (de 60): [1, 1, 45, 48, 45, 46, 48, 44, 50, 45, 48, 47, 47, 44, 50, 46, 44, 45]
+   maior intervalo entre buscas da interface por arrasto (ms): [273, 42, 22, 11, 15, 13, 12, 12, 12, 25, 13, 12, 11, 12, 11, 23, 12, 24]
+  ok: arrasto continuo: mediana do maior intervalo 19 ms (ate 50 ms)
+   travadas da interface no periodo: 1 [('shell.render (inicio/bloqueio)', '198')]
+
+TOQUE: TUDO OK
+
+== Teclado e mouse com 4 processadores (QEMU num computador de 2 núcleos)
+interface presa fora do último processador: teclado/mouse perdidos (Instalador travou no teste); interface livre: ok
+interface dormindo numa porta com prazo: teclado/mouse perdidos no teste do Instalador; sono simples: ok (test-install TUDO OK)
+
+== make test-install (fim)
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+  ok: o GRUB da EFI subiu o slot A (fer.slot=A)
+  ok: raiz = particao FerOS do GPT: [NEXTFS] particao FerOS (GPT) montada: setores 616448..4192256 do disco 0
+  ok: Instalador em modo instalado: so a aba Atualizar
+  ok: a interface confirmou o boot
+  ok: grubenv armado pelo host: fer_slot=A fer_try=B
+  ok: o GRUB tentou o slot B uma vez
+  ok: o boot seguinte voltou sozinho ao slot A
+  ok: slot com problema em quarentena: [instalador] instalado: slot A build 20261205.0144 grubenv fer_try= fer_trying= fer_bad=B
+RESULTADO: TUDO OK

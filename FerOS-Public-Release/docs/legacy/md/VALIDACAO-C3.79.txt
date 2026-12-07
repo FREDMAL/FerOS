@@ -1,0 +1,15 @@
+Fer C3.79 — H1 comparador
+
+PASS: scripts/test-compare-h1.py (7/7)
+PASS: scripts/test-h1-contracts.py (8/8)
+PASS: scripts/test-c377-contracts.py (6/6)
+PASS: scripts/test-c376-contracts.py (5/5)
+PASS: scripts/test-c375-contracts.py (6/6)
+PASS: scripts/test-c3-contracts.py (60/60)
+PASS: scripts/validate-c3-build-inputs.py (15/15)
+PASS: sintaxe Python dos scripts H1
+
+PENDENTE: cargo test, compilacao bare-metal, ISO, QEMU e teste fisico Surface Go.
+Motivo: cargo/rustc/rustup, GRUB ISO builder e xorriso indisponiveis neste ambiente.
+
+Nenhum caminho de execucao do kernel, driver, MMIO, DMA, VT-d ou preempcao foi alterado.

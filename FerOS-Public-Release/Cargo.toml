@@ -1,0 +1,145 @@
+[workspace]
+resolver = "2"
+# Workspaces próprios: o fuzzer roda no host com perfil próprio.
+exclude = ["tools/fuzz"]
+members = [
+    # Kernel e imagem de boot
+    "kernel",
+    "boot/x86_64",
+    # SDK: contratos e bibliotecas compartilhadas
+    "sdk/fer-abi",
+    "sdk/fer-cap",
+    "sdk/fer-ipc",
+    "sdk/fer-pkg",
+    "sdk/fer-ui",
+    "sdk/fer-core",
+    "sdk/fer-install",
+    "sdk/fer-window",
+    "sdk/fer-mediagraph",
+    # Sistema: supervisor, runtimes, drivers e serviços em Ring 3
+    "system/supervisor",
+    "system/runtime/fer-rt",
+    "system/runtime/corocore",
+    "system/runtime/netcore",
+    "system/runtime/web-engine/jscore",
+    "system/runtime/media/jpegcore",
+    "system/runtime/media/mp3core",
+    "system/runtime/media/fermedia",
+    "system/drivers/drivercore",
+    "system/drivers/storage/disk-svc",
+    "system/drivers/storage/blkcore",
+    "system/drivers/bus/xhcicore",
+    "system/drivers/bus/acpicore",
+    "system/drivers/bus/amlcore",
+    "system/drivers/display/gpucore",
+    "system/drivers/audio/hdacore",
+    "system/drivers/input/touchcore",
+    "system/drivers/input/sensorcore",
+    "system/drivers/network/wificore",
+    "system/drivers/network/athcore",
+    "system/drivers/network/wifi-diag",
+    "system/services/storage-svc/fatcore",
+    "system/drivers/input/hid-keyboard",
+    "system/drivers/display/hd615-video",
+    "system/drivers/network/mrvl-wifi",
+    "system/drivers/storage/disk-model",
+    "system/services/security-svc/root-manager",
+    "system/services/net-svc",
+    "system/services/acpi-svc",
+    "system/services/input-svc",
+    "system/services/audio-svc",
+    "system/services/usb-svc",
+    "system/services/media-svc",
+    "system/services/display-svc",
+    # Aplicativos
+    "apps/shell",
+    "apps/browser",
+    "apps/files",
+    "apps/photos",
+    "apps/media-player",
+    "apps/demo",
+    # Bibliotecas de terceiros adaptadas para no_std
+    "third_party/vp8-decoder",
+    "third_party/rusty-vp9",
+    "third_party/filmcraft-bitstream",
+    "third_party/filmcraft-av1",
+    # Ferramentas de host
+    "tools/host-demo",
+]
+# `cargo check` / `cargo test` sem argumentos: tudo que compila e testa no host.
+# Ficam de fora a imagem de boot (alvo bare-metal) e os binários Ring 3: eles
+# ligam o runtime `fer-rt/rt` (panic handler, `_start`) e só existem no alvo
+# x86_64-fer-user (veja `make userland`).
+default-members = [
+    "kernel",
+    "system/drivers/storage/blkcore",
+    "sdk/fer-abi",
+    "sdk/fer-cap",
+    "sdk/fer-ipc",
+    "sdk/fer-pkg",
+    "sdk/fer-ui",
+    "sdk/fer-core",
+    "sdk/fer-install",
+    "sdk/fer-window",
+    "sdk/fer-mediagraph",
+    "system/supervisor",
+    "system/runtime/fer-rt",
+    "system/runtime/corocore",
+    "system/runtime/netcore",
+    "system/runtime/web-engine/jscore",
+    "system/runtime/media/jpegcore",
+    "system/runtime/media/mp3core",
+    "system/runtime/media/fermedia",
+    "system/drivers/drivercore",
+    "system/drivers/bus/xhcicore",
+    "system/drivers/bus/acpicore",
+    "system/drivers/bus/amlcore",
+    "system/drivers/display/gpucore",
+    "system/drivers/audio/hdacore",
+    "system/drivers/input/touchcore",
+    "system/drivers/input/sensorcore",
+    "system/drivers/network/wificore",
+    "system/drivers/network/athcore",
+    "system/services/storage-svc/fatcore",
+    "system/drivers/input/hid-keyboard",
+    "system/drivers/display/hd615-video",
+    "system/drivers/network/mrvl-wifi",
+    "system/drivers/storage/disk-model",
+    "system/services/security-svc/root-manager",
+    "system/drivers/input/hid-keyboard",
+    "system/drivers/display/hd615-video",
+    "system/drivers/network/mrvl-wifi",
+    "system/drivers/storage/disk-model",
+    "system/services/security-svc/root-manager",
+    "third_party/vp8-decoder",
+    "third_party/rusty-vp9",
+    "third_party/filmcraft-bitstream",
+    "third_party/filmcraft-av1",
+    "tools/host-demo",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+fer-abi = { path = "sdk/fer-abi" }
+fer-cap = { path = "sdk/fer-cap" }
+fer-ipc = { path = "sdk/fer-ipc" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = 2
+
+# Userland Ring 3 (SSE2, alvo x86_64-fer-user): o perfil do workspace userland legado.
+# Uso: cargo build --profile userland --target system/runtime/fer-rt/x86_64-fer-user.json ...
+[profile.userland]
+inherits = "release"
+opt-level = 3
+debug = false

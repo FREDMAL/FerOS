@@ -1,0 +1,16 @@
+[package]
+name = "photos-app"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "App Imagens do Fer em processo proprio (C3.187): JPEG e PNG decodificados fora da interface"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+fer-core = { path = "../../sdk/fer-core" }
+netcore = { path = "../../system/runtime/netcore" }
+jpegcore = { path = "../../system/runtime/media/jpegcore" }
+
+[[bin]]
+name = "photos-app"
+path = "src/main.rs"

@@ -1,0 +1,9 @@
+//! Abstração de plataforma e HAL: descoberta e inicialização do hardware.
+pub(crate) use crate::acpi;
+pub(crate) use crate::bootmap;
+pub(crate) use crate::mbinfo;
+pub(crate) use crate::power;
+#[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+pub(crate) use crate::pci;
+#[cfg(all(feature = "baremetal", target_os = "none"))]
+pub(crate) use crate::{arch, bootfx, msi};

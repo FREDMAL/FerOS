@@ -1,0 +1,14 @@
+[package]
+name = "disk-svc"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "Driver de disco do Fer em Ring 3: ATA PIO (CAP_IO), NVMe e eMMC/SD (CAP_PCI|CAP_DMA, so os dispositivos de disco da lista do kernel)"
+
+[dependencies]
+fer-rt = { path = "../../../runtime/fer-rt", features = ["rt"] }
+blkcore = { path = "../blkcore" }
+
+[[bin]]
+name = "disk-svc"
+path = "src/main.rs"

@@ -1,0 +1,69 @@
+FerOS C22.4 — regressões (2026-12-05 09:31, QEMU). Nada disto rodou no Surface Go.
+
+make iso: rc=0, avisos=0
+make test: 1578 ok, 0 falhas (7 testes novos; imagem de referência de Configurações > Dispositivos atualizada: texto do cartão Disco)
+validate rc=0 | contracts rc=0
+test-qemu rc=0 | test-toque rc=0 | test-selfheal rc=0 | test-gui rc=0 | test-freeze rc=0
+test-install rc=0 (IDE) | test-install-nvme rc=0
+test-persist rc=0 (IDE) | test-persist-nvme rc=0
+
+Observação: o test-install às vezes para no passo 1 porque as teclas digitadas na tela inicial (busca "instalador")
+não chegam à interface (QEMU, teclado PS/2, 4 processadores). Reproduzido fora do teste: C22.4 4 de 9 vezes, C22.3
+compilada do pacote entregue 2 de 5 vezes, build de 3/12 0 de 4. Já existia antes desta etapa; não foi corrigido aqui.
+No Surface o teclado (Type Cover) é USB, outro caminho.
+
+== make test-persist (IDE)
+  ok   disco instalado com GPT (2 particoes)
+  ok   boot.cfg do slot A lido da EFI
+  ok   teste de persistencia ligado no boot.cfg (fer.test.persist=1)
+== boot 0
+  ok   o shell contou o que voltou do disco: [persist] boot 0: papel=9 foto=- brilho=100 volume=60 apagar=1
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   mudou papel de parede, brilho, volume e apagar a tela
+  ok   brilho e volume gravados depois de parar de mudar
+  ok   reiniciou pelo SYS_POWER
+  ok   o cache do disco foi descarregado antes de reiniciar: [prefs] discos descarregados antes de reiniciar em 17 ms: 0=ok
+== boot 1
+  ok   o shell contou o que voltou do disco: [persist] boot 1: papel=3 foto=- brilho=42 volume=27 apagar=9
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   tudo voltou depois de reiniciar: papel 3 (3) brilho 42 (42) volume 27 (27) apagar 9 (9)
+  ok   trocou para uma foto: [persist] mudou: foto=640x400/7cdc19c5 brilho=77
+  ok   a foto foi gravada no disco (wallpaper.qoi)
+  ok   reiniciou pelo SYS_POWER
+  ok   o cache do disco foi descarregado antes de reiniciar: [prefs] discos descarregados antes de reiniciar em 0 ms: 0=ok
+== boot 2
+  ok   o shell contou o que voltou do disco: [persist] boot 2: papel=10 foto=640x400/7cdc19c5 brilho=77 volume=27 apagar=9
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   a mesma foto voltou depois de reiniciar: 640x400/7cdc19c5 (esperado 640x400/7cdc19c5)
+  ok   brilho 77 (77), volume 27 (27), apagar 9 (9)
+  ok   teste terminou
+
+RESULTADO: TUDO OK
+
+== make test-persist-nvme
+  ok   disco instalado com GPT (2 particoes)
+  ok   boot.cfg do slot A lido da EFI
+  ok   teste de persistencia ligado no boot.cfg (fer.test.persist=1)
+== boot 0
+  ok   o shell contou o que voltou do disco: [persist] boot 0: papel=9 foto=- brilho=100 volume=60 apagar=1
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   mudou papel de parede, brilho, volume e apagar a tela
+  ok   brilho e volume gravados depois de parar de mudar
+  ok   reiniciou pelo SYS_POWER
+  ok   o cache do disco foi descarregado antes de reiniciar: [prefs] discos descarregados antes de reiniciar em 0 ms: 2=ok
+== boot 1
+  ok   o shell contou o que voltou do disco: [persist] boot 1: papel=3 foto=- brilho=42 volume=27 apagar=9
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   tudo voltou depois de reiniciar: papel 3 (3) brilho 42 (42) volume 27 (27) apagar 9 (9)
+  ok   trocou para uma foto: [persist] mudou: foto=640x400/7cdc19c5 brilho=77
+  ok   a foto foi gravada no disco (wallpaper.qoi)
+  ok   reiniciou pelo SYS_POWER
+  ok   o cache do disco foi descarregado antes de reiniciar: [prefs] discos descarregados antes de reiniciar em 2 ms: 2=ok
+== boot 2
+  ok   o shell contou o que voltou do disco: [persist] boot 2: papel=10 foto=640x400/7cdc19c5 brilho=77 volume=27 apagar=9
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   a mesma foto voltou depois de reiniciar: 640x400/7cdc19c5 (esperado 640x400/7cdc19c5)
+  ok   brilho 77 (77), volume 27 (27), apagar 9 (9)
+  ok   teste terminou
+
+RESULTADO: TUDO OK

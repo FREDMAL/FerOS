@@ -1,0 +1,15 @@
+[package]
+name = "input-svc"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "Toque (I2C-HID) e sensor de rotacao (Intel ISH) em processo proprio (C22): se travarem ou cairem, a interface continua e o recria"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+touchcore = { path = "../../drivers/input/touchcore" }
+sensorcore = { path = "../../drivers/input/sensorcore" }
+
+[[bin]]
+name = "input-svc"
+path = "src/main.rs"

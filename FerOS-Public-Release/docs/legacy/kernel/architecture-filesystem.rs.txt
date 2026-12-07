@@ -1,0 +1,4 @@
+//! VFS e sistemas de arquivos.
+#[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+pub(crate) use crate::{nextfs, vfs};
+pub(crate) use crate::vfs::async_io;

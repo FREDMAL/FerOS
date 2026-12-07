@@ -1,0 +1,15 @@
+[package]
+name = "vids-app"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Biblioteca do app Videos do Fer em processo proprio (C3.187): varredura, cabecalhos e capas fora da interface; o player continua na interface"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+fer-core = { path = "../../sdk/fer-core" }
+mp3core = { path = "../../system/runtime/media/mp3core" }
+
+[[bin]]
+name = "vids-app"
+path = "src/main.rs"

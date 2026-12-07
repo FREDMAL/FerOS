@@ -1,0 +1,33 @@
+Regressoes C20 (2026-12-04)
+-- rodada 1 (antes do ajuste do autoteste no modo live):
+iso rc=0 avisos=0
+make test rc=0
+validate rc=0
+test-qemu rc=0
+test-gui rc=0
+test-install rc=0
+test-install-nvme rc=0
+test-freeze rc=0
+-- rodada final (versao C20):
+iso rc=0 avisos=0
+make test rc=0 1561 ok 0 falhas avisos=0
+contracts rc=0
+test-qemu rc=0
+test-install-sd rc=0
+test-gui rc=0
+
+boot live sem disco (raiz em memoria):
+[VFS] Montagens: / (nextfs v3 em memoria, ate 443 MiB; gasta so o que for gravado), /tmp (ramfs), /cache (memoria, 32 MiB)
+[NEXTFS] arquivo de 48 MiB gravado, conferido e apagado em 0 ms: Ok(())
+[FER] SELFTEST COMPLETE: 76/76
+
+instalado (NVMe, UEFI):
+[NEXTFS] particao FerOS (GPT) montada: setores 616448..4192256 do disco 2 (NextFS v3).
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 4192255)]
+
+boot com disco v3 (test-qemu):
+      3 [NEXTFS] Volume v3 montado.
+      1 [NEXTFS] arquivo de 6 MiB gravado, conferido e apagado em 6365 ms: Ok(())
+      1 [NEXTFS] arquivo de 6 MiB gravado, conferido e apagado em 6585 ms: Ok(())
+      1 [NEXTFS] arquivo de 6 MiB gravado, conferido e apagado em 7044 ms: Ok(())
+      1 [NEXTFS] arquivo de 6 MiB gravado, conferido e apagado em 8037 ms: Ok(())

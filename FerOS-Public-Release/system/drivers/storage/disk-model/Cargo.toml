@@ -1,0 +1,5 @@
+[package]
+name = "fer-disk-driver"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"

@@ -1,0 +1,24 @@
+Fer v0.24.0 — C3.74
+
+Implementado:
+- Tipos Multiboot2 1..=5 contabilizados separadamente.
+- Tipos fora de 1..=5 listados como desconhecidos e explicitamente não mapeáveis/não alocáveis.
+- Região tipo 20 do relatório Surface Go coberta por teste de contrato.
+- Resumo de memória corrigido: tipo 2 reservado e tipo 4 ACPI NVS não são somados no mesmo campo.
+- DMA, bus-master, CE, firmware e IOMMU permanecem desativados.
+
+Testes Python executados:
+- scripts/test-c374-contracts.py: 3/3 OK
+- scripts/test-c373-contracts.py: 3/3 OK
+- scripts/test-c372-contracts.py: 4/4 OK
+- scripts/test-c3-contracts.py: 60/60 OK
+
+Não executado neste ambiente:
+- cargo test / rustc / build ISO (toolchain Rust ausente)
+- boot físico no Surface Go
+
+Próximo teste de hardware:
+1. Compilar a ISO no host Fedora/Rust do projeto.
+2. Iniciar no Surface Go.
+3. Abrir Arquivos > Downloads > mapa-memoria-boot.txt.
+4. Confirmar AUDITORIA_C374 e a linha TIPO_NAO_RECONHECIDO para a região tipo 20.

@@ -1,0 +1,6 @@
+Etapa C3.3 — retorno por quadro de trap
+Assembly GNU as --64: VALIDADO (trap.S).
+ZIP: integridade VALIDADA.
+Rust/cargo/testes/ISO/QEMU: PENDENTES (ferramentas indisponíveis neste ambiente).
+Troca de contexto alternativo: NÃO ATIVADA.
+Preempção: DESABILITADA.

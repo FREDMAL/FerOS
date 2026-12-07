@@ -1,0 +1,8 @@
+[package]
+name = "touchcore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Toque do Surface Go 1 em Ring 3: controlador I2C DesignWare (LPSS) + I2C-HID + contatos de toque (logica pura, testada no host)"
+
+[dependencies]

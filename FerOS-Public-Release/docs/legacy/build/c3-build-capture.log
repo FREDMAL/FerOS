@@ -1,0 +1,46 @@
+/usr/bin/make c3-preflight-build
+make[1]: Entering directory '/home/claude/src/fer_c3172'
+python3 ./scripts/check-c3-environment.py --profile build
+Fer C3.20 — preflight | raiz: /home/claude/src/fer_c3172
+Toolchain solicitada: nightly
+Este comando nao executa build, ISO ou QEMU.
+
+[OK   ] Python 3: /usr/local/bin/python3 — Python 3.13.18
+[OK   ] Make: /usr/bin/make — GNU Make 4.3
+[OK   ] GNU assembler: /usr/bin/as — GNU assembler (GNU Binutils for Ubuntu) 2.42
+[OK   ] GNU linker: /usr/bin/ld — GNU ld (GNU Binutils for Ubuntu) 2.42
+[OK   ] Cargo: /root/.cargo/bin/cargo — cargo 1.97.0 (c980f4866 2026-06-30)
+[OK   ] Rustc: /root/.cargo/bin/rustc — rustc 1.97.0 (2d8144b78 2026-07-07)
+[OK   ] Rustup: /root/.cargo/bin/rustup — rustup 1.28.2 (e4f3ad6f8 2025-04-28)
+[OK   ] QEMU x86_64: dispensado no perfil build; exigido no perfil full
+[FALTA] GRUB ISO builder: nao encontrado no PATH (aceita: grub-mkrescue, grub2-mkrescue)
+[FALTA] xorriso: nao encontrado no PATH (aceita: xorriso)
+[AVISO] GRUB Multiboot checker: nao encontrado no PATH (aceita: grub-file, grub2-file)
+[OK   ] Rust toolchain list: stable-x86_64-unknown-linux-gnu (active, default)
+[FALTA] Toolchain nightly: nao aparece em `rustup toolchain list` (nightly)
+[OK   ] Pillow (test-net): modulo Python disponivel
+[OK   ] cryptography (test-tls): modulo Python disponivel
+[OK   ] Arquivo Cargo.toml: presente
+[OK   ] Arquivo rust-toolchain.toml: presente
+[OK   ] Arquivo .cargo/config.toml: presente
+[OK   ] Arquivo kernel/src/HAL/trap.S: presente
+[OK   ] Arquivo scripts/build-userland.sh: presente
+[OK   ] Arquivo scripts/build-iso.sh: presente
+[OK   ] Arquivo scripts/test-qemu.sh: presente
+[OK   ] Arquivo scripts/test-c3-contracts.py: presente
+[OK   ] Arquivo scripts/test-gui.py: presente
+[OK   ] Arquivo scripts/test-net.py: presente
+[OK   ] Arquivo scripts/test-tls.py: presente
+[OK   ] Arquivo scripts/pack-image.py: presente
+[OK   ] Arquivo boot/grub.cfg: presente
+[OK   ] Arquivo boot/linker.ld: presente
+[OK   ] bash -n scripts/build-userland.sh: sintaxe valida
+[OK   ] bash -n scripts/build-iso.sh: sintaxe valida
+[OK   ] bash -n scripts/test-qemu.sh: sintaxe valida
+
+====================================================================
+PRÉ-VALIDAÇÃO BLOQUEADA: 3 requisito(s) obrigatório(s) ausente(s); 1 aviso(s).
+Instale/corrija os itens marcados FALTA e execute novamente: make c3-preflight-build
+make[1]: *** [Makefile:33: c3-preflight-build] Error 1
+make[1]: Leaving directory '/home/claude/src/fer_c3172'
+make: *** [Makefile:37: c3-build] Error 2

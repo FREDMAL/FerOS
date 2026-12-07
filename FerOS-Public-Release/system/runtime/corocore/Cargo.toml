@@ -1,0 +1,8 @@
+[package]
+name = "corocore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Corrotinas com pilha propria (x86_64, uma thread) para o Fer: deixam a interface continuar viva enquanto o driver USB espera; no_std, testado no host"
+
+[dependencies]

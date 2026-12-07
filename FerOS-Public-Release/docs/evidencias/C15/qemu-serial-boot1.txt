@@ -1,0 +1,400 @@
+
+FerOS C15 - x86_64 kernel entry
+[OK] Multiboot2 magic
+
+--- C13 bring-up preflight ---
+[OK] IDT carregada (256 gates; excecoes 0..31)
+[OK] IDT vector 0xFF bound to dedicated spurious handler
+[OK] IDT vector 0x40 bound to controlled software-interrupt handler
+[OK] INT 0x40 dispatched through dedicated IDT stub
+[OK] Software interrupt returned with IRETQ; CPU IF remained disabled
+[OK] No APIC EOI required for software INT test
+[OK] SMP registry initialized (BSP only)
+[OK] CPU registry invariants
+CPUs online: 1 / 64
+APIC ID: read after guarded MMIO validation; MADT topology is separate
+
+--- C13.15 Framebuffer Mapping ---
+[OK] Multiboot2 framebuffer tag encontrado
+Framebuffer physical address: 0x00000000FD000000
+Resolution: 1024x768
+Pitch: 4096 bytes
+Pixel format: RGB, 32 bpp
+Framebuffer size: 0x0000000000300000 bytes
+RGB masks R/G/B positions: 16/8/0
+[INFO] Framebuffer range is NOT mapped by current bootstrap page tables
+[OK] Framebuffer mapping preflight passed
+Page-aligned physical base: 0x00000000FD000000
+Page-aligned virtual base: 0x00000000FD000000
+Offset inside first page: 0x0000000000000000
+Mapping length: 0x0000000000300000 bytes
+4 KiB pages required: 768
+[OK] Required attributes: READ|WRITE|DEVICE|NO_CACHE (UC policy)
+[OK] Framebuffer page tables installed (4 KiB pages)
+Mapped pages: 768
+[OK] First and last framebuffer pages verified through active page tables
+[INFO] Framebuffer pixels were NOT written in C13.15
+[OK] Framebuffer aperture mapped; pixel memory not accessed
+[OK] ACPI RSDP validada
+[OK] RSDT validada
+[OK] MADT validada
+Processadores habilitados na MADT: 4
+MADT Local APIC address: 0x00000000FEE00000
+MADT PC-AT compatibility: yes
+[OK] CPUID Local APIC supported
+CPUID x2APIC unsupported
+IA32_APIC_BASE: 0x00000000FEE00900
+Local APIC physical base: 0x00000000FEE00000
+[OK] Local APIC already enabled by firmware
+xAPIC mode selected
+[OK] Current CPU identified as BSP
+[OK] IA32_APIC_BASE matches MADT address
+[OK] Local APIC 4 KiB MMIO mapping installed (UC)
+[OK] Local APIC MMIO registers readable
+Local APIC ID register: 0x0000000000000000
+Local APIC ID: 0
+Local APIC Version register: 0x0000000000050014
+Local APIC Version: 0x0000000000000014; Max LVT entry: 5
+[OK] Local APIC firmware handoff state saved (TPR/SVR/LVT)
+[OK] Local APIC software delivery disabled (quiescent mode)
+[OK] Local APIC TPR: 0x00000000000000FF (all maskable priorities blocked)
+[OK] Local APIC LVT entries masked: 6
+[OK] Local APIC SVR vector: 0x00000000000000FF; software-enable=0
+[OK] Local APIC quiescent initialization readback
+[OK] Local APIC software-enable bit set on BSP
+[OK] SVR spurious vector remains: 0x00000000000000FF
+[OK] TPR remains: 0x00000000000000FF (all maskable priorities blocked)
+[OK] All implemented LVT entries remain masked: 6
+[OK] Local APIC software-enable readback; CPU IF remains disabled
+  CPU ACPI 0 APIC ID=0 (xAPIC) enabled
+  CPU ACPI 1 APIC ID=1 (xAPIC) enabled
+  CPU ACPI 2 APIC ID=2 (xAPIC) enabled
+  CPU ACPI 3 APIC ID=3 (xAPIC) enabled
+[C13] APs ligados depois pelo kernel completo (arch::x86_64::smp_hw, INIT/SIPI)
+Multiboot2 info bytes: 2144
+Memory map entries: 7
+Stored regions: 7
+Usable RAM reported: 511 MiB
+Zone DMA16: 15 MiB
+Zone DMA32 tracked (16 MiB..1 GiB): 495 MiB
+Memory above 1 GiB ignored by bootstrap: 0 MiB
+  [0] base=0x0000000000000000 length=0x000000000009FC00 type=1 available
+  [1] base=0x000000000009FC00 length=0x0000000000000400 type=2 reserved
+  [2] base=0x00000000000F0000 length=0x0000000000010000 type=2 reserved
+  [3] base=0x0000000000100000 length=0x000000001FEE0000 type=1 available
+  [4] base=0x000000001FFE0000 length=0x0000000000020000 type=2 reserved
+  [5] base=0x00000000FFFC0000 length=0x0000000000040000 type=2 reserved
+  [6] base=0x000000FD00000000 length=0x0000000300000000 type=2 reserved
+[OK] PMM inicializado
+[OK] PMM ownership invariants
+Frames rastreados: 262144
+Frames livres: 108030
+Capacidade rastreada: 1024 MiB
+PMM allocate test: 0x00000000059E2000
+Buddy order-0 allocation: 0x00000000059E3000
+[OK] PMM bloqueou liberacao de frame pertencente ao Buddy
+[OK] PMM + Buddy ownership unificado
+[OK] PMM/Buddy invariants validadas
+[OK] PMM + Buddy sob IRQ-safe lock
+[OK] Memory Discovery + PMM/Buddy ownership concluidos
+[OK] Local APIC devolvida ao estado do firmware (LINT0/TPR/SVR) para o kernel completo
+--- C13 preflight concluido; entregando ao kernel completo ---
+
+
+========================================
+       FerOS Kernel v0.25.0 (C14)
+       x86_64 Long Mode ativo
+       Boot Multiboot2: OK
+========================================
+[FB] 1024x768x32 pitch=4096 addr=0xfd000000 (R@16 G@8 B@0)
+[PANEL] modo ativo do firmware: 1024x768 @ framebuffer; EDID do painel ainda nao lido (resolucao nativa desconhecida)
+[DISPLAY-PCI] 00:02.0 1234:1111 class=03:00:00
+[DISPLAY-PCI] controladores de video encontrados: 1 (varredura 0..255)
+[INTEL-DISPLAY] Intel HD 615 8086:591E nao encontrada; framebuffer do firmware preservado
+[CPU] framebuffer do Ring 3: write-combining (PAT)
+[CPU] x87/SSE para Ring 3: ligado (kernel sem SSE; XMM salvo por processo com fxsave)
+[MM-C3128] faixa #0 0x84b2000..0x1ffe0000 (379 MiB)
+[MM-C3128] pool: 1 faixas, 379 MiB (0 MiB acima de 1 GiB); EFI Runtime excluido; kernel, modulos e MBI tambem
+[MM] RAM: pool de frames 379 MiB (C3.128: toda a RAM livre do mapa GRUB menos reservas EFI Runtime, kernel, modulos e MBI)
+[EFI-C384] tags=0 efi_bs=0 descriptor_size=0 version=0 descriptors=0 trailing=0 malformed=0 intersecting=0
+[EFI-C384] sem descritor EFI sobreposto (tag ausente ou sem correspondencia); manter faixa 0x8bcde000..0x8bede000 BLOQUEADA
+[MMAP-C375] tags=1 entry_size=24 version=0 entradas=7 bytes_residuais=0 tipos_desconhecidos=0 bytes_desconhecidos=0x0
+[MMAP-C371] #0 base=0x0000000000000000 end=0x000000000009fc00 len=0x9fc00 type=1
+[MMAP-C371] #1 base=0x000000000009fc00 end=0x00000000000a0000 len=0x400 type=2
+[MMAP-C371] #2 base=0x00000000000f0000 end=0x0000000000100000 len=0x10000 type=2
+[MMAP-C371] #3 base=0x0000000000100000 end=0x000000001ffe0000 len=0x1fee0000 type=1
+[MMAP-C371] #4 base=0x000000001ffe0000 end=0x0000000020000000 len=0x20000 type=2
+[MMAP-C371] #5 base=0x00000000fffc0000 end=0x0000000100000000 len=0x40000 type=2
+[MMAP-C371] #6 base=0x000000fd00000000 end=0x0000010000000000 len=0x300000000 type=2
+[MMAP-C371] resumo entradas=7 tipo1_RAM=2 tipo2_reservada=5 tipo3_ACPI_reclaim=0 tipo4_ACPI_NVS=0 outros=0 malformadas=0 sobreposicoes=0
+[BOOTFX] 1o quadro da animacao de boot na tela (1024x768); a interface continua dele
+[ACPI] mapa: 0x0 +0x9fc00 tipo 1
+[ACPI] mapa: 0x9fc00 +0x400 tipo 2
+[ACPI] mapa: 0xf0000 +0x10000 tipo 2
+[ACPI] mapa: 0x100000 +0x1fee0000 tipo 1
+[ACPI] mapa: 0x1ffe0000 +0x20000 tipo 2
+[ACPI] mapa: 0xfffc0000 +0x40000 tipo 2
+[ACPI] mapa: 0xfd00000000 +0x300000000 tipo 2
+[ACPI] energia: FADT rev 1 (classica), PM1a_CNT 0x604, PM1b_CNT 0x0, SLEEP_CONTROL ausente
+[ACPI] reiniciar: sem RESET_REG na FADT; usa 0xCF9, 8042 e triple fault
+[ACPI] desligar: S5 da DSDT SLP_TYPa=0 SLP_TYPb=0
+[ACPI] RSDP rev 0 · 4 regiao(oes) · 6 tabela(s) listada(s)
+[ACPI] janela GPIO dos botoes 0xfdac0000..0xfdb00000: mapeada
+[PAGING] CR3=0x1ffdf000: kernel remapeado em 4 KiB com W^X; NXE=true SMEP=true
+[GDT] GDT + TSS carregados (RSP0 e IST1 configurados).
+[IDT] IDT carregada: excecoes 0..31 tratadas (IST1 para #DF/NMI/#MC).
+[SYSCALL] STAR/LSTAR/FMASK configurados.
+[TIMER] PIC remapeado (0x20), PIT a 1000 Hz; watchdog de 1000 tick(s) por processo.
+[SCHED] preempcao por timer: LIGADA (quantum 20 ms)
+[SMP] MADT: 4 processador(es) habilitado(s) [0, 1, 2, 3], 0 slot(s) vazio(s)
+[SMP] APIC local em modo xAPIC (BSP id 0); timer: 1034525 por tick; TSC: 2380920 kHz
+[SMP] 4 de 4 processador(es) trabalhando (trampolim em 0x8000)
+[SMP] kernel em 4 processador(es); trava global do kernel, processos em paralelo
+[TEMPO] relogio sob demanda indisponivel (o processador nao tem timer TSC-deadline (fer.tickless=1 usa o timer da APIC em disparo unico); TSC-deadline=false TSC invariante=false): PIT a 1000 Hz
+[DISK] modulo 'disk' 4956 bytes; iniciando o driver em Ring 3...
+[SMP] CPU 1 (APIC id 1) trabalhando
+[SMP] CPU 2 (APIC id 2) trabalhando
+[SMP] CPU 3 (APIC id 3) trabalhando
+[DISK] driver Ring 3 pid 1 (caps 0x40): primary master com 32768 setores LBA28
+[DISK] Disco via driver Ring 3; setores LBA28: 32768
+[NEXTFS] Disco virgem; formatando disco de teste QEMU...
+[NEXTFS] Formatacao concluida.
+[VFS] Montagens: / (nextfs), /tmp (ramfs)
+[RING0] scheduler: RoundRobinAtKernelBoundaries
+[RING0] memoria: 4-level paging; per-process CR3; W^X; NX; U/S
+[RING0] syscall ABI: x86_64 SYSCALL/SYSRET (STAR/LSTAR)
+[ring0/storage] ponte de bloco ativa; driver Ring 3 alive=true
+[ring0/gpu] framebuffer disponivel
+[MM] Pool de frames: 97005 livres de 97070
+[TEST] paging: .text e R-X: OK
+[TEST] paging: .rodata e R-- NX: OK
+[TEST] paging: .data/.bss e RW- NX: OK
+[TEST] paging: pagina 0 (NULL) desmapeada: OK
+[TEST] paging: VGA 0xB8000 mapeado RW- NX: OK
+[PAGING] Imagem do kernel: 22845 paginas verificadas
+[TEST] paging: nenhuma pagina do kernel e W+X: OK
+[TEST] paging: nenhuma pagina do kernel e acessivel ao Ring 3: OK
+[TEST] paging: paginas de guarda das pilhas (boot, syscall, IST1) desmapeadas: OK
+[TEST] paging: pagina logo apos cada guarda (a pilha) continua mapeada RW- NX: OK
+[TEST] paging: janela de usuario vazia no PML4 do kernel: OK
+[TEST] nextfs: grava contador de boots: OK
+[TEST] nextfs: relê contador gravado: OK
+[NEXTFS] Boot numero 1
+[NEXTFS] Primeiro boot deste disco: gravando /data/persist.txt
+[TEST] nextfs: grava /data/persist.txt: OK
+[TEST] vfs: mkdir aninhado: OK
+[TEST] vfs: mkdir duplicado => EEXIST: OK
+[TEST] vfs: arquivo em subdiretorio: OK
+[TEST] vfs: le arquivo em subdiretorio: OK
+[TEST] vfs: '..' resolve lexicalmente: OK
+[TEST] vfs: readdir lista o filho: OK
+[TEST] vfs: rmdir de diretorio nao vazio => ENOTEMPTY: OK
+[TEST] vfs: unlink + rmdir limpam a arvore: OK
+[TEST] nextfs: escrita parcial no meio do arquivo: OK
+[TEST] vfs: /tmp (ramfs) leitura/escrita: OK
+[TEST] vfs: '/tmp/..' volta para a raiz do nextfs: OK
+[TEST] vfs: unlink de ponto de montagem => EBUSY: OK
+[TEST] vfs: umount com arquivo aberto => EBUSY: OK
+[BOOT-PROC] entrando Ring 3: pid 2 'fault_read_kernel' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x8000400694 err=0x5 cr2=0x100000 [protecao leitura usuario] -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 2 'fault_read_kernel' raw=0xfffffffffffffc0a
+[PROC] pid 2 'fault_read_kernel' terminou: Faulted(14)
+[TEST] ring3: ler memoria do kernel => #PF, processo morto, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 3 'fault_write_code' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x80004006a1 err=0x7 cr2=0x8000400000 [protecao escrita usuario] -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 3 'fault_write_code' raw=0xfffffffffffffc0a
+[PROC] pid 3 'fault_write_code' terminou: Faulted(14)
+[TEST] ring3: escrever no proprio codigo (W^X) => #PF, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 4 'fault_exec_data' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x8000500000 err=0x15 cr2=0x8000500000 [protecao leitura usuario busca-instrucao] -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 4 'fault_exec_data' raw=0xfffffffffffffc0a
+[PROC] pid 4 'fault_exec_data' terminou: Faulted(14)
+[TEST] ring3: executar codigo valido em pagina de dados (NX) => #PF, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 5 'fault_exec_kernel' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x101000 err=0x15 cr2=0x101000 [protecao leitura usuario busca-instrucao] -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 5 'fault_exec_kernel' raw=0xfffffffffffffc0a
+[PROC] pid 5 'fault_exec_kernel' terminou: Faulted(14)
+[TEST] ring3: executar codigo do kernel => #PF, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 6 'fault_hlt' (CPU 0)
+[FAULT] Ring 3: vetor 13 (#GP general protection) rip=0x80004006d8 err=0x0 -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 6 'fault_hlt' raw=0xfffffffffffffc0b
+[PROC] pid 6 'fault_hlt' terminou: Faulted(13)
+[TEST] ring3: instrucao privilegiada (hlt) => #GP, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 7 'fault_io' (CPU 0)
+[FAULT] Ring 3: vetor 13 (#GP general protection) rip=0x80004006d9 err=0x0 -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 7 'fault_io' raw=0xfffffffffffffc0b
+[PROC] pid 7 'fault_io' terminou: Faulted(13)
+[TEST] ring3: acesso a porta de E/S (in) => #GP, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 8 'fault_div0' (CPU 0)
+[FAULT] Ring 3: vetor 0 (#DE divide error) rip=0x80004006eb err=0x0 -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 8 'fault_div0' raw=0xfffffffffffffc18
+[PROC] pid 8 'fault_div0' terminou: Faulted(0)
+[TEST] ring3: divisao por zero => #DE, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 9 'hang' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 9 'hang' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 9 'hang' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffffa
+[WATCHDOG] Processo excedeu 1000 ticks de CPU (rip=0x80004006e0) -> encerrado
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffbf8
+[PROC] pid 9 'hang' terminou: Faulted(32)
+[TEST] ring3: loop infinito => watchdog do timer mata o processo, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 10 'files_a' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 10 'files_a' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 10 'files_a' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0xffffffffffffffff
+[user] files_a ok
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0x0
+[PROC] pid 10 'files_a' terminou: Exited(0)
+[TEST] ring3: files_a (open/write/read, 2 fds abertos ao sair) sem vazar frames: OK
+[TEST] ring3: descritores abertos por A foram fechados pelo kernel na saida: OK
+[TEST] ring3: A criou /tmp/a.tmp (ramfs) e /data/shared.txt (16 bytes): OK
+[BOOT-PROC] entrando Ring 3: pid 11 'files_b' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 11 'files_b' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 11 'files_b' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0xffffffffffffffff
+[user] files_b ok
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0x0
+[PROC] pid 11 'files_b' terminou: Exited(0)
+[TEST] ring3: files_b (fd e offset proprios, nao ve fd de A, getpid) sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 12 'dirs' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 12 'dirs' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 12 'dirs' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0xffffffffffffffff
+[user] dirs ok
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0x0
+[PROC] pid 12 'dirs' terminou: Exited(0)
+[TEST] ring3: dirs (mkdir/stat/fstat/lseek/read/readdir/rmdir/unlink) sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 13 'badptr' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 13 'badptr' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 13 'badptr' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0xffffffffffffffff
+[user] badptr ok
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0x0
+[PROC] pid 13 'badptr' terminou: Exited(0)
+[TEST] ring3: badptr (9 chamadas hostis => EFAULT/EINVAL/ENOSYS) sem vazar frames: OK
+[TEST] ipc: prepara /public (leitura liberada) e /system (segredo): OK
+[BOOT-PROC] entrando Ring 3: pid 14 'root_manager' (CPU 0)
+[RootManager] pronto em Ring 3; politica: somente /public/
+[BOOT-PROC] entrando Ring 3: pid 15 'shell' (CPU 2)
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 15 'shell' (CPU 2)
+[Shell] pedido  : /public/readme.txt
+[BOOT-PROC] entrando Ring 3: pid 14 'root_manager' (CPU 0)
+[RootManager] SIM : /public/readme.txt
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 14 'root_manager' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 15 'shell' (CPU 0)
+[Shell] resposta: conteudo publico
+[Shell] pedido  : /public/sub/inner.txt
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0xffffffffffffffff
+[RootManager] SIM : /public/sub/inner.txt
+[Shell] resposta: conteudo publico
+[Shell] pedido  : /system/shadow_passwords
+[RootManager] NAO : /system/shadow_passwords
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/../system/shadow_passwords
+[RootManager] NAO : /public/../system/shadow_passwords
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/a/../../system/shadow_passwords
+[RootManager] NAO : /public/a/../../system/shadow_passwords
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/
+[RootManager] NAO : /public/
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /publicx/readme.txt
+[RootManager] NAO : /publicx/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : public/readme.txt
+[RootManager] NAO : public/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /PUBLIC/readme.txt
+[RootManager] NAO : /PUBLIC/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : //public/readme.txt
+[RootManager] NAO : //public/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/x..y
+[RootManager] NAO : /public/x..y
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/nao_existe.txt
+[RootManager] SIM : /public/nao_existe.txt
+[Shell] resposta: 
+[Shell] pedido  : /public/sub
+[RootManager] SIM : /public/sub
+[Shell] resposta: 
+[user] shell ok
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0x0
+[RootManager] encerrando
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0x0
+[PROC] pid 14 'root_manager' terminou: Exited(0)
+[PROC] pid 15 'shell' terminou: Exited(0)
+[TEST] ipc: Root Manager e Shell (Ring 3) trocam mensagens e terminam com sucesso: OK
+[TEST] ipc: nenhum frame vazou apos o grupo: OK
+[TEST] ipc: endpoints removidos ao encerrar os processos: OK
+[TEST] ipc: descritores do Root Manager fechados na saida: OK
+[TEST] ipc: segredo em /system continua intacto: OK
+[BOOT-PROC] entrando Ring 3: pid 16 'nocaps' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 16 'nocaps' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 16 'nocaps' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0xffffffffffffffff
+[user] nocaps ok
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0x0
+[PROC] pid 16 'nocaps' terminou: Exited(0)
+[TEST] ipc: processo sem capabilities => EACCES em arquivos e IPC, console e getpid ok: OK
+[BOOT-PROC] entrando Ring 3: pid 17 'waiter' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 17 'waiter' raw=0xffffffffffffffff
+[SCHED] Deadlock: 'waiter' espera mensagem que nunca chegara -> encerrado
+[PROC] pid 17 'waiter' terminou: Faulted(254)
+[TEST] ipc: recv sem remetente => deadlock detectado e processo encerrado (sem travar): OK
+[BOOT-PROC] entrando Ring 3: pid 19 'latency' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 18 'spinner' (CPU 2)
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 19 'latency' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 19 'latency' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 18 'spinner' (CPU 2)
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 18 'spinner' (CPU 2)
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0xfffffffffffffffa
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0x5
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0x0
+[SCHED] C3.131: pior sono de 5 ms da interface com um processo de fundo girando: 5 ms
+[TEST] sched: a interface acorda na hora mesmo com processo de fundo girando (pior sono de 5 ms <= 12 ms): OK
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffffd
+[THREAD] pid 20 criou a thread 21 (entrada 1)
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 3)
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffff9
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0x0
+[PROC] pid 20 'threads' terminou: Exited(0)
+[TEST] thread: cria, roda junto, divide a memoria, sai com codigo e thread_join recolhe (7*7 = 49): OK
+[BOOT-PROC] entrando Ring 3: pid 22 'thr_fault' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 22 'thr_fault' raw=0xfffffffffffffffd
+[THREAD] pid 22 criou a thread 23 (entrada 1)
+[BOOT-PROC] entrando Ring 3: pid 22 'thr_fault' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 22 'thr_fault' (CPU 1)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x8000400ec2 err=0x6 cr2=0x0 [nao-presente escrita usuario] -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 22 'thr_fault' raw=0xfffffffffffffc0a

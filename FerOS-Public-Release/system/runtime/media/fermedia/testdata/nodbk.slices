@@ -1,0 +1,24 @@
+first_mb_in_slice=0 slice_type=7 frame_num=0 pic_order_cnt_lsb=0 slice_qp_delta=-10 disable_deblocking_filter_idc=1 end=40 mods=- mmco=-
+first_mb_in_slice=12 slice_type=7 frame_num=0 pic_order_cnt_lsb=0 slice_qp_delta=-10 disable_deblocking_filter_idc=1 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=1 pic_order_cnt_lsb=2 num_ref_idx_l0_active_minus1=0 slice_qp_delta=-2 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=40 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=1 pic_order_cnt_lsb=2 num_ref_idx_l0_active_minus1=0 slice_qp_delta=-4 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=2 pic_order_cnt_lsb=6 slice_qp_delta=3 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=104 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=2 pic_order_cnt_lsb=6 slice_qp_delta=1 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=112 mods=- mmco=-
+first_mb_in_slice=0 slice_type=6 frame_num=3 pic_order_cnt_lsb=4 num_ref_idx_l0_active_minus1=0 num_ref_idx_l1_active_minus1=0 slice_qp_delta=6 disable_deblocking_filter_idc=1 direct_spatial_mv_pred_flag=1 end=40 mods=- mmco=-
+first_mb_in_slice=12 slice_type=6 frame_num=3 pic_order_cnt_lsb=4 num_ref_idx_l0_active_minus1=0 num_ref_idx_l1_active_minus1=0 slice_qp_delta=5 disable_deblocking_filter_idc=1 direct_spatial_mv_pred_flag=1 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=3 pic_order_cnt_lsb=10 slice_qp_delta=5 disable_deblocking_filter_idc=1 luma_log2_weight_denom=3 end=136 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=3 pic_order_cnt_lsb=10 slice_qp_delta=4 disable_deblocking_filter_idc=1 luma_log2_weight_denom=3 end=136 mods=- mmco=-
+first_mb_in_slice=0 slice_type=6 frame_num=4 pic_order_cnt_lsb=8 num_ref_idx_l0_active_minus1=0 num_ref_idx_l1_active_minus1=0 slice_qp_delta=9 disable_deblocking_filter_idc=1 direct_spatial_mv_pred_flag=1 end=48 mods=- mmco=-
+first_mb_in_slice=12 slice_type=6 frame_num=4 pic_order_cnt_lsb=8 num_ref_idx_l0_active_minus1=0 num_ref_idx_l1_active_minus1=0 slice_qp_delta=7 disable_deblocking_filter_idc=1 direct_spatial_mv_pred_flag=1 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=7 frame_num=0 pic_order_cnt_lsb=0 slice_qp_delta=2 disable_deblocking_filter_idc=1 end=40 mods=- mmco=-
+first_mb_in_slice=12 slice_type=7 frame_num=0 pic_order_cnt_lsb=0 slice_qp_delta=2 disable_deblocking_filter_idc=1 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=1 pic_order_cnt_lsb=2 num_ref_idx_l0_active_minus1=0 slice_qp_delta=6 disable_deblocking_filter_idc=1 luma_log2_weight_denom=6 end=120 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=1 pic_order_cnt_lsb=2 num_ref_idx_l0_active_minus1=0 slice_qp_delta=5 disable_deblocking_filter_idc=1 luma_log2_weight_denom=6 end=128 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=2 pic_order_cnt_lsb=4 slice_qp_delta=7 disable_deblocking_filter_idc=1 luma_log2_weight_denom=3 end=120 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=2 pic_order_cnt_lsb=4 slice_qp_delta=6 disable_deblocking_filter_idc=1 luma_log2_weight_denom=3 end=128 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=3 pic_order_cnt_lsb=8 slice_qp_delta=9 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=48 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=3 pic_order_cnt_lsb=8 slice_qp_delta=8 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=56 mods=- mmco=-
+first_mb_in_slice=0 slice_type=6 frame_num=4 pic_order_cnt_lsb=6 num_ref_idx_l0_active_minus1=0 num_ref_idx_l1_active_minus1=0 slice_qp_delta=11 disable_deblocking_filter_idc=1 direct_spatial_mv_pred_flag=1 end=48 mods=- mmco=-
+first_mb_in_slice=12 slice_type=6 frame_num=4 pic_order_cnt_lsb=6 num_ref_idx_l0_active_minus1=0 num_ref_idx_l1_active_minus1=0 slice_qp_delta=10 disable_deblocking_filter_idc=1 direct_spatial_mv_pred_flag=1 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=4 pic_order_cnt_lsb=10 slice_qp_delta=11 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=48 mods=- mmco=-
+first_mb_in_slice=12 slice_type=5 frame_num=4 pic_order_cnt_lsb=10 slice_qp_delta=10 disable_deblocking_filter_idc=1 luma_log2_weight_denom=0 end=56 mods=- mmco=-

@@ -1,0 +1,16 @@
+[package]
+name = "files-app"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "App Arquivos do Fer em processo proprio (C3.185): pastas, copiar/colar/excluir e miniaturas fora da interface; a janela continua sendo da interface e os pendrives sao emprestados por ela"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+fer-core = { path = "../../sdk/fer-core" }
+netcore = { path = "../../system/runtime/netcore" }
+jpegcore = { path = "../../system/runtime/media/jpegcore" }
+
+[[bin]]
+name = "files-app"
+path = "src/main.rs"

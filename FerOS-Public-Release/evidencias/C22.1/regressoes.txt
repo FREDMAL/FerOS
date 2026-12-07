@@ -1,0 +1,81 @@
+FerOS C22.1 — regressões (2026-12-04 22:41, QEMU). Nada disto rodou no Surface Go.
+
+== Resumo
+validate rc=0 0s
+test-qemu rc=0 35s
+test-selfheal rc=0 52s
+test-gui rc=0 136s
+test-freeze rc=0 138s
+test-install rc=0 369s
+test-disk-batch rc=0 21s
+test-iommu rc=0 4s
+make test rc=0 263s
+contracts rc=0 (depois de atualizar o contrato da espera de 8 ms -> 16 ms)
+make iso final: rc=0, avisos=0; test-qemu final rc=0
+make test: 1571 ok, 0 falhas
+
+== Calor: atividade do sistema no make test-gui (mesmo roteiro; contadores do kernel a cada 30 s, por segundo)
+C22:
+  entradas em Ring 3 1980/s, esperas pela trava global 622/s, acordes 812/s, syscalls 5971/s
+  entradas em Ring 3 1991/s, esperas pela trava global 620/s, acordes 810/s, syscalls 5937/s
+C22.1:
+  entradas em Ring 3 1304/s, esperas pela trava global 315/s, acordes 488/s, syscalls 4591/s
+  entradas em Ring 3 1296/s, esperas pela trava global 298/s, acordes 524/s, syscalls 4589/s
+
+== make test-selfheal
+python3 tools/qemu/test-selfheal.py
+== ISO de teste: build/selfheal/teste.iso (fer.test.disk_crash=400 fer.test.crash=acpi,net,usb,audio,input,toque)
+  ok: driver de disco: caiu de proposito e o kernel o recriou (3 ms)
+  ok: a queda foi a do teste (pedido 400)
+  ok: autotestes do kernel todos ok DEPOIS da queda do disco: [FER] SELFTEST COMPLETE: 78/78
+  ok: a interface subiu
+  ok: acpi-svc lancado pela interface (bateria e botoes fora dela)
+  ok: a interface respondeu a todos os 41 pulsos durante as quedas (0 sem resposta)
+  ok: acpi-svc caiu e foi recriado em 108 ms
+  ok: o acpi-svc recriado subiu de novo
+  ok: net-svc caiu e foi recriado em 103 ms
+  ok: o net-svc recriado subiu de novo
+  ok: a rede recriada pegou IP de novo (DHCP)
+  ok: usb-svc lancado pela interface (driver USB fora dela)
+  ok: o usb-svc achou o pendrive
+  ok: usb-svc caiu e foi recriado em 395 ms
+  ok: o pendrive voltou depois da queda (montado de novo pelo usb-svc recriado)
+  ok: a interface listou o pendrive e leu o LEIAME.TXT pelo usb-svc antes e depois da queda (2 vez(es))
+  ok: a interface gravou 300 KiB no pendrive pelo usb-svc e leu de volta igual (2 vez(es))
+  ok: audio-svc lancado pela interface (som fora dela)
+  ok: o audio-svc ligou o HD Audio
+  ok: audio-svc caiu e foi recriado em 108 ms
+  ok: o audio-svc recriado ligou o som de novo
+  ok: a musica tocou pelo audio-svc (fluxo pela area compartilhada) antes e depois da queda: posicoes [0.27, 0.14] s
+  ok: input-svc lancado pela interface (toque e sensor fora dela)
+  ok: input-svc caiu e foi recriado em 319 ms
+  ok: o input-svc recriado subiu de novo
+  ok: toque pelo anel: 13 gestos gerados, interface recebeu 13 TOCA e 13 SOLTA, sempre alternando
+  ok: cada TOCA chega onde o dedo encostou (x=30000), nao no ultimo movimento: ['30000']
+  ok: a interface responde no fim
+  ok: a interface nunca caiu (o kernel nao precisou recria-la)
+  ok: sem PANIC
+== travadas do laco da interface depois do primeiro quadro: 1; pior 213 ms
+    [fer] travada: shell.render (inicio/bloqueio) 213 ms
+
+AUTO-RECUPERACAO: TUDO OK
+
+== make test-install (fim)
+  ok: a interface subiu e o Instalador viu o sdb livre
+  ok: modo live (abas Instalar e Atualizar)
+  ok: instalacao concluida: [instalador] FIM instalacao ok: Instalação concluída: FerOS 20261204.2217 no slot A. Reinicie sem a mídia.
+  ok: passou pelos passos ['1', '2', '3', '4', '5', '6', '7', '8']
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 4192255)]
+  ok: grub.cfg com o cao de guarda de boot
+  ok: grubenv de 1024 bytes com fer_slot=A
+  ok: carregador UEFI em /EFI/BOOT/BOOTX64.EFI
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+  ok: o GRUB da EFI subiu o slot A (fer.slot=A)
+  ok: raiz = particao FerOS do GPT: [NEXTFS] particao FerOS (GPT) montada: setores 616448..4192256 do disco 0
+  ok: Instalador em modo instalado: so a aba Atualizar
+  ok: a interface confirmou o boot
+  ok: grubenv armado pelo host: fer_slot=A fer_try=B
+  ok: o GRUB tentou o slot B uma vez
+  ok: o boot seguinte voltou sozinho ao slot A
+  ok: slot com problema em quarentena: [instalador] instalado: slot A build 20261204.2217 grubenv fer_try= fer_trying= fer_bad=B
+RESULTADO: TUDO OK

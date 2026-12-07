@@ -1,0 +1,9 @@
+//! Fronteira multimídia do FerOS.
+//!
+//! O motor de vídeo existente está em `userland/fermedia` e `userland/media-svc`.
+//! Esta camada do kernel deve fornecer contratos de buffers/Areas, relógio,
+//! sincronização, prioridade temporal e I/O; ela NÃO decodifica codecs em Ring 0.
+//!
+//! Áudio+vídeo sincronizados é o objetivo arquitetural, não uma capacidade
+//! concluída nesta etapa. O áudio precisa de serviço/saída de baixa latência,
+//! clock mestre, timestamps e política de underrun antes de declarar o Media Kit pronto.

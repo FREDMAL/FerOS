@@ -1,0 +1,30 @@
+# Cópia adaptada para o Fer (sem std, um fio só) do decodificador do crate filmcraft-av1 0.9.0
+# (decodificador AV1 "clean-room" da especificação AV1 1.0.0 + Errata 1), licença MIT OR Apache-2.0.
+# Mudanças: #![no_std] + alloc quando sem a feature "std"; rayon e os fios de quadro retirados (o caminho de um fio
+# do original); thiserror trocado por Display escrito à mão; Mutex/Condvar/OnceLock de um fio só (src/sync.rs);
+# o reaproveitamento de planos guarda no máximo 24 MB (o original: 192 MB). Algoritmo inalterado.
+# Testes e exemplo do original ficam em tests/ e examples/ só como referência (precisam de ffmpeg/rede e não rodam aqui).
+[package]
+name = "filmcraft-av1"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+name = "filmcraft_av1"
+path = "src/lib.rs"
+
+[features]
+# Testes no host: cronômetro de verdade nas estatísticas. (A feature "threads" do original não existe aqui.)
+std = []
+
+[dependencies]
+filmcraft-bitstream = { path = "../filmcraft-bitstream" }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
+unsafe_code = "deny"

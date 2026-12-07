@@ -1,0 +1,15 @@
+[package]
+name = "fer-rt"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "fer-rt — runtime do userland FerOS (legado: nxrt): syscalls, alocador, panic, _start"
+
+[features]
+default = []
+# Habilita o runtime bare-metal (alocador global, panic handler, _start). Sem isto o crate
+# so expoe a logica pura (testada no host).
+rt = []
+
+[dependencies]
+fer-abi = { path = "../../../sdk/fer-abi" }

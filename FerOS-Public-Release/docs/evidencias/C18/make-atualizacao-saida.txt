@@ -1,0 +1,15 @@
+   http://192.0.2.2:8090/feros/stable/
+   http://10.0.2.2:8090/feros/stable/
+bash tools/build/build-userland.sh
+[userland] build 20261203.1815; chave de atualizacao f2729381663ad2d5...; servidores: http://192.0.2.2:8090/feros/stable/ http://10.0.2.2:8090/feros/stable/
+[userland] compilando fer-gui (alvo x86_64-fer-user, SSE2)...
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+(... compilacao: cargo / grub-mkimage / xorriso ...)
+[update] build/manifest.txt: build 20261203.1815, assinatura conferida
+[update] repositorio build/update/feros/stable: manifesto + 49 bloco(s) novo(s) (blocos iguais entre versoes sao guardados uma vez)
+Repositorio pronto em build/update/feros/stable (build 20261203.1815).
+[update] build/update/feros/stable/manifest.txt: build 20261203.1815, assinatura conferida
+
+Publicado: FerOS 20261203.1815 em build/update/feros/stable
+No aparelho: procura sozinho (90 s depois do boot e a cada 6 h) ou Configuracoes -> Sobre o Fer ->
+Atualizacao do sistema -> Procurar atualizacoes. Ele baixa em segundo plano e so instala quando voce mandar.

@@ -1,0 +1,195 @@
+{
+  "stage": "C3.16",
+  "toolchain": "nightly",
+  "root": ".",
+  "required_failures": 7,
+  "warnings": 1,
+  "checks": [
+    {
+      "name": "Python 3",
+      "status": "OK",
+      "detail": "/opt/pyvenv/bin/python3 — Python 3.13.5",
+      "required": true
+    },
+    {
+      "name": "Make",
+      "status": "OK",
+      "detail": "/usr/bin/make — GNU Make 4.4.1",
+      "required": true
+    },
+    {
+      "name": "GNU assembler",
+      "status": "OK",
+      "detail": "/usr/bin/as — GNU assembler (GNU Binutils for Debian) 2.44",
+      "required": true
+    },
+    {
+      "name": "GNU linker",
+      "status": "OK",
+      "detail": "/usr/bin/ld — GNU ld (GNU Binutils for Debian) 2.44",
+      "required": true
+    },
+    {
+      "name": "Cargo",
+      "status": "FALTA",
+      "detail": "nao encontrado no PATH (aceita: cargo)",
+      "required": true
+    },
+    {
+      "name": "Rustc",
+      "status": "FALTA",
+      "detail": "nao encontrado no PATH (aceita: rustc)",
+      "required": true
+    },
+    {
+      "name": "Rustup",
+      "status": "FALTA",
+      "detail": "nao encontrado no PATH (aceita: rustup)",
+      "required": true
+    },
+    {
+      "name": "QEMU x86_64",
+      "status": "FALTA",
+      "detail": "nao encontrado no PATH (aceita: qemu-system-x86_64)",
+      "required": true
+    },
+    {
+      "name": "GRUB ISO builder",
+      "status": "FALTA",
+      "detail": "nao encontrado no PATH (aceita: grub-mkrescue, grub2-mkrescue)",
+      "required": true
+    },
+    {
+      "name": "xorriso",
+      "status": "FALTA",
+      "detail": "nao encontrado no PATH (aceita: xorriso)",
+      "required": true
+    },
+    {
+      "name": "GRUB Multiboot checker",
+      "status": "AVISO",
+      "detail": "nao encontrado no PATH (aceita: grub-file, grub2-file)",
+      "required": false
+    },
+    {
+      "name": "Toolchain Rust selecionada",
+      "status": "FALTA",
+      "detail": "rustup ausente; nao foi possivel verificar nightly/rust-src/target",
+      "required": true
+    },
+    {
+      "name": "Pillow (test-net)",
+      "status": "OK",
+      "detail": "modulo Python disponivel",
+      "required": true
+    },
+    {
+      "name": "cryptography (test-tls)",
+      "status": "OK",
+      "detail": "modulo Python disponivel",
+      "required": true
+    },
+    {
+      "name": "Arquivo Cargo.toml",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo rust-toolchain.toml",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo .cargo/config.toml",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo kernel/src/trap.S",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/build-userland.sh",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/build-iso.sh",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/test-qemu.sh",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/test-c3-contracts.py",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/test-gui.py",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/test-net.py",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/test-tls.py",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo scripts/pack-image.py",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo boot/grub.cfg",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "Arquivo boot/linker.ld",
+      "status": "OK",
+      "detail": "presente",
+      "required": true
+    },
+    {
+      "name": "bash -n scripts/build-userland.sh",
+      "status": "OK",
+      "detail": "sintaxe valida",
+      "required": true
+    },
+    {
+      "name": "bash -n scripts/build-iso.sh",
+      "status": "OK",
+      "detail": "sintaxe valida",
+      "required": true
+    },
+    {
+      "name": "bash -n scripts/test-qemu.sh",
+      "status": "OK",
+      "detail": "sintaxe valida",
+      "required": true
+    }
+  ]
+}

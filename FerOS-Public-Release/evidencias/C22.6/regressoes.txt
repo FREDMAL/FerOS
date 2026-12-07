@@ -1,0 +1,17 @@
+FerOS C22.6 — regressões (2026-12-05 19:03, QEMU). Nada disto rodou no Surface Go; o Wi-Fi não tem como rodar no QEMU.
+
+make iso: rc=0, avisos=0
+make test: 1585 ok, 0 falhas (7 testes novos do Wi-Fi guardado + Configurações com rede guardada; imagem de referência
+  12d_settings_wifi_conectado atualizada: "toque para esquecer esta rede")
+validate tentativa 1 rc=0 0s
+contracts tentativa 1 rc=0 2s
+test-qemu tentativa 1 rc=0 36s
+test-toque tentativa 1 rc=0 69s
+test-selfheal tentativa 1 rc=0 53s
+test-gui tentativa 1 rc=0 137s
+test-freeze tentativa 1 rc=0 139s
+test-install tentativa 1 rc=0 334s
+test-persist rc=0 114s
+
+Teclado perdido na tela inicial (abrir o Instalador digitando "instalador"), mesmo roteiro do test-install, ISO live:
+  C22.3 (pacote entregue): 2 falhas em 5 | C22.5: 4 falhas em 9 | C22.6 (procura do toque sem parar a interface): 0 em 8

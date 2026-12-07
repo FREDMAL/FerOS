@@ -1,0 +1,18 @@
+[package]
+name = "nxfuzz"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fatcore = { path = "../../system/services/storage-svc/fatcore" }
+jpegcore = { path = "../../system/runtime/media/jpegcore" }
+netcore = { path = "../../system/runtime/netcore" }
+mp3core = { path = "../../system/runtime/media/mp3core" }
+amlcore = { path = "../../system/drivers/bus/amlcore" }
+
+[profile.dev]
+opt-level = 1
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

@@ -1,0 +1,16 @@
+FerOS C3.136 — Fase 1: consolidação estrutural
+
+Duplicatas exatas removidas: 43
+Nova fachada: kernel/src/subsystems.rs
+Documento arquitetural: kernel/src/ARCHITECTURE.md
+Novo changelog: md/CHANGELOG-C3.136.md
+
+VALIDAÇÃO NÃO EXECUTADA: cargo/rustc não estavam disponíveis no ambiente de edição.
+No Fedora, execute:
+  cargo fmt --all -- --check
+  cargo test --workspace
+  cargo build -p fer-kernel --no-default-features --features baremetal --target x86_64-unknown-none
+  make iso
+  make run  (se definido no Makefile)
+
+Se o target bare-metal depender de nightly ou de linker/GRUB específicos, siga rust-toolchain.toml e scripts do projeto.

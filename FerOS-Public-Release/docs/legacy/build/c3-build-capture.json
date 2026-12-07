@@ -1,0 +1,28 @@
+{
+  "stage": "C3.21",
+  "command": [
+    "make",
+    "c3-build"
+  ],
+  "started_at_utc": "2026-11-26T12:42:38.378844+00:00",
+  "ended_at_utc": "2026-11-26T12:42:38.714516+00:00",
+  "duration_seconds": 0.336,
+  "exit_code": 2,
+  "status": "BLOCKED_OR_FAILED",
+  "host": {
+    "system": "Linux",
+    "release": "6.18.44-fc-v880",
+    "machine": "x86_64",
+    "python": "3.13.18"
+  },
+  "tool_paths": {
+    "cargo": "/root/.cargo/bin/cargo",
+    "rustc": "/root/.cargo/bin/rustc",
+    "rustup": "/root/.cargo/bin/rustup",
+    "grub-mkrescue": null,
+    "grub2-mkrescue": null,
+    "xorriso": null
+  },
+  "log_file": "build/c3-build-capture.log",
+  "notes": "Pipeline interrompido com falha. Consulte o log; o status não representa aprovação."
+}

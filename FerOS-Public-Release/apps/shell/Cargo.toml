@@ -1,0 +1,32 @@
+[package]
+name = "fer-gui"
+version = "0.25.0"
+edition = "2021"
+license = "MIT"
+description = "Programa Ring 3 do Fer: shell grafico Fer (fase 1)"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+fer-core = { path = "../../sdk/fer-core" }
+netcore = { path = "../../system/runtime/netcore" }
+touchcore = { path = "../../system/drivers/input/touchcore" }
+# C22: o driver do sensor de rotacao (ISH) vive no input-svc
+gpucore = { path = "../../system/drivers/display/gpucore" }
+# C3.126: protocolo e geometria das superficies do FerMedia Engine (o decodificador vive no media-svc)
+fermedia = { path = "../../system/runtime/media/fermedia" }
+# C21: o motor AML (bateria, botoes, diagnostico ACPI) saiu da interface: vive no acpi-svc
+hdacore = { path = "../../system/drivers/audio/hdacore" }
+# C22: o driver xHCI saiu da interface: vive no usb-svc (fatcore fica pelo `Block` do Instalador)
+fatcore = { path = "../../system/services/storage-svc/fatcore" }
+mp3core = { path = "../../system/runtime/media/mp3core" }
+jpegcore = { path = "../../system/runtime/media/jpegcore" }
+corocore = { path = "../../system/runtime/corocore" }
+drivercore = { path = "../../system/drivers/drivercore" }
+# C3.175: Media Kit (prioridades, orcamento de tempo real) para a saida de audio
+fer-mediagraph = { path = "../../sdk/fer-mediagraph" }
+# C3.176: protocolo e mapa da tela do App Server (dono da tela)
+fer-window = { path = "../../sdk/fer-window" }
+
+[[bin]]
+name = "fer-gui"
+path = "src/main.rs"

@@ -1,0 +1,7 @@
+Fer v0.24.1 — C3.4
+
+Assembly trap.S: não alterado nesta etapa.
+Integridade ZIP: verificada após empacotamento.
+Rust build/tests: não executados (cargo/rustc indisponíveis).
+ISO/QEMU: não executados (qemu-system-x86_64 indisponível).
+Preempção: DESABILITADA.

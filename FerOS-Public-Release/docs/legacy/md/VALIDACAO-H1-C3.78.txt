@@ -1,0 +1,15 @@
+Fer C3.78 / H1
+
+PASS: scripts/test-h1-contracts.py (8/8)
+PASS: scripts/test-c377-contracts.py (6/6)
+PASS: scripts/test-c376-contracts.py (5/5)
+PASS: scripts/test-c375-contracts.py (6/6)
+PASS: scripts/test-c3-contracts.py (60/60)
+PASS: scripts/validate-c3-build-inputs.py (15/15)
+PASS: Python syntax check for compare-h1.py and test-h1-contracts.py
+PASS: smoke test of compare-h1.py with synthetic before/after logs
+
+BLOCKED: make c3-preflight-build
+Missing in this environment: cargo, rustc, rustup, grub-mkrescue/grub2-mkrescue, xorriso. Therefore Rust compilation, ISO generation, QEMU boot and Surface Go validation have not been performed.
+
+Scope: H1 does not enable preemption, DMA or VT-d. Unknown Multiboot2 memory region remains untouched.

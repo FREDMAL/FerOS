@@ -1,0 +1,16 @@
+{
+  "static_file_checks": {
+    "kernel/src/mem/buddy.rs": true,
+    "kernel/src/mem/slab.rs": true,
+    "kernel/src/mem/vma.rs": true,
+    "kernel/src/mem/fault.rs": true,
+    "kernel/src/mem/cow.rs": true,
+    "kernel/src/mem/tlb.rs": true,
+    "docs/STATUS-C5.md": true,
+    "docs/architecture/MEMORY-C5.md": true
+  },
+  "cargo_available": false,
+  "rustc_available": false,
+  "compile_tests_executed": false,
+  "note": "Static checks only; Rust compilation/tests must be run in the user's development environment."
+}

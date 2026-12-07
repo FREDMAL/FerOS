@@ -1,0 +1,36 @@
+== 1. LIVE: instalar pela ISO no disco de 2 GiB
+  ok: a interface subiu e o Instalador viu o sdb livre
+  ok: modo live (abas Instalar e Atualizar)
+  ok: instalacao concluida: [instalador] FIM instalacao ok: Instalação concluída: FerOS 20261203.1200 no slot A. Reinicie sem a mídia.
+  ok: passou pelos passos ['1', '2', '3', '4', '5', '6', '7', '8']
+== 2. HOST: o disco instalado
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 649215)]
+  ok: grub.cfg com o cao de guarda de boot
+  ok: grubenv de 1024 bytes com fer_slot=A
+  ok: carregador UEFI em /EFI/BOOT/BOOTX64.EFI
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+== 3. INSTALADO: boot por UEFI so com o disco alvo
+  ok: o GRUB da EFI subiu o slot A (fer.slot=A)
+  ok: raiz = particao FerOS do GPT
+  ok: Instalador em modo instalado: so a aba Atualizar
+  ok: a interface confirmou o boot
+== 4. ATUALIZACAO pela rede (build/update em :8090)
+  ok: repositorio com build mais novo (20261203.1815) que o instalado (20261203.1200)
+  ok: procurou sozinho (sem ninguem tocar)
+  ok: o servidor ofereceu a versao nova: [instalador] servidor: versao nova 20261203.1815 (2097152 bytes a baixar)
+  ok: baixou e conferiu em segundo plano: [instalador] FIM download ok: FerOS 20261203.1815 pronto no slot B (baixados 2097152 bytes); espera a pessoa mandar instalar
+  ok: baixou mas NAO armou o boot de teste (instala so quando mandar)
+  ok: conferiu de novo e armou: [instalador] FIM instalar baixada ok: FerOS 20261203.1815 conferido de novo e armado no slot B. Reiniciando…
+  ok: baixou so os pedacos que mudaram: 2097152 bytes (esperado 2097152 de 47569498)
+  ok: reiniciou (com -no-reboot -no-shutdown o QEMU para em 'shutdown' no reset)
+  ok: grubenv armado: fer_try=B
+  ok: o GRUB subiu o slot B como TESTE (fer.trial=1)
+  ok: a versao nova subiu e foi confirmada
+  ok: grubenv: fer_slot=B, sem teste pendente
+== 5. VOLTA AUTOMATICA: teste do slot A que nunca confirma
+  ok: grubenv armado pelo host: fer_slot=B fer_try=A
+  ok: o GRUB tentou o slot A uma vez
+  ok: o boot seguinte voltou sozinho ao slot B
+  ok: slot com problema em quarentena: [instalador] instalado: slot B build 20261203.1815 grubenv fer_try= fer_trying= fer_bad=A
+
+RESULTADO: TUDO OK

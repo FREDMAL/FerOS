@@ -1,0 +1,6 @@
+POLÍTICA DE CHANGELOG C3
+
+Todos os arquivos CHANGELOG-C3*.md devem ser criados e mantidos dentro da pasta md/.
+Não criar novos changelogs C3 na raiz do projeto ou em outros diretórios.
+Antes de empacotar releases, conferir e mover para md/ quaisquer CHANGELOG-C3*.md fora dela.
+A política também está documentada em md/README.md.

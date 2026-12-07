@@ -1,0 +1,23 @@
+Fer C3.91 — evidência de testes estáticos
+
+PASS: scripts/test-c391-pci-command-audit.py — 15/15
+PASS: scripts/test-c390-pci-read-coverage.py — 14/14 (contrato atualizado para sucessão C3.91)
+PASS: scripts/test-c389-root-context-plan.py — 16/16 (contrato atualizado para sucessão C3.91)
+PASS: scripts/test-c3-contracts.py — 60/60
+PASS: scripts/test-c372-contracts.py — 4/4
+PASS: scripts/test-c373-contracts.py — 3/3
+PASS: scripts/test-c374-contracts.py — 3/3
+PASS: scripts/test-c375-contracts.py — 6/6
+PASS: scripts/test-c376-contracts.py — 6/6
+PASS: scripts/test-c377-contracts.py — 6/6
+PASS: scripts/test-c380-touch-cadence.py — 8/8
+PASS: scripts/test-c381-gpio-audit.py — 11/11
+PASS: scripts/test-c382-efi-audit.py — 9/9
+PASS: scripts/test-c383-efi-export.py — 8/8
+PASS: scripts/test-c384-efi-runtime-classification.py — 13/13
+PASS: scripts/test-c385-vtd-dma-audit.py — 14/14
+PASS: scripts/test-c386-pci-isolation.py — 17/17
+PASS: scripts/test-c387-dmar-scope-classification.py — 21/21
+PASS: scripts/test-c388-dma-isolation-eligibility.py — 15/15
+
+LIMITAÇÃO: cargo/rustc não estão instalados neste ambiente. Não foi possível executar cargo test, compilar o kernel/ISO nem testar no Surface Go. Esta evidência é de testes estáticos/contratuais, não de compilação ou hardware.

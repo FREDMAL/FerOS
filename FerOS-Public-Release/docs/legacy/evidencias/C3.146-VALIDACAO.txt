@@ -1,0 +1,15 @@
+C3.146 — ATA IRQ14/IRQ15 & PIO State Machine
+
+PASS: test-c3146-ata-irq-pio.py — 11/11
+PASS: test-c3145-beos-async-irq-completion.py — 12/12
+PASS: test-c3144-beos-thread-join-driver-io.py — 9/9
+PASS: test-c3142-beos-wait-queues.py — 14/14
+PASS: test-c3141-beos-kernel-synchronization.py — 14/14
+PASS: test-c3140-beos-smp-scheduler.py — 25/25
+PASS: test-c3139-team-thread.py — 19/19
+PASS: validate-c3-build-inputs.py — 15/15
+
+Limitacao: estes testes sao contratos estaticos. Nao foi possivel executar cargo test,
+make iso ou QEMU neste ambiente. A transferencia ATA PIO continua no driver Ring 3
+com polling como fallback; a conclusao IRQ14 e registrada, mas ainda nao suspende o
+servico Ring 3 em uma espera de evento.

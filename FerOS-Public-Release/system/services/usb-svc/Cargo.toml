@@ -1,0 +1,15 @@
+[package]
+name = "usb-svc"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "Driver USB (xHCI, hubs, pendrives, FAT/exFAT/NTFS/ISO9660) em processo proprio (C22): se travar ou cair, a interface continua e o recria"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+xhcicore = { path = "../../drivers/bus/xhcicore" }
+fatcore = { path = "../storage-svc/fatcore" }
+
+[[bin]]
+name = "usb-svc"
+path = "src/main.rs"

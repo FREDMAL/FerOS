@@ -1,0 +1,25 @@
+Fer v0.24.1 — C3.71
+
+Implementado:
+- Inventário PCI global detalhado via SYS_PCI_ENUM somente leitura.
+- Classificação de COMMAND: permitido, EACCES por política, ENODEV/outros.
+- Auditoria no boot das entradas Multiboot2 memory map, com tipos, overflow, malformadas e sobreposições.
+- Ação integrada em Configurações > Rede.
+- Nenhuma escrita PCI/VT-d, BAR/MMIO, firmware, reset, bus-master, CE ou DMA.
+
+Validações executadas:
+- scripts/test-c3-contracts.py: 60 testes unittest aprovados + verificações estáticas C3.53–C3.71 aprovadas.
+- scripts/validate-c3-build-inputs.py: 15/15 verificações OK.
+- make -n c3-build: dry-run gerado.
+- Integridade do ZIP: será verificada após empacotamento.
+
+Não executado:
+- Compilação Rust/Cargo, geração da ISO e boot/QEMU: cargo, rustc, rustfmt, grub-mkrescue e qemu-system-x86_64 não estão disponíveis neste ambiente.
+- O mapa auditado é a representação Multiboot2 fornecida pelo GRUB, não o mapa UEFI bruto.
+- Teste físico no Surface Go ainda pendente.
+
+Próximo teste no Surface Go:
+1. Compilar/gerar ISO no host com toolchain instalado.
+2. Iniciar Fer e abrir Configurações > Rede.
+3. Executar “Wi-Fi · inventário PCI global + mapa de memória (C3.71)”.
+4. Enviar /downloads/wifi-qca6174-global-pci-audit-c371.txt e o trecho serial [MMAP-C371].

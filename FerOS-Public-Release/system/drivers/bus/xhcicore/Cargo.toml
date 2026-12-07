@@ -1,0 +1,8 @@
+[package]
+name = "xhcicore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "USB xHCI em Ring 3: controlador, aneis, enumeracao (raiz e hubs) e armazenamento em massa (BOT/SCSI); logica pura testada no host com um xHC simulado"
+
+[dependencies]

@@ -1,0 +1,8 @@
+[package]
+name = "amlcore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Interpretador minimo de AML (ACPI) em Ring 3, logica pura testada no host: carrega DSDT/SSDT, avalia _HID/_STA/_CRS com acesso a regioes simulado (sandbox) ou real"
+
+[dependencies]

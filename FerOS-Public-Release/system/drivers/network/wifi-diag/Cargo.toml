@@ -1,0 +1,15 @@
+[package]
+name = "wifi-diag"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Diagnosticos do chip Wi-Fi (QCA6174 / Marvell) em processo proprio (C3.186): o codigo que le e escreve no chip saiu da interface"
+
+[dependencies]
+fer-rt = { path = "../../../runtime/fer-rt", features = ["rt"] }
+athcore = { path = "../athcore" }
+wificore = { path = "../wificore" }
+
+[[bin]]
+name = "wifi-diag"
+path = "src/main.rs"

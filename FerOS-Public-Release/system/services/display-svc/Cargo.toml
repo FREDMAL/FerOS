@@ -1,0 +1,14 @@
+[package]
+name = "display-svc"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "display-svc — serviço de exibição do FerOS (legado: app-server) (aplicativo .fer): compoe as janelas dos aplicativos com abas nas bordas e as mostra pela superficie de app da GUI"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+fer-window = { path = "../../../sdk/fer-window", features = ["rt"] }
+
+[[bin]]
+name = "display-svc"
+path = "src/main.rs"

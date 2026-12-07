@@ -1,0 +1,8 @@
+[package]
+name = "wificore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Wi-Fi Marvell 88W8897 (Surface Go) em Ring 3: ESTAGIO 1 = leitura dos registradores do chip e do estado do firmware (SOMENTE LEITURA, logica pura testada no host)"
+
+[dependencies]

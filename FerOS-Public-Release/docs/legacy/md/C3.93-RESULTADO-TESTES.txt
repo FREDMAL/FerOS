@@ -1,0 +1,13 @@
+Fer C3.93 — resultado de verificações
+
+PASSOU:
+- scripts/test-c393-dmar-unit-registers.py: 12/12 verificações estáticas
+- scripts/test-c392-dma-active-drdh-map.py: 17/17 verificações estáticas
+- scripts/test-c3-contracts.py: 60/60 testes
+
+NÃO EXECUTADO:
+- Compilação Rust / ISO: ferramenta cargo/rustc não disponível neste ambiente.
+- QEMU e teste físico: não executados.
+
+Limite funcional:
+A C3.93 somente lê registradores de cada unidade DRHD. Não publica Root/Context, não ativa GCMD.TE, não altera PCI COMMAND/Bus Master, não programa CE e não carrega firmware. O isolamento DMA continua não comprovado.

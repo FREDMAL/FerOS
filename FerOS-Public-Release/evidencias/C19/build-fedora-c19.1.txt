@@ -1,0 +1,8 @@
+C19.1 (2026-12-03): build sem python3-cryptography (simulado) e conferencias
+make iso: rc=0, 0 avisos/erros
+make test: 1543 passaram, 0 falharam, 0 avisos
+test-qemu rc=0
+test-gui rc=0
+test-install rc=0
+validate rc=0
+contracts rc=0 (depois de ajustar 2 contratos ao codigo morto removido)

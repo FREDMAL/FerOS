@@ -1,0 +1,17 @@
+{
+  "static_file_checks": {
+    "kernel/src/mem/frame.rs": true,
+    "kernel/src/mem/vmm.rs": true,
+    "kernel/src/mem/heap.rs": true,
+    "kernel/src/mem/mmio.rs": true,
+    "kernel/src/mem/dma.rs": true,
+    "kernel/src/arch/x86_64/paging.rs": true,
+    "kernel/src/arch/aarch64/paging.rs": true,
+    "kernel/src/arch/arm32/paging.rs": true,
+    "docs/STATUS-C4.md": true
+  },
+  "cargo_available": false,
+  "rustc_available": false,
+  "compile_tests_executed": false,
+  "note": "Static file checks only. Rust compilation/tests were not run because cargo/rustc are unavailable."
+}

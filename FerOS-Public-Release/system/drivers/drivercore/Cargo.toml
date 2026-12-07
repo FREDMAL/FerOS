@@ -1,0 +1,8 @@
+[package]
+name = "drivercore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Supervisao de drivers do Fer: duas filas (essenciais = conhecidos e estaveis; experimentais = em teste) com contagem de falhas, quarentena com recuo progressivo e relatorio; no_std, testado no host"
+
+[dependencies]

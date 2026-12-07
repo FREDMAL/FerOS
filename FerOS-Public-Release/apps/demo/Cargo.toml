@@ -1,0 +1,14 @@
+[package]
+name = "fer-demo"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Aplicativo demonstracao .fer com superficie grafica, botoes e entrada"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+fer-window = { path = "../../sdk/fer-window", features = ["rt"] }
+
+[[bin]]
+name = "fer-demo"
+path = "src/main.rs"

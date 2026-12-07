@@ -1,0 +1,47 @@
+build/install-test/3-uefi.log:[BOOT] modo instalado, slot A; 9 modulo(s) do GRUB
+build/install-test/3-uefi.log:[instalador] build 20261203.1400 servidor http://10.0.2.2:8090/feros/stable/
+build/install-test/3-uefi.log:[instalador] boot: live=false slot=Some('A') teste=false raiz=nextfs-gpt (modo instalado: so Atualizar)
+build/install-test/3-uefi.log:[instalador] discos: sda=InUse(FerOS 20261203.1400); midia ausente
+build/install-test/3-uefi.log:[instalador] instalado: slot A build 20261203.1400 grubenv fer_try= fer_trying= fer_bad=
+build/install-test/3-uefi.log:[instalador] boot no slot A confirmado
+build/install-test/3-uefi.log:[instalador] servidor: versao nova 20261203.1500 (2097152 bytes a baixar)
+build/install-test/3-uefi.log:[instalador] atualizando para 20261203.1500 no slot B; passo 1: Conferindo a assinatura
+build/install-test/3-uefi.log:[instalador] passo 2: Baixando a versão nova
+build/install-test/3-uefi.log:[instalador] passo 3: Verificando os arquivos
+build/install-test/3-uefi.log:[instalador] passo 4: Atualizando o carregador de boot
+build/install-test/3-uefi.log:[instalador] passo 5: Finalizando
+build/install-test/3-uefi.log:[instalador] slot B limpo; 2 MB a baixar
+build/install-test/3-uefi.log:[instalador] slot B pronto com o build 20261203.1500; o próximo boot o testa
+build/install-test/3-uefi.log:[instalador] FIM atualizacao ok: FerOS 20261203.1500 gravado no slot B. Reinicie para usar; se a versão nova não subir direito, o FerOS volta sozinho para esta. (baixados 2097152 bytes)
+build/install-test/3-uefi.log:[instalador] discos: sda=InUse(FerOS 20261203.1400); midia ausente
+build/install-test/3-uefi.log:[instalador] instalado: slot A build 20261203.1400 grubenv fer_try=B fer_trying= fer_bad=
+build/install-test/1-live.log:[BOOT] modo live (midia de instalacao); 12 modulo(s) do GRUB
+build/install-test/1-live.log:[instalador] build 20261203.1400 servidor http://10.0.2.2:8090/feros/stable/
+build/install-test/1-live.log:[instalador] boot: live=true slot=None teste=false raiz=nextfs-disco (abas Instalar e Atualizar)
+build/install-test/1-live.log:[instalador] discos: sda=InUse sdb=Ok; midia 20261203.1400
+build/install-test/1-live.log:[instalador] instalando em sdb (QEMU HARDDISK)
+build/install-test/1-live.log:[instalador] passo 1: Conferindo a mídia de instalação
+build/install-test/1-live.log:[instalador] passo 2: Preparando o disco
+build/install-test/1-live.log:[instalador] passo 3: Criando as partições (GPT)
+build/install-test/1-live.log:[instalador] passo 4: Formatando a partição EFI (FAT32)
+build/install-test/1-live.log:[instalador] passo 5: Formatando a partição do FerOS
+build/install-test/1-live.log:[instalador] passo 6: Copiando o sistema
+build/install-test/1-live.log:[instalador] passo 7: Instalando o carregador de boot
+build/install-test/1-live.log:[instalador] passo 8: Finalizando
+build/install-test/1-live.log:[instalador] mídia conferida: todos os arquivos batem com o manifesto assinado
+build/install-test/1-live.log:[instalador] GPT: EFI 614400 setores em 2048, FerOS 32768 setores em 616448
+build/install-test/1-live.log:[instalador] EFI: FAT32 com 76646 clusters de 4 KiB
+build/install-test/1-live.log:[instalador] cópia conferida: o disco tem exatamente a versão da mídia
+build/install-test/1-live.log:[instalador] FIM instalacao ok: Instalação concluída: FerOS 20261203.1400 no slot A. Reinicie sem a mídia.
+build/install-test/1-live.log:[instalador] discos: sda=InUse sdb=Ok(FerOS 20261203.1400); midia 20261203.1400
+build/install-test/5-volta.log:[BOOT] modo instalado, slot B; 9 modulo(s) do GRUB
+build/install-test/5-volta.log:[instalador] build 20261203.1500 servidor http://10.0.2.2:8090/feros/stable/
+build/install-test/5-volta.log:[instalador] boot: live=false slot=Some('B') teste=false raiz=nextfs-gpt (modo instalado: so Atualizar)
+build/install-test/5-volta.log:[instalador] discos: sda=InUse(FerOS 20261203.1500); midia ausente
+build/install-test/5-volta.log:[instalador] instalado: slot B build 20261203.1500 grubenv fer_try= fer_trying= fer_bad=A
+build/install-test/4-teste-b.log:[BOOT] modo instalado, slot B, TESTE de atualizacao (sem confirmacao o proximo boot volta ao slot anterior); 9 modulo(s) do GRUB
+build/install-test/4-teste-b.log:[instalador] build 20261203.1500 servidor http://10.0.2.2:8090/feros/stable/
+build/install-test/4-teste-b.log:[instalador] boot: live=false slot=Some('B') teste=true raiz=nextfs-gpt (modo instalado: so Atualizar)
+build/install-test/4-teste-b.log:[instalador] discos: sda=InUse(FerOS 20261203.1400); midia ausente
+build/install-test/4-teste-b.log:[instalador] instalado: slot A build 20261203.1400 grubenv fer_try= fer_trying=B fer_bad=
+build/install-test/4-teste-b.log:[instalador] boot no slot B confirmado (grubenv gravado)

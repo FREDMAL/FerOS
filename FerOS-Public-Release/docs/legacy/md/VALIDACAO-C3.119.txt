@@ -1,0 +1,7 @@
+C3.119 — verificacao estatica
+[OK] Removida a fileira de apps abertos acima da busca na Home.
+[OK] Busca posicionada no topo e grade de apps abaixo.
+[OK] Seletor de apps abertos com cartoes horizontais.
+[OK] Painel Widgets em grade de blocos de tamanhos variados.
+[PENDENTE] Arrastar widgets e redimensionar por alca: proxima etapa.
+[PENDENTE] Compilacao Rust: cargo/rustc indisponiveis neste ambiente; executar make userland no Fedora.

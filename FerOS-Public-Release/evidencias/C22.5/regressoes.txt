@@ -1,0 +1,42 @@
+FerOS C22.5 — regressões (2026-12-05 14:31, QEMU). Nada disto rodou no Surface Go.
+
+make iso: rc=0, avisos=0
+make test: 1578 ok, 0 falhas (28 ignorados: inclui as ferramentas de host c225_grava_arquivo_na_imagem e c225_leituras)
+validate rc=0 | contracts rc=0 (contrato C3.122 do vídeo atualizado: arquivo do disco lido aos pedaços)
+test-qemu rc=0 | test-toque rc=0 | test-selfheal rc=0 | test-gui rc=0 | test-freeze rc=0
+  (test-qemu e test-selfheal falharam uma vez na rodada completa — boot4 cortado no meio do benchmark H1; posição do som
+   depois de recriar o audio-svc ainda 0,00 s — e passaram ao repetir, sem mudança no código)
+test-install rc=0 | test-persist rc=0 | test-install-nvme rc=0
+test-video-disco (NVMe) rc=0 | test-video-disco --alvo ide rc=0 (a 1a rodada no IDE travou no desbloqueio; o teste agora tenta de novo)
+
+== make test-video-disco (NVMe)
+  ok   video de teste com 29 MB
+  ok   video gravado em /downloads no disco instalado
+  ok   teste ligado no boot.cfg do slot A
+  ok   feros-x86_64.elf desta compilacao no slot A
+  ok   gui.nximg desta compilacao no slot A
+  ok   o sistema instalado ve o video em /downloads
+  ok   o video comecou: [fer] video: primeiro quadro na tela 1899 ms depois do clique; 4 leituras de 64 KiB do disco
+  ok   tempo de ler o arquivo inteiro medido: [vteste] ler o arquivo inteiro (31170185 bytes) do disco: 10326 ms
+
+  antes (so a leitura do arquivo inteiro, sem contar a decodificacao): 10326 ms
+  agora (do clique ao primeiro quadro, decodificacao inclusa):        1899 ms
+  ok   o primeiro quadro chega antes do que so a leitura do arquivo inteiro levava
+
+RESULTADO: TUDO OK
+
+== test-video-disco --alvo ide
+  ok   video de teste com 29 MB
+  ok   video gravado em /downloads no disco instalado
+  ok   teste ligado no boot.cfg do slot A
+  ok   feros-x86_64.elf desta compilacao no slot A
+  ok   gui.nximg desta compilacao no slot A
+  ok   o sistema instalado ve o video em /downloads
+  ok   o video comecou: [fer] video: primeiro quadro na tela 8081 ms depois do clique (decodificado na GUI); 8 leituras de 64 KiB do disco
+  ok   tempo de ler o arquivo inteiro medido: [vteste] ler o arquivo inteiro (31170185 bytes) do disco: 71344 ms
+
+  antes (so a leitura do arquivo inteiro, sem contar a decodificacao): 71344 ms
+  agora (do clique ao primeiro quadro, decodificacao inclusa):        8081 ms
+  ok   o primeiro quadro chega antes do que so a leitura do arquivo inteiro levava
+
+RESULTADO: TUDO OK

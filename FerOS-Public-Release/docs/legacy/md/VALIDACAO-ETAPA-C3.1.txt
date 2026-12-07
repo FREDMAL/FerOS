@@ -1,0 +1,4 @@
+GNU as --64: trap.S aprovado.
+ZIP: integridade aprovada.
+Cargo/rustc/QEMU: indisponiveis; build Rust, ISO e testes QEMU pendentes.
+Preempcao: DESABILITADA.

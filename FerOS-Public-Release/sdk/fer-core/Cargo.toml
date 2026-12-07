@@ -1,0 +1,20 @@
+[package]
+name = "fer-core"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Nucleo grafico do shell Fer portado para no_std (canvas SDF, animacao, icones, telas)"
+
+[dependencies]
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown", "simd"] }
+hashbrown = "0.15"
+libm = "0.2"
+netcore = { path = "../../system/runtime/netcore" }
+jscore = { path = "../../system/runtime/web-engine/jscore" }
+# C17: Instalador e atualizacao (GPT, FAT32, slots A/B, manifesto assinado)
+fer-install = { path = "../fer-install" }
+
+[dev-dependencies]
+# só o teste de ponta a ponta do vídeo (tests/video_e2e.rs) decodifica de verdade
+mp3core = { path = "../../system/runtime/media/mp3core" }
+png = "0.17"

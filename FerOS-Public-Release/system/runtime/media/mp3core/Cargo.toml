@@ -1,0 +1,25 @@
+[package]
+name = "mp3core"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "MP3 em fluxo para o Fer: tags ID3, duracao, busca por tempo, formas de onda e decodificacao quadro a quadro (nanomp3, porte do minimp3); no_std, testado no host"
+
+[dependencies]
+nanomp3 = { version = "0.2", default-features = false }
+libm = "0.2"
+# Codec Opus (RFC 6716): tradução para Rust da libopus 1.6.1, BSD-3-Clause, sem std. O contêiner Ogg Opus é do Fer (src/opus.rs).
+opus1 = { version = "0.3.0", default-features = false, features = ["alloc", "libm"] }
+# Vídeo H.264 (Baseline/Main/High, CAVLC+CABAC): decodificador em Rust puro, BSD-2-Clause, sem std. Contêiner MP4 e player são do Fer.
+rusty_h264-decoder = { version = "0.17.2", default-features = false, features = ["libm"] }
+rusty_h264-common = { version = "0.17.2", default-features = false, features = ["libm"] }
+# VP8 (RFC 6386) e VP9: cópias adaptadas sem std em ../vendor (veja o cabeçalho do Cargo.toml de cada uma). Contêiner WebM é do Fer (src/mkv.rs).
+vp8-decoder = { path = "../../../../third_party/vp8-decoder" }
+rusty_vp9 = { path = "../../../../third_party/rusty-vp9" }
+# AV1 (especificação 1.0.0, bit a bit igual à libdav1d): cópia adaptada sem std e num só fio em ../vendor/filmcraft-av1.
+filmcraft-av1 = { path = "../../../../third_party/filmcraft-av1" }
+
+[dev-dependencies]
+# nos testes do host: thread_local! de verdade (os testes rodam em paralelo)
+rusty_vp9 = { path = "../../../../third_party/rusty-vp9", features = ["std"] }
+filmcraft-av1 = { path = "../../../../third_party/filmcraft-av1", features = ["std"] }

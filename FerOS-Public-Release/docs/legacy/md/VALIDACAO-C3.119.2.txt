@@ -1,0 +1,9 @@
+C3.119.2 — validação estática
+
+[OK] Estrutura de Win atualizada com cache opcional de Canvas por janela.
+[OK] Construtor de Win inicializa o cache como None.
+[OK] Cache invalidado ao desenhar a janela em primeiro plano.
+[OK] Seletor gera a miniatura chamando draw_app com o estado real do app.
+[OK] Cartões mantêm hitboxes para reabrir e fechar janelas.
+[OK] ZIP será verificado com teste CRC.
+[NA] Compilação Rust não executada: cargo/rustc não disponível no ambiente.

@@ -1,0 +1,14 @@
+[package]
+name = "fatcore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Particoes (MBR/GPT) e sistemas de arquivos de pendrive: FAT16/FAT32 (leitura e escrita, nomes longos) e exFAT (so leitura); logica pura testada no host"
+
+[dependencies]
+
+[dev-dependencies]
+mp3core = { path = "../../../runtime/media/mp3core" }
+
+[features]
+std-oracle = []

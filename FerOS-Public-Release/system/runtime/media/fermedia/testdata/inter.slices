@@ -1,0 +1,6 @@
+first_mb_in_slice=0 slice_type=7 frame_num=0 pic_order_cnt_lsb=1 slice_qp_delta=-10 disable_deblocking_filter_idc=0 slice_alpha_c0_offset_div2=0 slice_beta_offset_div2=0 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=7 frame_num=0 pic_order_cnt_lsb=1 slice_qp_delta=-2 disable_deblocking_filter_idc=0 slice_alpha_c0_offset_div2=0 slice_beta_offset_div2=0 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=1 pic_order_cnt_lsb=3 slice_qp_delta=1 disable_deblocking_filter_idc=0 slice_alpha_c0_offset_div2=0 slice_beta_offset_div2=0 end=40 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=2 pic_order_cnt_lsb=5 slice_qp_delta=3 disable_deblocking_filter_idc=0 slice_alpha_c0_offset_div2=0 slice_beta_offset_div2=0 end=40 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=3 pic_order_cnt_lsb=7 slice_qp_delta=5 disable_deblocking_filter_idc=0 slice_alpha_c0_offset_div2=0 slice_beta_offset_div2=0 end=48 mods=- mmco=-
+first_mb_in_slice=0 slice_type=5 frame_num=4 pic_order_cnt_lsb=9 slice_qp_delta=8 disable_deblocking_filter_idc=0 slice_alpha_c0_offset_div2=0 slice_beta_offset_div2=0 end=48 mods=- mmco=-

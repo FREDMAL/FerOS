@@ -1,0 +1,4 @@
+//! Adaptadores de drivers. Implementações privilegiadas permanecem em Ring 0;
+//! serviços e drivers isolados continuam no userland.
+#[cfg(all(feature = "baremetal", target_os = "none"))]
+pub(crate) use crate::ring0 as ring0_drivers;

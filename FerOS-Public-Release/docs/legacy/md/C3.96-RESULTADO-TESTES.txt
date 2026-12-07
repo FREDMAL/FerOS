@@ -1,0 +1,26 @@
+Fer 0.24.2 — C3.96 — resultado de validação estática
+Base: C3.95 / correção C3.94.1
+
+test-c3-contracts.py: C3.71: inventário PCI global e auditoria Multiboot2 RO integrados; DMA permanece bloqueado
+test-c372-contracts.py: OK
+test-c373-contracts.py: OK
+test-c374-contracts.py: OK
+test-c375-contracts.py: test-c376-contracts.py: test-c377-contracts.py: test-c380-touch-cadence.py: test-c381-gpio-audit.py: RESULT: 11/11 checks passed
+test-c382-efi-audit.py: test-c383-efi-export.py: test-c384-efi-runtime-classification.py: test-c385-vtd-dma-audit.py: RESULT: 14/14 checks passed
+test-c386-pci-isolation.py: RESULT: 17/17 checks passed
+test-c387-dmar-scope-classification.py: RESULT: 21/21 checks passed
+test-c388-dma-isolation-eligibility.py: RESULT: 15/15 checks passed
+test-c389-root-context-plan.py: RESULT: 16/16 checks passed
+test-c390-pci-read-coverage.py: RESULT: 14/14 checks passed
+test-c391-pci-command-audit.py: RESULT: 15/15 checks passed
+test-c392-dma-active-drdh-map.py: RESULT: 17/17 checks passed
+test-c393-dmar-unit-registers.py: RESULT: 12/12 checks passed
+test-c394-dmar-capability-decode.py: RESULT: 11/11 checks passed
+test-c395-efi-runtime-reservation.py: RESULT: 10/10 checks passed
+test-c396-pool-reservation-hardening.py: RESULT: 10/10 checks passed
+
+Cargo/rustc no ambiente de criação:
+cargo indisponível
+rustc indisponível
+Build Rust/ISO e boot físico não foram executados neste ambiente.
+Nenhum Root/Context VT-d publicado; nenhuma escrita PCI/VT-d; bus-master, DMA, CE, firmware e reset continuam desativados.

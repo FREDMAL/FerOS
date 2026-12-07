@@ -1,0 +1,9 @@
+[package]
+name = "sensorcore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Sensores do Surface Go 1 em Ring 3: Intel ISH (IPC + ISHTP), cliente HID do ISH, sensor HID (acelerometro 3D) e orientacao da tela (logica pura, testada no host com um firmware simulado)"
+
+[dependencies]
+libm = "0.2"

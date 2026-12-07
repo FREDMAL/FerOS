@@ -1,0 +1,18 @@
+== 1. LIVE: instalar pela ISO no disco de 2 GiB (sd: mmcblk0)
+  ok: a interface subiu e o Instalador viu o mmcblk0 livre
+  ok: o driver de disco achou o controlador
+  ok: modo live (abas Instalar e Atualizar)
+  ok: instalacao concluida: [instalador] FIM instalacao ok: Instalação concluída: FerOS 20261203.1952 no slot A. Reinicie sem a mídia.
+  ok: passou pelos passos ['1', '2', '3', '4', '5', '6', '7', '8']
+== 2. HOST: o disco instalado
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 649215)]
+  ok: grub.cfg com o cao de guarda de boot
+  ok: grubenv de 1024 bytes com fer_slot=A
+  ok: carregador UEFI em /EFI/BOOT/BOOTX64.EFI
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+== 3. LIVE de novo: o cartao SD instalado e reconhecido (o OVMF nao inicia por SDHCI)
+  ok: o Instalador leu o FerOS do cartao pelo driver SDHCI: [instalador] discos: mmcblk0=Ok(FerOS 20261203.1952)
+  ok: disco 3 (eMMC/SD) no kernel
+
+RESULTADO: TUDO OK
+rc=0

@@ -1,0 +1,17 @@
+# Cópia adaptada para o Fer (sem std) do decodificador do crate rusty_vp9 0.2.1
+# (https://github.com/Remade-With-Rust/remade_ffmpeg_rs), licença Apache-2.0 (veja LICENSE).
+# Mudanças: #![no_std] + alloc quando sem a feature "std"; codificador, telemetria e perfilador retirados;
+# chaves de depuração por variável de ambiente fixadas no padrão; AVX2 desligado sem std. Algoritmo inalterado.
+[package]
+name = "rusty_vp9"
+version = "0.2.1"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Testes no host: `thread_local!` de verdade (os testes rodam em paralelo) e a rede de segurança `catch_unwind`.
+std = []

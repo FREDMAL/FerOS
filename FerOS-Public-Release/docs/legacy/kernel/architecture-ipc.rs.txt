@@ -1,0 +1,5 @@
+//! Comunicação e sincronização entre tarefas.
+pub(crate) use crate::ipc as messages;
+#[cfg(any(all(feature = "baremetal", target_os = "none"), test))]
+pub(crate) use crate::shm as shared_memory;
+// Ports/Semaphores/WaitQueues estilo BeOS são contratos-alvo, não APIs concluídas nesta etapa.

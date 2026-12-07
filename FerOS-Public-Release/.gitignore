@@ -1,0 +1,14 @@
+/target/
+/target-test/
+/build/
+*.iso
+*.elf
+*.map
+*.img
+*.bin
+.DS_Store
+__pycache__/
+# Dados versionados de propósito (fixtures de QEMU e firmwares dos drivers Wi-Fi)
+!/tools/qemu/fixtures/*.img
+!/system/drivers/network/athcore/firmware/*.bin
+!/system/drivers/network/wificore/firmware/*.bin

@@ -1,0 +1,17 @@
+[package]
+name = "media-svc"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "FerMedia Engine em Ring 3: decodificacao de video (GPU Intel VDBox/MFX e software) em superficies compartilhadas com a GUI"
+
+[dependencies]
+fer-rt = { path = "../../runtime/fer-rt", features = ["rt"] }
+fermedia = { path = "../../runtime/media/fermedia" }
+mp3core = { path = "../../runtime/media/mp3core" }
+gpucore = { path = "../../drivers/display/gpucore" }
+fer-mediagraph = { path = "../../../sdk/fer-mediagraph", features = ["rt"] }
+
+[[bin]]
+name = "media-svc"
+path = "src/main.rs"

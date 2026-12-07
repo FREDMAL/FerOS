@@ -1,0 +1,25 @@
+== 1. LIVE: instalar pela ISO no disco de 2 GiB (nvme: nvme0n1)
+  ok: a interface subiu e o Instalador viu o nvme0n1 livre
+  ok: o driver de disco achou o controlador
+  ok: modo live (abas Instalar e Atualizar)
+  ok: instalacao concluida: [instalador] FIM instalacao ok: Instalação concluída: FerOS 20261203.1952 no slot A. Reinicie sem a mídia.
+  ok: passou pelos passos ['1', '2', '3', '4', '5', '6', '7', '8']
+== 2. HOST: o disco instalado
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 649215)]
+  ok: grub.cfg com o cao de guarda de boot
+  ok: grubenv de 1024 bytes com fer_slot=A
+  ok: carregador UEFI em /EFI/BOOT/BOOTX64.EFI
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+== 3. INSTALADO: boot por UEFI so com o disco alvo
+  ok: o GRUB da EFI subiu o slot A (fer.slot=A)
+  ok: raiz = particao FerOS do GPT: [NEXTFS] particao FerOS (GPT) montada: setores 616448..649216 do disco 2
+  ok: Instalador em modo instalado: so a aba Atualizar
+  ok: a interface confirmou o boot
+== 5. VOLTA AUTOMATICA: teste do slot B que nunca confirma
+  ok: grubenv armado pelo host: fer_slot=A fer_try=B
+  ok: o GRUB tentou o slot B uma vez
+  ok: o boot seguinte voltou sozinho ao slot A
+  ok: slot com problema em quarentena: [instalador] instalado: slot A build 20261203.1952 grubenv fer_try= fer_trying= fer_bad=B
+
+RESULTADO: TUDO OK
+rc=0

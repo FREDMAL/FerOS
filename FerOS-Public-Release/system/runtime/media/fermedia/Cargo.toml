@@ -1,0 +1,13 @@
+[package]
+name = "fermedia"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "FerMedia Engine: camada de midia do Fer (decodificacao por hardware Intel Gen9 VDBox/MFX e por software, superficies NV12 compartilhadas, processamento e apresentacao). Logica pura, no_std, testada no host"
+
+[dependencies]
+gpucore = { path = "../../../drivers/display/gpucore" }
+
+[dev-dependencies]
+# nos testes: os MP4 de teste do player passam pelo mesmo caminho do media-svc (demux do mp3core -> VDBox simulado)
+mp3core = { path = "../mp3core" }

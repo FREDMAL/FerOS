@@ -1,0 +1,8 @@
+[package]
+name = "athcore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Wi-Fi Qualcomm Atheros QCA6174 (o do Surface Go 1) em Ring 3: ESTAGIO 1 = ler os arquivos de firmware/board do ath10k e a configuracao PCI (SOMENTE LEITURA, logica pura testada no host)"
+
+[dependencies]

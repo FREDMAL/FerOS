@@ -1,0 +1,55 @@
+== boot
+  ok: a interface subiu
+  ok: tela de bloqueio
+  ok: desbloqueou
+  ok: pulso respondido na home
+== youtube, rodada 1
+  ok: [youtube 1] navegador na frente
+  ok: [youtube 1] processo do navegador vivo
+  ok: [youtube 1] interface responde depois de Enter + toques na barra
+  ok: [youtube 1] interface responde depois de minimizar
+  ok: [youtube 1] reabriu o navegador
+  ok: [youtube 1] interface responde depois de fechar a janela
+== youtube, rodada 2
+  ok: [youtube 2] navegador na frente
+  ok: [youtube 2] processo do navegador vivo
+  ok: [youtube 2] interface responde depois de Enter + toques na barra
+  ok: [youtube 2] interface responde depois de minimizar
+  ok: [youtube 2] reabriu o navegador
+  ok: [youtube 2] interface responde depois de fechar a janela
+== youtube, rodada 3
+  ok: [youtube 3] navegador na frente
+  ok: [youtube 3] processo do navegador vivo
+  ok: [youtube 3] interface responde depois de Enter + toques na barra
+  ok: [youtube 3] interface responde depois de minimizar
+  ok: [youtube 3] reabriu o navegador
+  ok: [youtube 3] interface responde depois de fechar a janela
+== pesada, rodada 1
+  ok: [pesada 1] navegador na frente
+  ok: [pesada 1] processo do navegador vivo
+  ok: [pesada 1] interface responde depois de Enter + toques na barra
+  ok: [pesada 1] interface responde depois de minimizar
+  ok: [pesada 1] reabriu o navegador
+  ok: [pesada 1] interface responde depois de fechar a janela
+== pesada, rodada 2
+  ok: [pesada 2] navegador na frente
+  ok: [pesada 2] processo do navegador vivo
+  ok: [pesada 2] interface responde depois de Enter + toques na barra
+  ok: [pesada 2] interface responde depois de minimizar
+  ok: [pesada 2] reabriu o navegador
+  ok: [pesada 2] interface responde depois de fechar a janela
+== pesada, rodada 3
+  ok: [pesada 3] navegador na frente
+  ok: [pesada 3] processo do navegador vivo
+  ok: [pesada 3] interface responde depois de Enter + toques na barra
+  ok: [pesada 3] interface responde depois de minimizar
+  ok: [pesada 3] reabriu o navegador
+  ok: [pesada 3] interface responde depois de fechar a janela
+== travadas do laco (> 120 ms): 1
+    shell.render (inicio/bloqueio) 167 ms
+== latencias do kernel: 0
+== teclas/cliques repetidos (PS/2 do QEMU): 0 []
+  ok: sem PANIC
+  ok: sem WATCHDOG depois da interface subir
+
+TRAVAMENTO: a interface respondeu a todos os pulsos

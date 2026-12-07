@@ -1,0 +1,239 @@
+--- a/userland/fer-core/src/shell/settings.rs
++++ b/userland/fer-core/src/shell/settings.rs
+@@ -43,10 +43,16 @@
+     pub info: SysInfo,
+     /// Miniaturas dos papeis de parede (carregadas ao abrir a pagina).
+     pub thumbs: Vec<Canvas>,
++    /// Rolagem vertical da coluna de cartões (por gesto de toque).
++    pub content_scroll: f32,
++    pub content_scroll_start: f32,
++    pub content_drag_y: f32,
++    pub content_dragging: bool,
++    pub content_drag_moved: bool,
+ }
+ 
+ impl SettingsState {
+-    pub fn new() -> SettingsState { SettingsState { page: 0, info: SysInfo::default(), thumbs: Vec::new() } }
++    pub fn new() -> SettingsState { SettingsState { page: 0, info: SysInfo::default(), thumbs: Vec::new(), content_scroll: 0.0, content_scroll_start: 0.0, content_drag_y: 0.0, content_dragging: false, content_drag_moved: false } }
+ }
+ 
+ /// Estado vivo que a página precisa (vem do resto do shell).
+@@ -194,7 +200,7 @@
+     pub items: Vec<Rect>,
+ }
+ 
+-fn layout(body: Rect, u: f32, its: &[Item]) -> Layout {
++fn layout(body: Rect, u: f32, its: &[Item], scroll: f32) -> Layout {
+     let w = body.w;
+     let side_w = (w * 0.30).clamp(190.0 * u, 320.0 * u).min(w * 0.5);
+     let mut rows = [Rect::new(0.0, 0.0, 0.0, 0.0); 10];
+@@ -209,7 +215,7 @@
+     let mut rs = Vec::new();
+     for it in its {
+         let h = item_h(it.kind, u);
+-        rs.push(Rect::new(x, y, iw, h));
++        rs.push(Rect::new(x, y - scroll, iw, h));
+         y += h + 8.0 * u;
+     }
+     Layout { side_w, rows, search, items: rs }
+@@ -309,7 +315,7 @@
+ /// Desenha o app inteiro dentro de `body`.
+ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &SettingsState, lv: &Live) {
+     let its = items(st.page, st, lv);
+-    let lay = layout(body, u, &its);
++    let lay = layout(body, u, &its, st.content_scroll);
+     cv.rrect(body, 0.0, Paint::Solid(BG), 1.0);
+     cv.rrect(Rect::new(0.0, body.y, lay.side_w, body.h), 0.0, Paint::Solid(SIDE), 1.0);
+     for (i, name) in PAGES.iter().enumerate() {
+@@ -331,7 +337,11 @@
+     cv.text(fonts, Weight::Regular, 14.0 * u, "Pesquisar", s.x + 40.0 * u, s.cy() - 9.0 * u, Align::Left, DIM);
+     cv.text(fonts, Weight::Semi, 26.0 * u, PAGES[st.page], lay.side_w + 20.0 * u, body.y + 14.0 * u, Align::Left, TEXT);
+ 
++    let content_view = Rect::new(lay.side_w, body.y + 62.0 * u, body.w - lay.side_w, body.h - 68.0 * u);
++    let saved_clip = cv.get_clip();
++    cv.clip_intersect(content_view);
+     for (it, r) in its.iter().zip(&lay.items) {
++        if r.y + r.h < content_view.y || r.y > content_view.y + content_view.h { continue; }
+         cv.rrect(*r, 10.0 * u, Paint::Solid(CARD), 1.0);
+         let ty = if matches!(it.kind, Kind::Card { .. }) { r.y + 12.0 * u } else { r.y + 10.0 * u };
+         cv.text(fonts, Weight::Semi, 16.0 * u, &it.title, r.x + 20.0 * u, ty, Align::Left, TEXT);
+@@ -399,6 +409,19 @@
+             }
+         }
+     }
++    cv.set_clip_raw(saved_clip);
++    // Barra de rolagem visível e proporcional ao conteúdo; o polegar acompanha o dedo.
++    let content_h = its.iter().zip(&lay.items).last().map(|(it, r)| r.y + item_h(it.kind, u) - (body.y + 78.0 * u) + st.content_scroll).unwrap_or(0.0);
++    let max_scroll = (content_h - content_view.h).max(0.0);
++    if max_scroll > 1.0 {
++        let track = Rect::new(body.x + body.w - 7.0 * u, content_view.y + 4.0 * u, 3.0 * u, content_view.h - 8.0 * u);
++        let th = (track.h * content_view.h / content_h).clamp(28.0 * u, track.h);
++        let ty = track.y + (track.h - th) * (st.content_scroll / max_scroll).clamp(0.0, 1.0);
++        cv.rrect(track, 2.0 * u, Paint::Solid(rgb(0x35, 0x3b, 0x47)), 0.8);
++        cv.rrect(Rect::new(track.x, ty, track.w, th), 2.0 * u, Paint::Solid(if st.content_dragging { ACCENT } else { rgb(0xa0, 0xa8, 0xb6) }), 1.0);
++        // Pequena indicação visual de gesto vertical.
++        cv.text(fonts, Weight::Regular, 10.0 * u, "deslize para rolar", track.x - 105.0 * u, content_view.y + content_view.h - 15.0 * u, Align::Left, DIM);
++    }
+ }
+ 
+ enum Hit { Page(usize), Search, Card(&'static str), Slider, Rot(u8), Res(usize), Asp(usize), Qual(usize), Wall(usize), Sleep(usize), Nothing }
+@@ -421,9 +444,11 @@
+         let body = win::body_rect(self.w as f32, self.h as f32, u);
+         let lv = self.settings_live();
+         let its = items(self.settings.page, &self.settings, &lv);
+-        let lay = layout(body, u, &its);
++        let lay = layout(body, u, &its, self.settings.content_scroll);
+         if let Some(i) = lay.rows.iter().position(|r| r.contains(x, y)) { return Hit::Page(i); }
+         if lay.search.contains(x, y) { return Hit::Search; }
++        let view = Rect::new(lay.side_w, body.y + 62.0 * u, body.w - lay.side_w, body.h - 68.0 * u);
++        if !view.contains(x, y) { return Hit::Nothing; }
+         for (it, r) in its.iter().zip(&lay.items) {
+             match it.kind {
+                 Kind::Brightness => if slider_track(*r, u).inset(-16.0 * u).contains(x, y) { return Hit::Slider; },
+@@ -444,7 +469,7 @@
+         let body = win::body_rect(self.w as f32, self.h as f32, u);
+         let lv = self.settings_live();
+         let its = items(self.settings.page, &self.settings, &lv);
+-        let lay = layout(body, u, &its);
++        let lay = layout(body, u, &its, self.settings.content_scroll);
+         if let Some((_, r)) = its.iter().zip(&lay.items).find(|(it, _)| it.kind == Kind::Brightness) {
+             let t = slider_track(*r, u);
+             let f = ((x - t.x) / t.w).clamp(0.0, 1.0);
+@@ -454,9 +479,43 @@
+ 
+     /// Toque no corpo do app. Devolve `true` se começou a arrastar o controle de brilho.
+     pub(super) fn settings_down(&mut self, x: f32, y: f32) -> bool {
+-        if matches!(self.settings_hit(x, y), Hit::Slider) { self.settings_set_slider(x); true } else { false }
++        if matches!(self.settings_hit(x, y), Hit::Slider) { self.settings_set_slider(x); return true; }
++        let body = win::body_rect(self.w as f32, self.h as f32, self.u);
++        let lv = self.settings_live();
++        let its = items(self.settings.page, &self.settings, &lv);
++        let lay = layout(body, self.u, &its, self.settings.content_scroll);
++        let view = Rect::new(lay.side_w, body.y + 62.0 * self.u, body.w - lay.side_w, body.h - 68.0 * self.u);
++        let total = 16.0 * self.u + its.iter().map(|it| item_h(it.kind, self.u) + 8.0 * self.u).sum::<f32>();
++        if view.contains(x, y) && total > view.h {
++            self.settings.content_dragging = true;
++            self.settings.content_drag_moved = false;
++            self.settings.content_drag_y = y;
++            self.settings.content_scroll_start = self.settings.content_scroll;
++            return true;
++        }
++        false
++    }
++    pub(super) fn settings_drag(&mut self, x: f32, y: f32) {
++        if self.settings.content_dragging {
++            if (y - self.settings.content_drag_y).abs() > 8.0 * self.u { self.settings.content_drag_moved = true; }
++            if !self.settings.content_drag_moved { return; }
++            let body = win::body_rect(self.w as f32, self.h as f32, self.u);
++            let lv = self.settings_live();
++            let its = items(self.settings.page, &self.settings, &lv);
++            let lay = layout(body, self.u, &its, self.settings.content_scroll);
++            let view_h = body.h - 68.0 * self.u;
++            let total = 16.0 * self.u + its.iter().map(|it| item_h(it.kind, self.u) + 8.0 * self.u).sum::<f32>();
++            let max_scroll = (total - view_h).max(0.0);
++            self.settings.content_scroll = (self.settings.content_scroll_start - (y - self.settings.content_drag_y)).clamp(0.0, max_scroll);
++            self.dirty = true;
++        } else { self.settings_set_slider(x); }
++    }
++    pub(super) fn settings_scroll_end(&mut self, x: f32, y: f32) {
++        let was_tap = self.settings.content_dragging && !self.settings.content_drag_moved;
++        self.settings.content_dragging = false;
++        self.settings.content_drag_moved = false;
++        if was_tap { self.settings_tap(x, y); }
+     }
+-    pub(super) fn settings_drag(&mut self, x: f32) { self.settings_set_slider(x); }
+ 
+     /// Só para testes: toca no cartão com esse título na página atual.
+     #[cfg(test)]
+@@ -464,7 +523,7 @@
+         let (u, body) = (self.u, win::body_rect(self.w as f32, self.h as f32, self.u));
+         let lv = self.settings_live();
+         let its = items(self.settings.page, &self.settings, &lv);
+-        let lay = layout(body, u, &its);
++        let lay = layout(body, u, &its, self.settings.content_scroll);
+         let i = its.iter().position(|it| it.title == title).expect("cartão");
+         let r = lay.items[i];
+         self.settings_tap(r.cx(), r.cy());
+@@ -477,7 +536,7 @@
+         // toque que o app não sonorizou por conta própria: clique do sistema
+         if !matches!(hit, Hit::Nothing | Hit::Slider | Hit::Card(_)) { self.sound(Sound::Click); }
+         match hit {
+-            Hit::Page(i) => { self.settings.page = i; self.settings_prepare(); }
++            Hit::Page(i) => { self.settings.page = i; self.settings.content_scroll = 0.0; self.settings_prepare(); }
+             Hit::Sleep(i) => { self.set_sleep_index(i); self.say(if SLEEP_OPTS[i].1 > 0.0 { format!("Bloqueia após {} sem uso", SLEEP_OPTS[i].0) } else { "A tela não bloqueia sozinha".into() }); }
+             Hit::Wall(i) => { self.set_wallpaper(i); self.say(format!("Papel de parede: {}", wallpaper::name(i))); }
+             Hit::Search => self.say("A busca das configurações ainda não existe".into()),
+@@ -757,7 +816,7 @@
+         s.render();
+         let lv = s.settings_live();
+         let its = items(WALL_PAGE, &s.settings, &lv);
+-        let lay = layout(body, u, &its);
++        let lay = layout(body, u, &its, self.settings.content_scroll);
+         // uma foto (a quarta) e um predefinido
+         for want in [wallpaper::PRESETS + 3, 2] {
+             let (cell, kind) = its.iter().zip(&lay.items).find_map(|(it, r)| match it.kind {
+--- a/userland/fer-core/src/shell.rs
++++ b/userland/fer-core/src/shell.rs
+@@ -105,6 +105,8 @@
+     AppBody,
+     /// Arrastando o controle de brilho dentro de Configurações.
+     AppSlider,
++    /// Rolagem vertical por gesto dentro de Configurações.
++    AppSettingsScroll,
+     /// Arrastando o volume dentro do app Musica.
+     AppVol,
+     /// Deslizando entre as abas da tela inicial.
+@@ -648,7 +650,8 @@
+                 }
+             }
+             Some(Drag::AppEdge { .. } | Drag::Pane { .. }) => self.win_pointer_move(x, y),
+-            Some(Drag::AppSlider) => self.settings_drag(x),
++            Some(Drag::AppSlider) => self.settings_drag(x, y),
++            Some(Drag::AppSettingsScroll) => self.settings_drag(x, y),
+             Some(Drag::AppVol) => self.music_vol_drag(x),
+             Some(Drag::AppBody) => self.win_pointer_move(x, y),
+             Some(Drag::AppBtn(_)) => {}
+--- a/userland/fer-core/src/shell/win.rs
++++ b/userland/fer-core/src/shell/win.rs
+@@ -311,7 +311,7 @@
+         self.drag = Some(if y >= h - 34.0 * u { Drag::AppEdge { y0: y } }
+             else if c.back.contains(x, y) { Drag::AppBtn(0) }
+             else if c.close.contains(x, y) { Drag::AppBtn(1) }
+-            else if self.foreground() == Some(AppId::Settings) && self.settings_down(x, y) { Drag::AppSlider }
++            else if self.foreground() == Some(AppId::Settings) && self.settings_down(x, y) { if self.settings.content_dragging { Drag::AppSettingsScroll } else { Drag::AppSlider } }
+             else if self.foreground() == Some(AppId::Music) && self.music_down(x, y) { Drag::AppVol }
+             else { if self.foreground() == Some(AppId::Files) { self.files_press(x, y); } else if self.foreground() == Some(AppId::Notes) { self.text_down(); } else if self.foreground() == Some(AppId::Music) { self.music_press(x, y); } else if self.photos_active() { self.photos_press(); } Drag::AppBody });
+         true
+@@ -361,7 +361,9 @@
+                 if self.text_active() && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.text_tap(x, y); }
+                 if self.browser_active() && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.browser_tap(x, y); }
+                 if self.foreground() == Some(AppId::Settings) && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.settings_tap(x, y); } }
+-            Drag::AppSlider | Drag::AppVol => {}
++            Drag::AppSlider => { self.settings_scroll_end(x, y); }
++            Drag::AppSettingsScroll => { self.settings_scroll_end(x, y); }
++            Drag::AppVol => {}
+             Drag::Pane { x0, p0 } => {
+                 let dx = x - x0;
+                 // regra do original: passou de ~12% da largura (ou 90 u), ou foi um deslize rápido (> 700 u/s) => painel vizinho
+--- a/scripts/test-c3-contracts.py
++++ b/scripts/test-c3-contracts.py
+@@ -541,6 +541,19 @@
+         self.assertIn("WIFI_C348_DMA_ALLOC", settings)
+ 
+ 
++    def test_settings_network_page_has_touch_scrolling_and_visible_scrollbar(self):
++        settings = (ROOT / "userland/fer-core/src/shell/settings.rs").read_text()
++        shell = (ROOT / "userland/fer-core/src/shell.rs").read_text()
++        win = (ROOT / "userland/fer-core/src/shell/win.rs").read_text()
++        self.assertIn("content_scroll", settings)
++        self.assertIn("content_dragging", settings)
++        self.assertIn("deslize para rolar", settings)
++        self.assertIn("clip_intersect(content_view)", settings)
++        self.assertIn("AppSettingsScroll", shell)
++        self.assertIn("settings_scroll_end(x, y)", win)
++        self.assertIn("WIFI_C348_DMA_ALLOC", settings)
++
++
+ if __name__ == "__main__":
+     suite = unittest.defaultTestLoader.loadTestsFromTestCase(C3ContractTests)
+     result = unittest.TextTestRunner(verbosity=2).run(suite)

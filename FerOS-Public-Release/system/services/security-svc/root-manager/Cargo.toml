@@ -1,0 +1,8 @@
+[package]
+name = "fer-root-manager"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+fer-disk-driver = { path = "../../../drivers/storage/disk-model" }

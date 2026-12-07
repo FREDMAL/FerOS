@@ -1,0 +1,15 @@
+# Cópia adaptada para o Fer (sem std) do crate filmcraft-bitstream 0.9.0, licença MIT OR Apache-2.0.
+# Mudanças: #![no_std] + alloc (std::fmt -> core::fmt, std::error -> core::error). Nada do algoritmo mudou.
+[package]
+name = "filmcraft-bitstream"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "filmcraft_bitstream"
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

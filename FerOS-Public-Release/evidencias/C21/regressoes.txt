@@ -1,0 +1,96 @@
+FerOS C21 — regressões (2026-12-04 13:27, QEMU, toolchain stable)
+
+== Resumo
+validate rc=0 0s
+test-qemu rc=0 45s
+test-selfheal rc=0 55s
+test-gui rc=0 144s
+test-freeze rc=0 142s
+make test rc=0 232s
+contracts rc=0
+test-install rc=0 (RESULTADO: TUDO OK)
+make iso: rc=0, avisos=0
+make test: 1565 ok, 0 falhas, avisos=0
+
+== Instalador: travadas do laço da interface durante a instalação (make test-install, etapa 1, disco IDE de 2 GiB)
+C20 / início da C21 (gravação no laço, 256 KiB por volta):      367 travadas, pior 1658 ms (C20) / 3123 ms ("Conferindo a mídia")
+C21 fatiado por tempo (~10 ms por volta):                      sem melhora (um pedaço de 32 KiB na FAT leva 0,5-0,7 s no QEMU)
+C21 thread de trabalho na prioridade da interface:              0 do instalador, mas 237 em outras etapas (~130-295 ms): esperavam a vez
+C21 thread de trabalho em B_LOW_PRIORITY (versão entregue):     0 travadas durante a instalação
+
+== Travadas por log da instalação (versão entregue)
+build/install-test/1-live.log: 1 — shell.render (inicio/bloqueio) 143 ms;
+build/install-test/3-uefi.log: 1 — instalador 126 ms;
+build/install-test/5-volta.log: 1 — som.start (driver HDA) 197 ms;
+
+== make test-install
+python3 tools/qemu/test-install.py
+== 1. LIVE: instalar pela ISO no disco de 2 GiB (ide: sdb)
+  ok: a interface subiu e o Instalador viu o sdb livre
+  ok: modo live (abas Instalar e Atualizar)
+  ok: instalacao concluida: [instalador] FIM instalacao ok: Instalação concluída: FerOS 20261204.1300 no slot A. Reinicie sem a mídia.
+  ok: passou pelos passos ['1', '2', '3', '4', '5', '6', '7', '8']
+== 2. HOST: o disco instalado
+  ok: GPT com 2 particoes: [('EFI', 2048, 616447), ('FerOS', 616448, 4192255)]
+  ok: grub.cfg com o cao de guarda de boot
+  ok: grubenv de 1024 bytes com fer_slot=A
+  ok: carregador UEFI em /EFI/BOOT/BOOTX64.EFI
+  ok: slot A identico ao manifesto da ISO (diferentes: [])
+== 3. INSTALADO: boot por UEFI so com o disco alvo
+  ok: o GRUB da EFI subiu o slot A (fer.slot=A)
+  ok: raiz = particao FerOS do GPT: [NEXTFS] particao FerOS (GPT) montada: setores 616448..4192256 do disco 0
+  ok: Instalador em modo instalado: so a aba Atualizar
+  ok: a interface confirmou o boot
+== 5. VOLTA AUTOMATICA: teste do slot B que nunca confirma
+  ok: grubenv armado pelo host: fer_slot=A fer_try=B
+  ok: o GRUB tentou o slot B uma vez
+  ok: o boot seguinte voltou sozinho ao slot A
+  ok: slot com problema em quarentena: [instalador] instalado: slot A build 20261204.1300 grubenv fer_try= fer_trying= fer_bad=B
+
+RESULTADO: TUDO OK
+
+== make test-selfheal
+python3 tools/qemu/test-selfheal.py
+== ISO de teste: build/selfheal/teste.iso (fer.test.disk_crash=400 fer.test.crash=acpi,net)
+  ok: driver de disco: caiu de proposito e o kernel o recriou (4 ms)
+  ok: a queda foi a do teste (pedido 400)
+  ok: autotestes do kernel todos ok DEPOIS da queda do disco: [FER] SELFTEST COMPLETE: 78/78
+  ok: a interface subiu
+  ok: acpi-svc lancado pela interface (bateria e botoes fora dela)
+  ok: a interface respondeu a todos os 41 pulsos durante as quedas (0 sem resposta)
+  ok: acpi-svc caiu e foi recriado em 154 ms
+  ok: o acpi-svc recriado subiu de novo
+  ok: net-svc caiu e foi recriado em 128 ms
+  ok: o net-svc recriado subiu de novo
+  ok: a rede recriada pegou IP de novo (DHCP)
+  ok: a interface responde no fim
+  ok: a interface nunca caiu (o kernel nao precisou recria-la)
+  ok: sem PANIC
+== travadas do laco da interface depois do primeiro quadro: 0; pior 0 ms
+
+AUTO-RECUPERACAO: TUDO OK
+
+== make test-freeze (fim)
+    [LAT] vfs: 'fer' pid 89 syscall 2 esperou 0 ms na fila, rodou 16 ms (ultima fatia)
+== teclas/cliques repetidos (PS/2 do QEMU): 0 []
+  ok: sem PANIC
+  ok: sem WATCHDOG depois da interface subir
+
+TRAVAMENTO: a interface respondeu a todos os pulsos
+
+== make test-gui (fim)
+  ok: a maquina desligou (status do QEMU: '[D\x1b[D\x1b[Dinfo status\x1b[K\r\nVM status: paused (shutdown)\r\n(qemu)')
+  ok: sem PANIC
+
+GUI: TODOS OS CHECKS OK (capturas em build/gui-shots/)
+
+== make test-qemu (fim)
+  ok: MSI: dispositivo -> APIC local -> vetor 0xE0 -> EOI
+
+QEMU: TODOS OS BOOTS OK
+
+== make contracts (fim)
+PASS - superfície só retorna após fence concluída
+OK: 6 contratos
+
+Não testado: Surface Go real (bateria, botões físicos, USB, Wi-Fi, toque, eMMC/NVMe de verdade).

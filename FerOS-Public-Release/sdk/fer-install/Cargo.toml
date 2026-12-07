@@ -1,0 +1,11 @@
+[package]
+name = "fer-install"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "C17: instalacao e atualizacao do FerOS (GPT, FAT32 EFI, NextFS, slots A/B do GRUB, manifesto assinado Ed25519); logica pura testada no host"
+
+[dependencies]
+fatcore = { path = "../../system/services/storage-svc/fatcore" }
+sha2 = { version = "0.10", default-features = false }
+ed25519-dalek = { version = "2.2", default-features = false }

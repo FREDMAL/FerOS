@@ -1,0 +1,175 @@
+Fer v0.5.0 — registro de validacao (executado no ambiente de geracao)
+=========================================================================
+
+ADENDO v0.24.0 (auditoria e correcoes, ver CORRECOES.md) — executado neste ambiente
+  AMBIENTE: Ubuntu 24.04, Rust 1.97.0 stable + RUSTC_BOOTSTRAP=1 + rust-src 1.97.0, QEMU 8.2.2 (TCG), GRUB 2.12
+  [OK] kernel (host) 201/201, 0 avisos; userland (host) 509/509
+  [OK] QEMU: test-qemu 70/71/71 (inclui -cpu max), test-disk-policies, test-gui.py 99/99, test-net.py 42/42, test-tls.py 20/20
+  [OK] fuzzing (debug, overflow checks): fatcore 30k, jpegcore 36k, netcore::image 46k, mp3core 21k, amlcore 66k, netcore::html 46k
+  [BUG ACHADO] html.rs cortava UTF-8 no meio (abort da GUI por pagina web) -> corrigido; mais 7 correcoes no kernel/userland
+  [NAO VALIDADO] hardware real (Surface Go)
+
+AMBIENTE
+  SO ............ Ubuntu 24.04 (container)           QEMU ...... 8.2.2 (TCG, sem KVM)
+  GRUB .......... 2.12 (grub-mkrescue, grub-file)    xorriso ... 1.5.6
+  Rust .......... 1.97.0 STABLE (2d8144b78, 2026-07-07) + RUSTC_BOOTSTRAP=1
+  rust-src ...... checkout sparse de rust-lang/rust tag 1.97.0 (commit 2d8144b7, o MESMO do rustc)
+                  ligado em <sysroot>/lib/rustlib/src/rust/library (build-std de core + compiler_builtins)
+  Motivo ........ static.rust-lang.org era inacessivel; o nightly oficial NAO foi usado.
+
+ADENDO v0.10.0 (Arquivos + boot do kernel) — executado neste ambiente
+  [OK] kernel 130 testes host (bootfx 9); userland fer-core 68 + 1 snapshot (17 quadros; 15 conferido a olho); nxrt 7
+  [OK] QEMU: test-qemu (69/69 com a animacao do kernel ligada), test-disks, test-gui.py (Arquivos le a raiz de verdade: data, tmp; kernel-boot: tela com 38% capturada no meio do boot)
+  [OK] mutacao files 8/8 e bootfx 6/6 (sobreviventes iniciais: limite superior da rolagem, velocidade de alcance, fronteira de 1 GiB do framebuffer, proporcao da barra -> testes reforcados)
+  [NAO VALIDADO] hardware real/KVM (framebuffer sem cache pode ser lento); abrir arquivos; criar/copiar/apagar; CAP_FS da GUI sem politica por caminho
+  [HONESTO] o progresso do boot e real mas o ritmo e por trabalho, nao por tempo (sem timer no kernel nessa fase)
+
+ADENDO v0.9.0 (Configuracoes) — executado neste ambiente
+  [OK] kernel 121 testes host; userland fer-core 60 + 1 snapshot (15 quadros; 12/13 conferidos a olho); nxrt 7
+  [OK] QEMU: test-qemu (boots), test-disks (politicas), test-gui.py com o passo Configuracoes (abre, setas, brilho por toque, troca de pagina por toque)
+  [OK] mutacao 6/6 (setas, piso/fim do brilho, rotacao, bit de capability, aviso ao tocar, chave travada; 1 sobrevivente inicial FS/IO -> teste reforcado)
+  [NAO VALIDADO] rotacao por toque no QEMU (so teste unitario; a rotacao pelo painel ja e validada), hardware real/KVM
+  [HONESTO] Rede/Bluetooth/Som/Notificacoes sao so informativos (sem drivers); busca da pagina e visual
+
+ADENDO v0.8.0 (animacao de boot) — executado neste ambiente
+  [OK] userland fer-core 54 + 1 snapshot (12 quadros; 00_boot conferido a olho); test-gui.py (inicio, imagem, fim, 100%) no QEMU
+  [OK] mutacao 6/6 (progresso 2x, skip, sem limite de dt, rastro ilimitado, sem apagar, palco descentrado; 1 sobrevivente inicial -> teste reforcado)
+  [NAO VALIDADO] hardware real/KVM; barra nao mede o boot real (e um relogio, como no exemplo)
+
+ADENDO v0.7.0 (janelas e abas) — executado neste ambiente
+  [OK] userland fer-core 50 + 1 snapshot (11 quadros, conferidos a olho); test-gui.py com Enter->janela e Esc->minimiza
+  [OK] mutacao 5/5 (arrasto curto, limite de janelas, X so minimiza, Fechar todos, bloqueio com app em primeiro plano; 1 sobrevivente inicial -> teste reforcado)
+  [NAO VALIDADO] conteudo dos apps (so Relogio), hardware real/KVM
+
+ADENDO v0.6.0 etapa 3 (disco em Ring 3) — executado neste ambiente
+  [OK] kernel (host) 121 testes; QEMU test-qemu 68/69/69 (inclui -cpu max); test-disk-policies; test-gui.py completo
+  [OK] mutacao 6/6: host (porta 0x60 liberada, sem CAP_IO, drv_wait sem CAP_IO, bloco sem validar ponteiro) e QEMU (drv_wait de qualquer
+       processo, open nao adiado)
+  [NAO VALIDADO] hardware real/KVM, desempenho; NextFS segue no kernel (cliente do driver = kernel, nao o Root Manager por IPC)
+
+ADENDO v0.5.0 etapa 2 (GUI pelo Root Manager + menu rapido) — executado neste ambiente
+  [OK] kernel (host) 118 testes; userland fer-core 42 + 1 snapshot (7 quadros); nxrt 7
+  [OK] QEMU: test-qemu 63/64/64; test-disk-policies; test-gui.py completo (painel, Wi-Fi com aviso, brilho ~50%,
+       4 rotacoes, cancelar, REINICIAR em um boot, DESLIGAR em outro: status 'paused (shutdown)')
+  [BUG ACHADO] teste com bit 32 como 'capability invalida' quebrou ao criar CAP_POWER -> usa bit 64
+  [NAO VALIDADO] hardware real (desligar so para a CPU), KVM, brilho de backlight, Wi-Fi/Bluetooth (sem driver)
+
+ADENDO v0.4.0 (arvore de processos) — executado neste ambiente
+  [OK] kernel (host) 117 testes (tree 8, syscall +1, ipc +1)
+  [OK] QEMU: test-qemu 63/64/64 (inclui -cpu max); test-disk-policies; test-gui.py (regressao da GUI)
+  [OK] mutacao host 9/9 (sem escalada, sem cascata, sem checar ancestral, destinos livres, sem profundidade,
+       FB revogavel, sem CAP_SPAWN, claim==register, sem bit TO_PARENT) e QEMU 3/3 (orfaos vivos,
+       revogacao nao gravada, pai nao escreve ao filho)
+  [BUG ACHADO] Ipc::register idempotente deixava dois filhos no mesmo endpoint (visto no QEMU: ambos 'endpoint 3')
+  [NAO VALIDADO] catalogo so tem programas de teste; hardware real/KVM; drivers e GUI fora da arvore
+
+ADENDO v0.3.0 (GUI Fer, fase 1) — executado neste ambiente
+  [OK] kernel (host) 107 testes; root_manager 6; disk_driver 3
+  [OK] userland: fer-core 27 + 1 snapshot; nxrt 7
+  [OK] QEMU: test-qemu 53/54/54 (inclui -cpu max); test-disk-policies; test-gui.py (E2E por pixels)
+  [OK] mutacao: 16/16 mutantes do kernel e 10/10 do userland detectados (1 sobrevivente inicial -> teste reforcado)
+  [INFO] heap vivo 13,5 MiB, pico 15,2 MiB; gui.nximg 376 869 bytes; primeiro quadro ~20 ms (TCG)
+  [NAO VALIDADO] hardware real, KVM, framebuffer write-combining, layout ABNT2, o zip original estava sem src/guest.rs
+
+COMANDOS EXECUTADOS (nesta ordem, a partir do ZIP final extraido em diretorio limpo)
+  cargo test --target x86_64-unknown-linux-gnu --workspace
+  FER_TOOLCHAIN=stable bash scripts/build-iso.sh
+  bash scripts/test-qemu.sh
+  bash scripts/test-disk-policies.sh
+
+RESULTADOS
+  [OK] Testes de host: 80 passaram, 0 falharam
+         kernel 71 (ipc 11, sched 7, process 8, syscall 10, paging 7, uaccess 5, nextfs 9, vfs 14)
+         root_manager 6, disk_driver 3
+  [OK] Build bare-metal release sem warnings; cabecalho Multiboot2 aceito por grub-file
+  [OK] boot 1 (disco virgem, qemu64) ..... SELFTEST COMPLETE: 53/53  (formatou; watchdog atuou)
+  [OK] boot 2 (mesmo disco, qemu64) ...... SELFTEST COMPLETE: 54/54  (montou; arquivo do boot 1 persistiu)
+  [OK] boot 3 (mesmo disco, -cpu max) .... SELFTEST COMPLETE: 54/54  (contador=3; SMEP=true)
+       Em cada boot: Shell e Root Manager (Ring 3) concluiram os 13 pedidos (4 SIM — 2 com dados e 2 com erro de leitura — e 9 NAO),
+       deadlock e ping-pong infinito foram encerrados pelo kernel, nenhum frame vazou, e o texto
+       "SEGREDO-NAO-VAZAR" (conteudo de /system/shadow_passwords) NAO aparece no console.
+  [OK] Politicas de disco (scripts/test-disk-policies.sh; hash do disco identico antes/depois):
+         - disco com assinatura "NEXTFS01" ........ NAO formatado, raiz em RamFs, 52/52
+         - superbloco v2 com CRC invalido ......... NAO alterado, raiz em RamFs, 52/52
+         - sem disco ATA .......................... raiz em RamFs, 52/52
+  [INFO] Pico de pilha medido no boot (QEMU TCG, esta carga): boot 83 848 de 262 144 bytes;
+         syscall 7 768 de 32 768 bytes. O teto dos autotestes e 75 %.
+
+DEFEITO ENCONTRADO NESTA RODADA (latente desde a v0.2.8)
+  Pilha de boot de 64 KiB colada na IDT. O pico de uso e 83 848 bytes (NextFs tem 20 KiB e e movido por
+  valor varias vezes em init_filesystems), entao a base da pilha sobrescrevia a IDT (512 bytes zerados =
+  um setor de disco virgem). Em v0.2.8 o layout dos estaticos escondia isso; ao acrescentar codigo a IDT
+  ficou zerada e o primeiro timer em Ring 3 causou #GP -> #DF -> triple fault. Diagnostico: trace do QEMU
+  (-d int), leitura da IDT pelo monitor e sondas temporarias que mostraram a IDT valida ate
+  init_filesystems. Correcao: pilha de 256 KiB, paginas de guarda desmapeadas abaixo das pilhas de boot,
+  syscall e IST1, e autotestes que medem o pico. (Detalhes: docs/IPC.md.)
+
+TESTES DE MUTACAO (quebrei o codigo de proposito e conferi se a suite FALHA)
+  host (cargo test) — 12 mutantes (A-L), todos detectados:
+    A  sem gate CAP_FS ..................................... falha (capabilities_block_file_syscalls…)
+    B  sem mascara de destinos no send ..................... falha (send_checks_permission_first…)
+    C  retomada sem recuar RIP para a instrucao syscall .... falha (retry_context_reexecutes…)
+    D  recv consome a mensagem antes de validar o ponteiro . falha (recv_with_bad_pointer…)
+    E  scheduler acorda tarefa sem mensagem ................ falha (2 testes de sched)
+    F  remetente escolhido pelo usuario .................... falha (3 testes de syscall)
+    G  send sem exigir CAP_IPC ............................. falha
+    H  to_wire copia o payload inteiro (vaza bytes) ........ SOBREVIVEU na 1a rodada (mutante
+       equivalente pelos caminhos normais); criei to_wire_never_emits_bytes_beyond_len… e agora falha
+    I  send sem limite de payload .......................... falha
+    J  recv aceita flags desconhecidas ..................... falha
+    K  politica do Root Manager ignora ".." ................ falha (2 testes)
+    L  retomada herda IOPL/flags do usuario ................ falha
+  qemu (boot de 1 vez, ISO reconstruida) — 4 mutantes, todos detectados:
+    Q1 assembly do Root Manager ignora ".." ................ 52/53 (Root Manager+Shell FALHOU)
+    Q2 kernel sem gate CAP_FS .............................. 51/53 (Shell e nocaps FALHARAM)
+    Q3 sem paginas de guarda ............................... 52/53 (teste de guarda FALHOU)
+    Q4 retomada sem recuar RIP ............................. 52/53 (Root Manager+Shell FALHOU)
+  Rodada anterior (v0.2.8, nao repetida aqui): uaccess sem U/S, sem W, dados sem NX, codigo gravavel,
+  kernel acessivel ao usuario — todos detectados depois de endurecer 2 testes.
+
+NAO VALIDADO (nao afirmar que funciona)
+  - Hardware real; KVM/WHPX; UEFI; outros chipsets/controladoras (so IDE legacy do QEMU `pc`).
+  - Rust nightly oficial e Fedora (grub2-mkrescue); -display sdl/gtk (testado so com -display none).
+  - Qualquer CPU alem de qemu64 e `-cpu max` do TCG. SMAP e SSE nao sao usados.
+  - Comportamento sob queda de energia no meio de uma escrita do NextFS (nao ha journal).
+  - Concorrencia real: o kernel e single-core e o escalonador e cooperativo (sem preempcao entre processos).
+  - O Root Manager em assembly foi exercitado por 13 casos (inclui traversal e variacoes de prefixo), nao por
+    fuzzing; o pico de pilha foi medido so com esta carga de teste, sob QEMU TCG.
+  - O driver de disco continua dentro do kernel: NAO existe driver isolado em Ring 3.
+
+
+ADENDO v0.11.0: testes kernel (133), userland (72+), test-qemu, test-disk-policies OK; test-gui: TODOS OS CHECKS OK (apos desligar o apresentador incremental; ver PERFORMANCE.md). Ver docs/PERFORMANCE.md.
+
+
+ADENDO v0.12.0: Navegador (casca escura) + 3 crates de driver Surface Go. Testes: workspace host, userland (82), test-qemu, test-disk-policies, test-gui (com passo do Navegador) OK. Drivers NAO testados em hardware (docs/SURFACE-GO.md).
+
+
+ADENDO v0.13.0: navegador estilo Fer + CAP_PCI/mmio_map. Testes: kernel host (141), userland (84), test-qemu (inclui autoteste Ring 3 de PCI/MMIO no VGA bochs), test-disk-policies, test-gui OK. Drivers do Surface Go continuam NAO testados em hardware.
+
+
+ADENDO v0.14.0: REDE. Testes: kernel host (145), userland (92) + netcore (15) + 20 quadros de snapshot, test-qemu, test-disk-policies, test-gui, test-net (QEMU + servidor HTTP real) — ver resultados abaixo/CHANGELOG.
+  VALIDADO no QEMU (e1000 + slirp): achar a placa por PCI, mapear BAR0, DMA contiguo, bus-master, DHCP (10.0.2.15), HTTP GET, redirecionamento 302, 404, porta fechada (erro sem travar), download binario (bytes conferidos no disco), download > 512 KiB cortado e avisado.
+  NAO VALIDADO / NAO EXISTE: hardware real; outras placas (so e1000); Wi-Fi; HTTPS/TLS (https:// recusado, inclusive www.google.com.br); HTML/CSS/JS/imagens/video; IOMMU (DMA alcanca toda a RAM); desligamento do bus-master no reap() so foi verificado por revisao e teste de host da funcao, nao observado no QEMU; fuzzing do parser HTTP/HTML.
+
+
+ADENDO v0.15.0: HTTPS + NextFS 4 MiB. Testes: ver CHANGELOG. test-tls (20 checks) com CA DE TESTE e servidores locais; NAO testado contra sites reais; provedor TLS alpha; sem revogacao; raizes congeladas; RTC confiado.
+
+== v0.16.0 (motor de paginas minimo) ==
+Kernel host 146; userland 95 + netcore 22; snapshots 20 quadros (quadro 20 agora mostra a pagina de verdade);
+test-net (QEMU): papel claro + texto escuro conferidos por pixel. Clique em link testado so por testes de unidade
+(o QEMU nao envia cliques pelo script). Sem JavaScript/imagens/formularios/video. Sem teste em hardware real.
+
+== v0.17.0 (icones do Explorador + formularios GET) ==
+Kernel host 146; userland 102 + netcore 25 + fileicons; snapshots 20 quadros (15, 16 e 20 mudaram de proposito);
+test-net/test-tls/test-gui/test-qemu repetidos a partir de extracao limpa. Formularios: so testes de unidade e
+snapshot (o QEMU nao envia cliques/teclas dentro da pagina). Nada testado em sites reais nem em hardware real.
+
+== v0.18.0 (imagens PNG/JPEG) ==
+Kernel host 146; userland + netcore 33; snapshots 21 quadros; test-net (QEMU) agora serve PNG e JPEG reais (PIL) e
+confere as cores na tela; test-tls/test-gui/test-qemu repetidos a partir de extracao limpa. Nada testado em sites
+reais nem em hardware real. A decodificacao roda no app (heap 32 MiB): limite de 1 Mpx por imagem.
+
+== v0.18.1 (correcao /tmp 2 KiB, run-qemu sem -no-shutdown/-no-reboot, KVM automatico) ==
+test-net agora cobre pagina de ~60 KiB e PNG de ruido de ~24 KB (falhariam na v0.18.0). Desligar/reiniciar ja
+eram cobertos por test-gui (QEMU sem -no-shutdown fecha; com -no-reboot para no reset). Nao testado: internet
+real, hardware real (desligar por ACPI so existe para emuladores).

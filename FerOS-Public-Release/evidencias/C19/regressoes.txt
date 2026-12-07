@@ -1,0 +1,14 @@
+Regressoes C19 (2026-12-03)
+make test rc=0
+validate rc=0
+test-qemu rc=0
+test-gui rc=0
+test-install rc=0
+test-freeze rc=0
+
+make test: 1543 passaram, 0 falharam
+QEMU: TODOS OS BOOTS OK
+GUI: TODOS OS CHECKS OK (capturas em build/gui-shots/)
+RESULTADO: TUDO OK
+
+TRAVAMENTO: a interface respondeu a todos os pulsos

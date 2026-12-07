@@ -1,0 +1,19 @@
+C3.138 — VALIDACAO
+=================
+
+[OK] Nova árvore architecture/ criada.
+[OK] Cada namespace aponta para a fonte canônica existente.
+[OK] subsystems.rs mantém fachadas históricas.
+[OK] main.rs registra architecture sem remover módulos antigos.
+[OK] Nenhuma cópia de scheduler/IPC/MM criada.
+[OK] ABI e arquivos Assembly não alterados.
+[OK] Limitações de áudio/A/V e contratos BeOS documentadas.
+[OK] Teste estático C3.138 executado.
+
+[PENDENTE] cargo test --workspace
+[PENDENTE] build bare-metal x86_64-unknown-none
+[PENDENTE] geração da ISO
+[PENDENTE] boot e testes QEMU
+[PENDENTE] validação no Surface Go
+
+Motivo: rustc e cargo não estão instalados no ambiente de edição.

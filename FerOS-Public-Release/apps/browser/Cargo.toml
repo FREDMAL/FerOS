@@ -1,0 +1,15 @@
+[package]
+name = "web-app"
+version = "0.25.0"
+edition = "2021"
+license = "MIT"
+description = "Navegador do Fer em processo proprio (C3.184): o motor de paginas e de JavaScript fora da interface; a janela continua sendo da interface"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+fer-core = { path = "../../sdk/fer-core" }
+netcore = { path = "../../system/runtime/netcore" }
+
+[[bin]]
+name = "web-app"
+path = "src/main.rs"

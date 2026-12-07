@@ -1,0 +1,11 @@
+[package]
+name = "jpegcore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Decodificador JPEG (baseline e progressivo) sem alocacao alem dos planos, com reducao 1/2, 1/4 e 1/8 feita na propria IDCT, rotacao EXIF e miniatura EXIF; no_std, testado no host"
+
+[dependencies]
+libm = "0.2"
+
+[dev-dependencies]

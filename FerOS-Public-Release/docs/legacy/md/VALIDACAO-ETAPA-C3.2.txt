@@ -1,0 +1,4 @@
+Revisao estatica: estado IRQ isolado por atomics; handler nao acessa Sched/PROCS.
+Assembly: inalterado nesta etapa.
+Cargo/rustc/QEMU: indisponiveis; compilacao e testes pendentes.
+Preempcao: DESABILITADA.

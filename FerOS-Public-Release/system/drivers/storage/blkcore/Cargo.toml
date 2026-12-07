@@ -1,0 +1,9 @@
+[package]
+name = "blkcore"
+version = "0.26.0"
+edition = "2021"
+license = "MIT"
+description = "Logica dos controladores de disco do Fer (NVMe por sondagem, SDHCI com cartao SD/eMMC), sem hardware: testada com simuladores"
+
+[lib]
+path = "src/lib.rs"

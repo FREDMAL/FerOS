@@ -1,0 +1,8 @@
+[package]
+name = "acpicore"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Leitura das tabelas ACPI em Ring 3 (SOMENTE LEITURA, logica pura testada no host): acha os botoes de energia/volume e o controlador de GPIO do Surface Go sem interpretar AML"
+
+[dependencies]
