@@ -200,6 +200,7 @@ fn main() -> u8 {
                     if code == 0x1C || code == 0x39 { keyboard_count = keyboard_count.saturating_add(1); changed = true; }
                 }
                 app_protocol::AppInput::Key { .. } => {}
+                app_protocol::AppInput::Resize { .. } => {}
             }
         }
         if changed {

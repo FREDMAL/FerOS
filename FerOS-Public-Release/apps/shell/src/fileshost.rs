@@ -105,6 +105,7 @@ impl FilesHost {
                 // C3.187: pedidos de controle do Imagens e do Vídeos (o Arquivos não tem)
                 Op::Ctl { code, a0, a1, data } => match who {
                     Who::Media(a) => { let (r, d) = shell.remote_ctl(a, code, a0, a1, &data); reply(r, &d, shell); }
+                    Who::Files if code == fp::CTL_CLIP_TAKE => { let t = shell.files_take_clip(); reply(0, t.as_bytes(), shell); } // C27.5
                     Who::Files => reply(-fp::EINVAL, &[], shell),
                 },
                 Op::Open { .. } | Op::OpenSettings | Op::Eject(_) if who != Who::Files => reply(-fp::EINVAL, &[], shell),

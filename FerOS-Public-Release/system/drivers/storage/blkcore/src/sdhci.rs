@@ -1,7 +1,9 @@
 //! SD Host Controller (SDHCI 2.0/3.0) em PIO, com cartão **eMMC** (MMC 4.x/5.x, o disco do Surface Go de 64 GB) ou
 //! **SD** (SDSC/SDHC; o que o QEMU emula com `sdhci-pci` + `sd-card`).
 //!
-//! PIO pela porta de dados (0x20), um bloco de 512 bytes por comando (CMD17/CMD24), sem DMA nem interrupções: o driver
+//! PIO pela porta de dados (0x20), sem DMA nem interrupções. C22.8: um lote de vários blocos é UM comando
+//! (CMD18/CMD25 com contagem de blocos e CMD12 automático); bloco único continua CMD17/CMD24. Se o controlador ou o
+//! cartão recusar o multi-bloco, o driver volta para um bloco por comando e não tenta de novo. O driver
 //! espera os bits de estado. Inicialização: reset, tensão (3,3 V se o controlador oferece; senão 1,8 V, que é o que os
 //! controladores de eMMC da Intel oferecem), relógio de 400 kHz, CMD0, depois tenta SD (CMD8/ACMD41) e, se não houver
 //! resposta, eMMC (CMD1). No eMMC: EXT_CSD (tamanho), barramento de 4 bits e, se o cartão aceita, High Speed (52 MHz).
@@ -81,7 +83,14 @@ pub struct Sdhci {
     base_khz: u32,
     /// Tensão escolhida (mV), para o log.
     pub millivolts: u32,
+    /// C22.8: vários blocos por comando funcionam (vira `false` na primeira recusa).
+    pub multi_ok: bool,
+    /// C22.8: comandos de vários blocos mandados.
+    pub cmds: u32,
 }
+
+/// C22.8: blocos por comando de vários blocos (o lote do kernel inteiro).
+pub const MAX_RUN: usize = 128;
 
 fn wait(hw: &mut dyn SdhciHw, ms: u64, what: &'static str, mut done: impl FnMut(&mut dyn SdhciHw) -> bool) -> Result<(), BlkError> {
     let t0 = hw.now_ms();
@@ -108,7 +117,7 @@ impl Sdhci {
         let caps = hw.r32(CAPS);
         let mut base_mhz = (caps >> 8) & if version >= 2 { 0xFF } else { 0x3F };
         if base_mhz == 0 { base_mhz = 50; } // "obter de outro jeito": os da Intel informam; 50 MHz e o comum
-        let mut s = Sdhci { kind: CardKind::Sdsc, rca: 0, sectors: 0, block_addr: false, model: [b' '; 40], bus_width: 1, clock_khz: 0, version, base_khz: base_mhz * 1000, millivolts: 0 };
+        let mut s = Sdhci { kind: CardKind::Sdsc, rca: 0, sectors: 0, block_addr: false, model: [b' '; 40], bus_width: 1, clock_khz: 0, version, base_khz: base_mhz * 1000, millivolts: 0, multi_ok: true, cmds: 0 };
         // estados: todos ligados (lidos por sondagem), nenhuma interrupcao
         hw.w16(INT_ENABLE, 0xFFFF & !(1 << 8)); // menos "interrupcao do cartao" (SDIO)
         hw.w16(ERR_ENABLE, 0xFFFF);
@@ -161,17 +170,20 @@ impl Sdhci {
         Ok(())
     }
 
-    /// Manda um comando e espera a resposta. `data`: `Some(true)` = leitura de um bloco, `Some(false)` = gravação.
-    fn cmd(&mut self, hw: &mut dyn SdhciHw, idx: u8, arg: u32, rsp: Rsp, data: Option<bool>) -> Result<[u32; 4], BlkError> {
+    /// Manda um comando e espera a resposta. `data`: `Some((true, n))` = leitura de `n` blocos, `Some((false, n))` =
+    /// gravação (n > 1: contagem de blocos + CMD12 automático no fim).
+    fn cmd(&mut self, hw: &mut dyn SdhciHw, idx: u8, arg: u32, rsp: Rsp, data: Option<(bool, u16)>) -> Result<[u32; 4], BlkError> {
         let busy = rsp == Rsp::R1b || data.is_some();
         wait(hw, CMD_MS, "linha de comando livre", |h| h.r32(PRESENT) & 1 == 0)?;
         if busy { wait(hw, XFER_MS, "linha de dados livre", |h| h.r32(PRESENT) & 2 == 0)?; }
         hw.w16(INT_STATUS, 0xFFFF);
         hw.w16(ERR_STATUS, 0xFFFF);
-        if let Some(read) = data {
+        if let Some((read, n)) = data {
             hw.w16(BLOCK_SIZE, 512);
-            hw.w16(BLOCK_COUNT, 1);
-            hw.w16(TRANSFER_MODE, if read { 0x12 } else { 0x02 });
+            hw.w16(BLOCK_COUNT, n.max(1));
+            // bit 1 contagem de blocos, bits 3:2 = 01 CMD12 automático, bit 4 leitura, bit 5 vários blocos
+            let multi = if n > 1 { 0x24 } else { 0 };
+            hw.w16(TRANSFER_MODE, if read { 0x12 } else { 0x02 } | multi);
         }
         hw.w32(ARGUMENT, arg);
         let (kind, checks) = match rsp { Rsp::None => (0, 0), Rsp::R2 => (1, 1 << 3), Rsp::R3 => (2, 0), Rsp::R1 => (2, 3 << 3), Rsp::R1b => (3, 3 << 3) };
@@ -190,7 +202,7 @@ impl Sdhci {
         if rsp == Rsp::R1b { self.xfer_done(hw)?; }
         // estado do cartao (R1) nos comandos que o devolvem de fato (o R6 do CMD3 e o R7 do CMD8 tem outro formato):
         // fora do intervalo, endereco, tamanho de bloco, protecao, ECC, erro do controlador do cartao, erro generico
-        if matches!(idx, 6 | 7 | 13 | 16 | 17 | 24) && resp[0] & R1_ERRORS != 0 { return Err(BlkError::Device(resp[0])); }
+        if matches!(idx, 6 | 7 | 13 | 16 | 17 | 18 | 24 | 25) && resp[0] & R1_ERRORS != 0 { return Err(BlkError::Device(resp[0])); }
         Ok(resp)
     }
 
@@ -208,21 +220,28 @@ impl Sdhci {
         Ok(())
     }
 
-    fn read_block_data(&mut self, hw: &mut dyn SdhciHw, out: &mut [u8; 512]) -> Result<(), BlkError> {
-        let mut st = 0;
-        let r = wait(hw, XFER_MS, "dados do cartao", |h| { st = h.r16(INT_STATUS); st & (INT_READ_READY | INT_ERROR) != 0 });
-        if r.is_err() || st & INT_ERROR != 0 { return self.xfer_done(hw).and(Err(BlkError::Timeout("dados do cartao"))); }
-        hw.w16(INT_STATUS, INT_READ_READY);
-        for i in 0..128 { out[4 * i..4 * i + 4].copy_from_slice(&hw.r32(DATA_PORT).to_le_bytes()); }
+    fn read_block_data(&mut self, hw: &mut dyn SdhciHw, out: &mut [u8; 512]) -> Result<(), BlkError> { self.read_blocks_data(hw, out) }
+
+    /// Lê `out.len() / 512` blocos da porta de dados (um "pronto para ler" por bloco) e espera o fim.
+    fn read_blocks_data(&mut self, hw: &mut dyn SdhciHw, out: &mut [u8]) -> Result<(), BlkError> {
+        for blk in out.chunks_exact_mut(512) {
+            let mut st = 0;
+            let r = wait(hw, XFER_MS, "dados do cartao", |h| { st = h.r16(INT_STATUS); st & (INT_READ_READY | INT_ERROR) != 0 });
+            if r.is_err() || st & INT_ERROR != 0 { return self.xfer_done(hw).and(Err(BlkError::Timeout("dados do cartao"))); }
+            hw.w16(INT_STATUS, INT_READ_READY);
+            for i in 0..128 { blk[4 * i..4 * i + 4].copy_from_slice(&hw.r32(DATA_PORT).to_le_bytes()); }
+        }
         self.xfer_done(hw)
     }
 
-    fn write_block_data(&mut self, hw: &mut dyn SdhciHw, data: &[u8; 512]) -> Result<(), BlkError> {
-        let mut st = 0;
-        let r = wait(hw, XFER_MS, "cartao pronto para receber", |h| { st = h.r16(INT_STATUS); st & (INT_WRITE_READY | INT_ERROR) != 0 });
-        if r.is_err() || st & INT_ERROR != 0 { return self.xfer_done(hw).and(Err(BlkError::Timeout("cartao pronto para receber"))); }
-        hw.w16(INT_STATUS, INT_WRITE_READY);
-        for i in 0..128 { hw.w32(DATA_PORT, u32::from_le_bytes(data[4 * i..4 * i + 4].try_into().unwrap())); }
+    fn write_blocks_data(&mut self, hw: &mut dyn SdhciHw, data: &[u8]) -> Result<(), BlkError> {
+        for blk in data.chunks_exact(512) {
+            let mut st = 0;
+            let r = wait(hw, XFER_MS, "cartao pronto para receber", |h| { st = h.r16(INT_STATUS); st & (INT_WRITE_READY | INT_ERROR) != 0 });
+            if r.is_err() || st & INT_ERROR != 0 { return self.xfer_done(hw).and(Err(BlkError::Timeout("cartao pronto para receber"))); }
+            hw.w16(INT_STATUS, INT_WRITE_READY);
+            for i in 0..128 { hw.w32(DATA_PORT, u32::from_le_bytes(blk[4 * i..4 * i + 4].try_into().unwrap())); }
+        }
         self.xfer_done(hw)
     }
 
@@ -290,7 +309,7 @@ impl Sdhci {
         self.cmd(hw, 7, 1 << 16, Rsp::R1b, None)?;
         let mut ext = [0u8; 512];
         if spec >= 4 {
-            self.cmd(hw, 8, 0, Rsp::R1, Some(true))?;
+            self.cmd(hw, 8, 0, Rsp::R1, Some((true, 1)))?;
             self.read_block_data(hw, &mut ext)?;
         }
         let sec_count = u32::from_le_bytes([ext[212], ext[213], ext[214], ext[215]]) as u64;
@@ -311,7 +330,7 @@ impl Sdhci {
                 { let h = hw.r8(HOST_CTRL); hw.w8(HOST_CTRL, h | 4); };
                 self.set_clock(hw, 52_000)?;
                 let mut probe = [0u8; 512];
-                let ok = self.cmd(hw, 8, 0, Rsp::R1, Some(true)).and_then(|_| self.read_block_data(hw, &mut probe)).is_ok() && probe[212..216] == ext[212..216];
+                let ok = self.cmd(hw, 8, 0, Rsp::R1, Some((true, 1))).and_then(|_| self.read_block_data(hw, &mut probe)).is_ok() && probe[212..216] == ext[212..216];
                 if !ok { { let h = hw.r8(HOST_CTRL); hw.w8(HOST_CTRL, h & !4); }; self.set_clock(hw, 20_000)?; }
             }
         }
@@ -333,18 +352,68 @@ impl Sdhci {
 
     fn arg(&self, sector: u64) -> u32 { if self.block_addr { sector as u32 } else { (sector * 512) as u32 } }
 
-    pub fn read512(&mut self, hw: &mut dyn SdhciHw, sector: u64, out: &mut [u8; 512]) -> Result<(), BlkError> {
-        if sector >= self.sectors { return Err(BlkError::Range); }
-        self.cmd(hw, 17, self.arg(sector), Rsp::R1, Some(true))?;
-        self.read_block_data(hw, out)
+    pub fn read512(&mut self, hw: &mut dyn SdhciHw, sector: u64, out: &mut [u8; 512]) -> Result<(), BlkError> { self.read_run(hw, sector, out) }
+
+    pub fn write512(&mut self, hw: &mut dyn SdhciHw, sector: u64, data: &[u8; 512]) -> Result<(), BlkError> { self.write_run(hw, sector, data) }
+
+    /// C22.8: lê blocos seguidos; até [`MAX_RUN`] por comando (CMD18), um só com CMD17.
+    pub fn read_run(&mut self, hw: &mut dyn SdhciHw, sector: u64, out: &mut [u8]) -> Result<(), BlkError> {
+        let n = (out.len() / 512) as u64;
+        if out.len() % 512 != 0 || n == 0 || sector.checked_add(n).is_none_or(|e| e > self.sectors) { return Err(BlkError::Range); }
+        let step = if self.multi_ok { MAX_RUN } else { 1 };
+        for (k, chunk) in out.chunks_mut(step * 512).enumerate() {
+            let s = sector + (k * step) as u64;
+            let cnt = (chunk.len() / 512) as u16;
+            if cnt == 1 {
+                self.cmd(hw, 17, self.arg(s), Rsp::R1, Some((true, 1)))?;
+                self.read_blocks_data(hw, chunk)?;
+                continue;
+            }
+            self.cmds += 1;
+            let r = self.cmd(hw, 18, self.arg(s), Rsp::R1, Some((true, cnt))).and_then(|_| self.read_blocks_data(hw, chunk));
+            if r.is_err() {
+                self.give_up_multi(hw);
+                for (j, b) in chunk.chunks_exact_mut(512).enumerate() {
+                    self.cmd(hw, 17, self.arg(s + j as u64), Rsp::R1, Some((true, 1)))?;
+                    self.read_blocks_data(hw, b)?;
+                }
+            }
+        }
+        Ok(())
     }
 
-    pub fn write512(&mut self, hw: &mut dyn SdhciHw, sector: u64, data: &[u8; 512]) -> Result<(), BlkError> {
-        if sector >= self.sectors { return Err(BlkError::Range); }
-        self.cmd(hw, 24, self.arg(sector), Rsp::R1, Some(false))?;
-        self.write_block_data(hw, data)?;
-        // o cartao fica programando (DAT0 baixo); o proximo comando espera a linha de dados livre
+    /// C22.8: grava blocos seguidos (CMD25 com CMD12 automático; um só: CMD24). O cartão fica programando no fim (DAT0
+    /// baixo): o próximo comando espera a linha de dados livre.
+    pub fn write_run(&mut self, hw: &mut dyn SdhciHw, sector: u64, data: &[u8]) -> Result<(), BlkError> {
+        let n = (data.len() / 512) as u64;
+        if data.len() % 512 != 0 || n == 0 || sector.checked_add(n).is_none_or(|e| e > self.sectors) { return Err(BlkError::Range); }
+        let step = if self.multi_ok { MAX_RUN } else { 1 };
+        for (k, chunk) in data.chunks(step * 512).enumerate() {
+            let s = sector + (k * step) as u64;
+            let cnt = (chunk.len() / 512) as u16;
+            if cnt == 1 {
+                self.cmd(hw, 24, self.arg(s), Rsp::R1, Some((false, 1)))?;
+                self.write_blocks_data(hw, chunk)?;
+                continue;
+            }
+            self.cmds += 1;
+            let r = self.cmd(hw, 25, self.arg(s), Rsp::R1, Some((false, cnt))).and_then(|_| self.write_blocks_data(hw, chunk));
+            if r.is_err() {
+                self.give_up_multi(hw);
+                for (j, b) in chunk.chunks_exact(512).enumerate() {
+                    self.cmd(hw, 24, self.arg(s + j as u64), Rsp::R1, Some((false, 1)))?;
+                    self.write_blocks_data(hw, b)?;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Multi-bloco falhou: para a transferência (CMD12), limpa o controlador e fica em um bloco por comando.
+    fn give_up_multi(&mut self, hw: &mut dyn SdhciHw) {
+        self.multi_ok = false;
+        reset(hw, RESET_CMD | RESET_DAT);
+        let _ = self.cmd(hw, 12, 0, Rsp::R1b, None);
     }
 }
 

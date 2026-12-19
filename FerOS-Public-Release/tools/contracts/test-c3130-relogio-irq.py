@@ -34,7 +34,7 @@ checks = {
     'relogio do kernel a 1000 Hz': 'pub const TIMER_HZ: u32 = 1000;' in kern,
     'quantum continua 20 ms (20 ticks)': 'pub const DEFAULT_QUANTUM_TICKS: u8 = 20;' in sched,
     'calibracao do timer da APIC em ~30 ms de ticks, divisor 1': 'TIMER_HZ as u64 * 30 / 1000' in smp_hw and 'wr(R_TIMER_DIV, 0xB)' in smp_hw,
-    'GUI com video tocando dorme 3 ms (nao mais 10..20)': 'else if video_playing { 3 }' in gui and 'let video_playing = shell.video_clock().is_some();' in gui,
+    'GUI com video tocando dorme 3 ms (nao mais 10..20)': 'else if video_playing && !shell.video_hidden() { 3 }' in gui and 'let video_playing = shell.video_clock().is_some();' in gui,
     # C22.1: o painel e lido pelo input-svc (anel compartilhado); parada, a GUI acorda a cada 16 ms (menos calor)
     'GUI parada com toque: 8 ms (leitura I2C nao come o processador)': 'else if touch.is_some() { 8 }' in gui or 'else if touch.is_some() { 16 }' in gui
         # C22.7: 16 ms, ou 33 ms sem ninguem digitando, com a porta em que o input-svc acorda a GUI quando o dedo encosta

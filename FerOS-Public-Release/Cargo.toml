@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 # Workspaces próprios: o fuzzer roda no host com perfil próprio.
-exclude = ["tools/fuzz"]
+exclude = ["tools/fuzz", "boot/uefi-loader"]
 members = [
     # Kernel e imagem de boot
     "kernel",
@@ -22,6 +22,7 @@ members = [
     "system/runtime/corocore",
     "system/runtime/netcore",
     "system/runtime/web-engine/jscore",
+    "system/runtime/web-engine/html5",
     "system/runtime/media/jpegcore",
     "system/runtime/media/mp3core",
     "system/runtime/media/fermedia",
@@ -58,11 +59,16 @@ members = [
     "apps/photos",
     "apps/media-player",
     "apps/demo",
+    "apps/grid8",
+    "apps/grid8/core",
     # Bibliotecas de terceiros adaptadas para no_std
     "third_party/vp8-decoder",
     "third_party/rusty-vp9",
     "third_party/filmcraft-bitstream",
     "third_party/filmcraft-av1",
+    "third_party/filmcraft-hevc",
+    "third_party/oxideav-h264",
+    "third_party/oxideav-ac3",
     # Ferramentas de host
     "tools/host-demo",
 ]
@@ -115,6 +121,9 @@ default-members = [
     "third_party/rusty-vp9",
     "third_party/filmcraft-bitstream",
     "third_party/filmcraft-av1",
+    "third_party/filmcraft-hevc",
+    "third_party/oxideav-h264",
+    "third_party/oxideav-ac3",
     "tools/host-demo",
 ]
 

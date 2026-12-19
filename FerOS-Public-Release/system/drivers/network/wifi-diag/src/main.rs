@@ -102,6 +102,7 @@ fn main() -> u8 {
     let msg = run(id);
     touch::save_text(RESULT_FILE, &msg);
     println!("[wifi-diag] diagnostico {} terminou em {} ms", id, sys::time_ms().saturating_sub(t0));
-    for _ in 0..200 { if app_protocol::send_parent(K_DONE, &[id]) >= 0 { break; } sys::sleep_ms(5); }
+    // C27: o fim do diagnóstico é evento na VOLTA da interface
+    for _ in 0..200 { if fer_rt::rodovia::avisar(app_protocol::parent_endpoint(), K_DONE, &[id]) >= 0 { break; } sys::sleep_ms(5); }
     0
 }

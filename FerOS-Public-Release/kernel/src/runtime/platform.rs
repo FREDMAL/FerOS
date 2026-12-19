@@ -9,6 +9,9 @@ pub(super) static ACPI_N: Global<usize> = Global::new(0);
 /// C3.125: registradores de energia da FADT (para desligar/reiniciar de verdade).
 pub(super) static POWER_REGS: Global<Option<crate::platform::power::PowerRegs>> = Global::new(None);
 pub(super) static ACPI_FIXED: Global<crate::platform::acpi::Fixed> = Global::new(crate::platform::acpi::Fixed { smi_cmd: 0, acpi_en: 0, acpi_dis: 0, pm1_cnt: 0, pm1a: 0, pm1b: 0, pm1_len: 0, gpe0: 0, gpe0_len: 0, gpe1: 0, gpe1_len: 0 });
+/// C27.4: timer de energia do ACPI `(porta, mascara)`.
+static PM_TIMER: Global<Option<(u16, u32)>> = Global::new(None);
+pub fn pm_timer() -> Option<(u16, u32)> { unsafe { *PM_TIMER.get() } }
 pub(super) static ACPI_MMIO_OK: Global<bool> = Global::new(false);
 pub(super) static ACPI_RO_OK: Global<bool> = Global::new(false);
 pub(super) static ACPI_REGIONS: Global<([(u64, u64); 16], usize)> = Global::new(([(0, 0); 16], 0));
@@ -50,12 +53,13 @@ pub unsafe fn init_acpi(info: Option<&[u8]>) { unsafe {
         let got = crate::platform::acpi::read_table(&KernelPhys, t, 0, &mut b[..t.len as usize]);
         match crate::platform::dmar::parse(&b[..got]) {
             Some(m) => {
+                *super::iommu::DMAR_MAP.get() = Some(m);
                 kprintln!("[IOMMU] DMAR: {} unidade(s) VT-d, {} dispositivo(s) com unidade propria, {} regiao(oes) RMRR, enderecos de {} bits, remapeamento de interrupcoes {}{}",
                     m.n_units, m.n_scopes, m.n_rmrr, m.haw, if m.intr_remap { "pedido" } else { "nao pedido" }, if m.truncated { " (MAPA INCOMPLETO)" } else { "" });
                 for u in &m.units[..m.n_units] { kprintln!("[IOMMU]   unidade em {:#x} segmento {}{} ({} escopo(s))", u.base, u.segment, if u.include_all { " cobre todos os outros dispositivos" } else { "" }, u.scopes); }
                 for s in &m.scopes[..m.n_scopes] { kprintln!("[IOMMU]   {:02x}:{:02x}.{} {} -> unidade {}", s.bus, s.dev, s.func, match s.kind { 1 => "dispositivo PCI", 2 => "ponte PCI", 3 => "IOAPIC", 4 => "HPET", _ => "outro" }, s.unit); }
                 for r in &m.rmrr[..m.n_rmrr] { kprintln!("[IOMMU]   RMRR {:#x}..{:#x} para {:02x}:{:02x}.{} (fica 1:1 quando a traducao ligar)", r.base, r.limit, r.bus, r.dev, r.func); }
-                kprintln!("[IOMMU] traducao DESLIGADA (proxima etapa: cada dispositivo so enxerga as paginas de DMA do seu driver)");
+                kprintln!("[IOMMU] traducao DESLIGADA ate fer.iommu=1 (C22.8: cada dispositivo so enxerga as paginas de DMA do seu driver)");
             }
             None => kprintln!("[IOMMU] DMAR invalida (soma ou tamanhos): IOMMU ignorado"),
         }
@@ -70,6 +74,7 @@ pub unsafe fn init_acpi(info: Option<&[u8]>) { unsafe {
             let mut b = [0u8; 276];
             let got = crate::platform::acpi::read_table(&KernelPhys, t, 0, &mut b);
             *POWER_REGS.get() = crate::platform::power::parse_fadt_power(&b[..got]);
+            *PM_TIMER.get() = crate::platform::power::parse_pm_timer(&b[..got]);
         }
         if &t.sig == b"DSDT" {
             // varre a DSDT em janelas de 4 KiB com 64 bytes de sobreposicao (o padrao do _S5_ tem ~14 bytes)
@@ -273,6 +278,14 @@ impl Devices for KernelDevices {
     fn io_out(&mut self, port: u16, width: u8, value: u32) {
         unsafe { if width == 2 { arch::outw(port, value as u16) } else { arch::outb(port, value as u8) } }
     }
+    fn io_ins16(&mut self, port: u16, buf: &mut [u8]) {
+        // SEGURANCA: `buf` é memória do kernel com `len / 2` palavras; DF = 0 pela ABI
+        unsafe { core::arch::asm!("rep insw", in("dx") port, inout("rdi") buf.as_mut_ptr() => _, inout("rcx") buf.len() / 2 => _, options(nostack)); }
+    }
+    fn io_outs16(&mut self, port: u16, buf: &[u8]) {
+        // SEGURANCA: `buf` é memória do kernel com `len / 2` palavras; DF = 0 pela ABI
+        unsafe { core::arch::asm!("rep outsw", in("dx") port, inout("rsi") buf.as_ptr() => _, inout("rcx") buf.len() / 2 => _, options(nostack, readonly)); }
+    }
     // ---- C17: discos inteiros, boot e modulos para o Instalador ----
     fn blk_info(&mut self, dev: u32) -> Option<(u64, [u8; 40], bool)> {
         let d = blk_dev(dev)?;
@@ -293,7 +306,7 @@ impl Devices for KernelDevices {
     }
     fn module_bytes(&self, i: usize) -> Option<&'static [u8]> {
         let m = bootinfo::module(i)?;
-        // SEGURANCA: modulos do GRUB ficam na identidade de 1 GiB (conferido em `record`) e fora do pool de frames.
+        // SEGURANCA: modulos do GRUB estao na identidade do kernel (conferido em `record`) e fora do pool de frames.
         Some(unsafe { core::slice::from_raw_parts(m.start as usize as *const u8, (m.end - m.start) as usize) })
     }
 }
@@ -305,10 +318,29 @@ impl Devices for KernelDevices {
 /// (RAM livre, fora da MBI, dos modulos e do EFI Runtime) e chama `smp_hw::start`. `fer.smp=0` desliga.
 pub unsafe fn init_smp(info: Option<&'static [u8]>, info_addr: u64) -> usize { unsafe {
     let want = crate::sched::smp::cpus_wanted(|w| info.is_some_and(|m| crate::boot::mbinfo::cmdline_has(m, w)));
+    // C22.9 (teste): `fer.test.apic_off=1` desliga a APIC local pelo IA32_APIC_BASE antes, como alguns firmwares deixam
+    // (o CPUID passa a dizer "sem APIC"); o kernel tem que religar e ligar os outros processadores mesmo assim
+    if info.is_some_and(|m| crate::boot::mbinfo::cmdline_has(m, "fer.test.apic_off=1")) {
+        let b = crate::arch::x86_64::cpu::rdmsr(0x1B);
+        crate::arch::x86_64::cpu::wrmsr(0x1B, b & !((1 << 11) | (1 << 10)));
+        kprintln!("[APIC] teste: APIC local desligada pelo IA32_APIC_BASE (era {:#x}); CPUID.01H:EDX[9] = {}", b, (core::arch::x86_64::__cpuid(1).edx >> 9) & 1);
+    }
+    if info.is_some_and(|m| crate::boot::mbinfo::cmdline_has(m, "fer.test.lint0_mask=1")) {
+        crate::arch::x86_64::smp_hw::TEST_MASK_LINT0.store(true, Ordering::Relaxed);
+    }
+    // C27.4: nada do que a UEFI deixou ligado nos IOAPICs chega ao kernel
+    let mut tbl = [0u8; 4096];
+    for t in &ACPI_TABLES.get()[..*ACPI_N.get()] {
+        if &t.sig != b"APIC" { continue; }
+        let n = crate::platform::acpi::read_table(&KernelPhys, t, 0, &mut tbl[..(t.len as usize).min(4096)]);
+        let (seen, masked) = crate::arch::x86_64::smp_hw::quiet_ioapics(&tbl[..n]);
+        if masked > 0 { kprintln!("[APIC] {} IOAPIC(s): {} entrada(s) deixada(s) ligada(s) pelo firmware, mascaradas", seen, masked); }
+    }
     // C3.130: a APIC local liga sempre (a MSI dos dispositivos chega por ela), mesmo com 1 processador
     if crate::arch::x86_64::smp_hw::init_lapic() { msi_selftest(); }
-    if want <= 1 { kprintln!("[SMP] desligado pela linha do kernel (fer.smp): so o processador de boot"); return 1; }
-    let Some(info) = info else { return 1 };
+    let st = crate::arch::x86_64::smp_hw::set_smp_status;
+    if want <= 1 { kprintln!("[SMP] desligado pela linha do kernel (fer.smp): so o processador de boot"); st(2, 0, want, 0); return 1; }
+    let Some(info) = info else { st(3, 0, want, 0); return 1 };
     let mut buf = [0u8; 4096];
     let mut madt = None;
     for t in &ACPI_TABLES.get()[..*ACPI_N.get()] {
@@ -317,10 +349,10 @@ pub unsafe fn init_smp(info: Option<&'static [u8]>, info_addr: u64) -> usize { u
             madt = crate::sched::smp::parse_madt(&buf[..n]);
         }
     }
-    let Some(madt) = madt else { kprintln!("[SMP] sem MADT valida no ACPI: so o processador de boot"); return 1; };
+    let Some(madt) = madt else { kprintln!("[SMP] sem MADT valida no ACPI: so o processador de boot"); st(4, 0, want, 0); return 1; };
     kprintln!("[SMP] MADT: {} processador(es) habilitado(s) {:?}, {} slot(s) vazio(s){}", madt.n, &madt.ids[..madt.n], madt.disabled,
         if madt.over_cap > 0 { " (alem do teto ignorados)" } else { "" });
-    if madt.n < 2 { return 1; }
+    if madt.n < 2 { st(5, madt.n, want, 0); return 1; }
     let (mut ram, mut res) = ([(0u64, 0u64); 64], [(0u64, 0u64); 96]);
     let nr = crate::boot::mbinfo::ram_regions(info, &mut ram);
     res[0] = (info_addr, info_addr + info.len() as u64);
@@ -329,6 +361,7 @@ pub unsafe fn init_smp(info: Option<&'static [u8]>, info_addr: u64) -> usize { u
     let nrt = crate::boot::mbinfo::efi_runtime_regions(info, &mut res[2 + nm..]).unwrap_or(0);
     let Some(page) = crate::sched::smp::pick_trampoline(&ram[..nr], &res[..2 + nm + nrt]) else {
         kprintln!("[SMP] nenhuma pagina livre abaixo de 1 MiB para o trampolim: so o processador de boot");
+        st(6, madt.n, want, 0);
         return 1;
     };
     let n = crate::arch::x86_64::smp_hw::start(&madt, want, page);
@@ -348,6 +381,12 @@ pub(super) fn smp_stats_line() {
         FAST_SYSCALLS.load(Ordering::Relaxed) + LITE_SYSCALLS.load(Ordering::Relaxed), FAST_SYSCALLS.load(Ordering::Relaxed), LITE_SYSCALLS.load(Ordering::Relaxed),
         crate::platform::serial::SERIAL_LOCK.contended(), crate::mem::kernel_space::frames_contended(), INPUT_LOCK.contended(), STEALS_DONE.load(Ordering::Relaxed) + unsafe { GROUP.get() }.sched.steals,
         crate::arch::x86_64::smp_hw::tick_mode_name(), crate::arch::x86_64::smp_hw::arms(), crate::arch::x86_64::smp_hw::max_late_ms());
+}
+
+/// C27.4: interrupcoes sem dono e NMIs, se houve alguma (no aparelho, sinal de algo que o firmware deixou ligado).
+pub(super) fn stray_line() {
+    let (s, n) = (super::exceptions::STRAYS.load(Ordering::Relaxed), super::exceptions::NMIS.load(Ordering::Relaxed));
+    if s + n > 0 { kprintln!("[IRQ] interrupcoes sem dono: {} (ultimo vetor {:#x}); NMI: {}", s, super::exceptions::STRAY_LAST.load(Ordering::Relaxed), n); }
 }
 
 /// C16: o mecanismo visto pelos modelos C3-C7 (mesma hora da linha `[SMP]`, com a trava global). Prova que os tipos dos

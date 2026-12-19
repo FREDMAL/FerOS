@@ -23,6 +23,8 @@ const MAX_DEPTH: usize = 400;
 pub struct Parser<'a> {
     lx: Lexer<'a>,
     cur: Token,
+    /// C28: o token depois do atual, já lido (`peek`): olhar um à frente não relê nada depois.
+    ahead: Option<Token>,
     /// O último token consumido termina uma expressão (então uma `/` a seguir é divisão).
     prev_ends_expr: bool,
     depth: usize,
@@ -30,6 +32,8 @@ pub struct Parser<'a> {
     in_async: bool,
     in_generator: bool,
     uses_args: bool,
+    /// C31: lendo um módulo (`import`/`export` no topo, `await` no topo).
+    module: bool,
 }
 
 fn binprec(p: &str) -> Option<u8> {
@@ -50,7 +54,7 @@ impl<'a> Parser<'a> {
     pub fn new(src: &'a str) -> R<Parser<'a>> {
         let mut lx = Lexer::new(src);
         let cur = lx.next(true)?;
-        Ok(Parser { lx, cur, prev_ends_expr: false, depth: 0, in_func: false, in_async: false, in_generator: false, uses_args: false })
+        Ok(Parser { lx, cur, ahead: None, prev_ends_expr: false, depth: 0, in_func: false, in_async: false, in_generator: false, uses_args: false, module: false })
     }
 
     fn err<T>(&self, msg: &str) -> R<T> { Err(SyntaxError { pos: self.cur.pos, msg: msg.into() }) }
@@ -60,18 +64,24 @@ impl<'a> Parser<'a> {
     }
 
     fn ends_expr(t: &Tok) -> bool {
-        match t { Tok::Num(_) | Tok::Str(_) | Tok::Template(..) | Tok::Regex(..) | Tok::Ident(_) => true, Tok::P(p) => matches!(*p, ")" | "]" | "}" | "this" | "null" | "true" | "false" | "super"), Tok::Eof => false }
+        match t { Tok::Num(_) | Tok::BigInt(_) | Tok::Str(_) | Tok::Template(..) | Tok::Regex(..) | Tok::Ident(_) => true, Tok::P(p) => matches!(*p, ")" | "]" | "}" | "this" | "null" | "true" | "false" | "super"), Tok::Eof => false }
     }
     fn bump(&mut self) -> R<Token> {
         self.prev_ends_expr = Self::ends_expr(&self.cur.tok);
-        let next = self.lx.next(!self.prev_ends_expr)?;
+        let next = match self.ahead.take() { Some(t) => t, None => self.lx.next(!self.prev_ends_expr)? };
         Ok(core::mem::replace(&mut self.cur, next))
     }
     fn is(&self, p: &str) -> bool { matches!(&self.cur.tok, Tok::P(x) if *x == p) }
     fn eat(&mut self, p: &str) -> R<bool> { if self.is(p) { self.bump()?; Ok(true) } else { Ok(false) } }
     fn expect(&mut self, p: &str) -> R<()> { if self.eat(p)? { Ok(()) } else { self.err(&format!("esperava '{p}'")) } }
-    fn save(&self) -> (usize, Token, bool) { (self.lx.pos, self.cur.clone(), self.prev_ends_expr) }
-    fn restore(&mut self, s: (usize, Token, bool)) { self.lx.pos = s.0; self.cur = s.1; self.prev_ends_expr = s.2; }
+    fn save(&self) -> (usize, Token, bool, Option<Token>) { (self.lx.pos, self.cur.clone(), self.prev_ends_expr, self.ahead.clone()) }
+    fn restore(&mut self, s: (usize, Token, bool, Option<Token>)) { self.lx.pos = s.0; self.cur = s.1; self.prev_ends_expr = s.2; self.ahead = s.3; }
+    /// C28: o próximo token (depois do atual), lido uma vez só. Antes, `nome:` (rótulo) e `nome =>` (seta) eram
+    /// conferidos avançando e voltando, e cada expressão que começa com um nome lia o token seguinte três vezes.
+    fn peek(&mut self) -> R<&Token> {
+        if self.ahead.is_none() { let t = self.lx.next(!Self::ends_expr(&self.cur.tok))?; self.ahead = Some(t); }
+        Ok(self.ahead.as_ref().unwrap())
+    }
 
     /// Fim de instrução: `;`, ou (inserção automática) quebra de linha antes, `}` ou fim.
     fn semi(&mut self) -> R<()> {
@@ -103,6 +113,104 @@ impl<'a> Parser<'a> {
         Ok(v)
     }
 
+    /// C31: um módulo ES: `import`/`export` no topo e `await` fora de função.
+    pub fn module_program(&mut self) -> R<Vec<Stmt>> {
+        self.module = true;
+        self.in_async = true;
+        let mut v = Vec::new();
+        while self.cur.tok != Tok::Eof {
+            let is_kw = |p: &Self, k: &str| matches!(&p.cur.tok, Tok::Ident(n) if &**n == k);
+            if is_kw(self, "import") {
+                let next = self.peek()?.tok.clone();
+                if !matches!(next, Tok::P("(") | Tok::P(".")) { v.push(self.import_decl()?); continue; }
+            }
+            if is_kw(self, "export") { v.push(self.export_decl()?); continue; }
+            v.push(self.stmt()?);
+        }
+        Ok(v)
+    }
+    /// Nome de módulo (`'./a.js'`) e os atributos que vierem depois (`with { type: 'json' }`), ignorados.
+    fn module_specifier(&mut self) -> R<Rc<str>> {
+        let Tok::Str(s) = self.cur.tok.clone() else { return self.err("esperava o nome do módulo (texto)") };
+        self.bump()?;
+        if matches!(&self.cur.tok, Tok::Ident(n) if &**n == "assert") || self.is("with") { if !self.cur.nl_before || self.is("with") { self.bump()?; let _ = self.object()?; } }
+        Ok(s)
+    }
+    fn export_name(&mut self) -> R<Name> {
+        if let Tok::Str(s) = self.cur.tok.clone() { self.bump()?; return Ok(s); }
+        self.prop_ident()
+    }
+    fn import_decl(&mut self) -> R<Stmt> {
+        self.bump()?; // import
+        let mut specs = Vec::new();
+        if let Tok::Str(_) = self.cur.tok { let m = self.module_specifier()?; self.semi()?; return Ok(Stmt::Import(specs, m)); }
+        if let Some(n) = self.ident_name() { if &*n != "from" || matches!(self.peek()?.tok, Tok::Ident(ref f) if &**f == "from") { self.bump()?; specs.push(ImportSpec::Default(n)); if !self.eat(",")? { return self.import_from(specs); } } }
+        if self.eat("*")? {
+            if !matches!(&self.cur.tok, Tok::Ident(n) if &**n == "as") { return self.err("esperava 'as' em 'import * as'"); }
+            self.bump()?;
+            let n = self.ident()?;
+            specs.push(ImportSpec::Namespace(n));
+        } else if self.eat("{")? {
+            while !self.eat("}")? {
+                let imported = self.export_name()?;
+                let local = if matches!(&self.cur.tok, Tok::Ident(n) if &**n == "as") { self.bump()?; self.ident()? } else { imported.clone() };
+                specs.push(ImportSpec::Named(imported, local));
+                if !self.is("}") { self.expect(",")?; }
+            }
+        }
+        self.import_from(specs)
+    }
+    fn import_from(&mut self, specs: Vec<ImportSpec>) -> R<Stmt> {
+        if !matches!(&self.cur.tok, Tok::Ident(n) if &**n == "from") { return self.err("esperava 'from'"); }
+        self.bump()?;
+        let m = self.module_specifier()?;
+        self.semi()?;
+        Ok(Stmt::Import(specs, m))
+    }
+    fn export_decl(&mut self) -> R<Stmt> {
+        self.bump()?; // export
+        if self.eat("default")? {
+            // export default function/class (declaração, talvez sem nome) ou expressão
+            let is_fn = self.is("function") || (self.is("async") && matches!(self.peek()?.tok, Tok::P("function")) && !self.peek()?.nl_before);
+            if is_fn {
+                let is_async = self.eat("async")?;
+                let f = self.function_maybe_anon(is_async)?;
+                return Ok(Stmt::Export(ExportDecl::DefaultDecl(Box::new(Stmt::Func(f)))));
+            }
+            if self.is("class") {
+                let c = self.class()?;
+                let c = if c.name.is_none() { let mut cc = (*c).clone(); cc.name = Some(Rc::from("default")); Rc::new(cc) } else { c };
+                return Ok(Stmt::Export(ExportDecl::DefaultDecl(Box::new(Stmt::Class(c)))));
+            }
+            let e = self.assign(false)?;
+            self.semi()?;
+            return Ok(Stmt::Export(ExportDecl::Default(e)));
+        }
+        if self.eat("*")? {
+            let alias = if matches!(&self.cur.tok, Tok::Ident(n) if &**n == "as") { self.bump()?; Some(self.export_name()?) } else { None };
+            if !matches!(&self.cur.tok, Tok::Ident(n) if &**n == "from") { return self.err("esperava 'from'"); }
+            self.bump()?;
+            let m = self.module_specifier()?;
+            self.semi()?;
+            return Ok(Stmt::Export(ExportDecl::All(alias, m)));
+        }
+        if self.eat("{")? {
+            let mut v = Vec::new();
+            while !self.eat("}")? {
+                let local = self.export_name()?;
+                let exported = if matches!(&self.cur.tok, Tok::Ident(n) if &**n == "as") { self.bump()?; self.export_name()? } else { local.clone() };
+                v.push((local, exported));
+                if !self.is("}") { self.expect(",")?; }
+            }
+            let from = if matches!(&self.cur.tok, Tok::Ident(n) if &**n == "from") { self.bump()?; Some(self.module_specifier()?) } else { None };
+            self.semi()?;
+            return Ok(Stmt::Export(ExportDecl::Named(v, from)));
+        }
+        // export var/let/const/function/async function/class
+        let s = self.stmt()?;
+        match &s { Stmt::Var(..) | Stmt::Func(_) | Stmt::Class(_) => Ok(Stmt::Export(ExportDecl::Decl(Box::new(s)))), _ => self.err("export de algo que não é declaração") }
+    }
+
     fn block_body(&mut self) -> R<Vec<Stmt>> {
         self.expect("{")?;
         let mut v = Vec::new();
@@ -126,15 +234,14 @@ impl<'a> Parser<'a> {
             // rótulo `nome:`
             if let Tok::Ident(n) = &self.cur.tok {
                 let n = n.clone();
-                let s = self.save();
-                self.bump()?;
-                if self.eat(":")? { let body = self.stmt()?; return Ok(Stmt::Labeled(n, Box::new(body))); }
-                if &*n == "with" && self.eat("(")? {
+                let (colon, paren) = { let t = &self.peek()?.tok; (matches!(t, Tok::P(":")), matches!(t, Tok::P("("))) };
+                if colon { self.bump()?; self.bump()?; let body = self.stmt()?; return Ok(Stmt::Labeled(n, Box::new(body))); }
+                if &*n == "with" && paren {
+                    self.bump()?; self.bump()?;
                     let o = self.expr()?;
                     self.expect(")")?;
                     return Ok(Stmt::With(o, Box::new(self.stmt()?)));
                 }
-                self.restore(s);
             }
             let e = self.expr()?;
             self.semi()?;
@@ -238,7 +345,8 @@ impl<'a> Parser<'a> {
 
     fn for_stmt(&mut self) -> R<Stmt> {
         self.bump()?;
-        if self.is("await") { self.bump()?; }
+        // C29: `for await (x of it)`: a origem vai marcada (`@await`) para o laço esperar cada passo
+        let is_await = if self.is("await") { self.bump()?; true } else { false };
         self.expect("(")?;
         let mut init = None;
         if !self.is(";") {
@@ -253,6 +361,7 @@ impl<'a> Parser<'a> {
                     self.expect(")")?;
                     let body = self.stmt()?;
                     let pat = d.into_iter().next().unwrap().0;
+                    let obj = if is_await { Expr::Unary("@await", Box::new(obj)) } else { obj };
                     return Ok(Stmt::ForIn(Some(k), pat, of, obj, Box::new(body)));
                 }
                 init = Some(ForInit::Var(k, d));
@@ -264,6 +373,7 @@ impl<'a> Parser<'a> {
                     let obj = if of { self.assign(false)? } else { self.expr()? };
                     self.expect(")")?;
                     let body = self.stmt()?;
+                    let obj = if is_await { Expr::Unary("@await", Box::new(obj)) } else { obj };
                     return Ok(Stmt::ForIn(None, self.to_pat(e)?, of, obj, Box::new(body)));
                 }
                 init = Some(ForInit::Expr(e));
@@ -375,31 +485,39 @@ impl<'a> Parser<'a> {
         Ok((r?, uses))
     }
 
+    /// C31: `export default function () {}`: sem nome, a função se chama `default` (é também o nome local).
+    fn function_maybe_anon(&mut self, is_async: bool) -> R<Rc<Func>> {
+        let f = self.function(is_async, true)?;
+        if f.name.is_some() { return Ok(f); }
+        let mut g = (*f).clone();
+        g.name = Some(Rc::from("default"));
+        Ok(Rc::new(g))
+    }
     fn function(&mut self, is_async: bool, expr: bool) -> R<Rc<Func>> {
         self.expect("function")?;
         let generator = self.eat("*")?;
         let name = if self.ident_name().is_some() { Some(self.ident()?) } else if expr { None } else { return self.err("função sem nome") };
         let (params, rest) = self.params()?;
         let (body, uses_args) = self.func_body(is_async, generator, false)?;
-        Ok(Rc::new(Func { name, params, rest, body, expr_body: None, arrow: false, is_async, generator, uses_args, derived: false }))
+        Ok(Rc::new(Func { name, params, rest, body, expr_body: None, arrow: false, is_async, generator, uses_args, derived: false, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: self.module }))
     }
 
     fn method(&mut self, name: Option<Name>, is_async: bool, generator: bool, derived: bool) -> R<Rc<Func>> {
         let (params, rest) = self.params()?;
         let (body, uses_args) = self.func_body(is_async, generator, false)?;
-        Ok(Rc::new(Func { name, params, rest, body, expr_body: None, arrow: false, is_async, generator, uses_args, derived }))
+        Ok(Rc::new(Func { name, params, rest, body, expr_body: None, arrow: false, is_async, generator, uses_args, derived, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: self.module }))
     }
 
     fn arrow_body(&mut self, params: Vec<(Pat, Option<Expr>)>, rest: Option<Pat>, is_async: bool) -> R<Expr> {
         if self.is("{") {
             let (body, _) = self.func_body(is_async, false, true)?;
-            return Ok(Expr::Function(Rc::new(Func { name: None, params, rest, body, expr_body: None, arrow: true, is_async, generator: false, uses_args: false, derived: false })));
+            return Ok(Expr::Function(Rc::new(Func { name: None, params, rest, body, expr_body: None, arrow: true, is_async, generator: false, uses_args: false, derived: false, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: self.module })));
         }
         let saved = self.in_async;
         self.in_async = is_async;
         let e = self.assign(false);
         self.in_async = saved;
-        Ok(Expr::Function(Rc::new(Func { name: None, params, rest, body: Vec::new(), expr_body: Some(Box::new(e?)), arrow: true, is_async, generator: false, uses_args: false, derived: false })))
+        Ok(Expr::Function(Rc::new(Func { name: None, params, rest, body: Vec::new(), expr_body: Some(Box::new(e?)), arrow: true, is_async, generator: false, uses_args: false, derived: false, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: self.module })))
     }
 
     fn prop_name(&mut self) -> R<PropName> {
@@ -407,6 +525,7 @@ impl<'a> Parser<'a> {
             Tok::Ident(n) => n,
             Tok::Str(s) => s,
             Tok::Num(n) => Rc::from(crate::value::num_to_string(n).as_str()),
+            Tok::BigInt(d) => d,
             Tok::P("[") => { self.bump()?; let e = self.assign(false)?; self.expect("]")?; return Ok(PropName::Computed(Box::new(e))); }
             Tok::P(p) if p.chars().all(|c| c.is_ascii_alphabetic()) => Rc::from(p),
             _ => return self.unexpected(),
@@ -432,7 +551,7 @@ impl<'a> Parser<'a> {
                 if self.is("(") || self.is("=") { self.restore(s); } else { is_static = true; }
                 if is_static && self.is("{") { // bloco estático
                     let (body, _) = self.func_body(false, false, false)?;
-                    let f = Rc::new(Func { name: None, params: Vec::new(), rest: None, body, expr_body: None, arrow: false, is_async: false, generator: false, uses_args: false, derived: false });
+                    let f = Rc::new(Func { name: None, params: Vec::new(), rest: None, body, expr_body: None, arrow: false, is_async: false, generator: false, uses_args: false, derived: false, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: self.module });
                     members.push((true, PropName::Id(Rc::from("")), MemberKind::Field, Expr::Call(Box::new(Expr::Function(f)), Vec::new(), false)));
                     continue;
                 }
@@ -490,6 +609,8 @@ impl<'a> Parser<'a> {
 
     /// Tenta ler `(a, b = 1, ...c) =>`: devolve os parâmetros se for mesmo uma seta.
     fn try_arrow_params(&mut self) -> Option<(Vec<(Pat, Option<Expr>)>, Option<Pat>)> {
+        // C28: olha os bytes até o `)` que fecha antes de montar parâmetros de mentira a cada `(`.
+        if self.ahead.is_none() && self.lx.arrow_after_paren(self.lx.pos) == Some(false) { return None; }
         let s = self.save();
         let ok = self.params().ok().filter(|_| self.is("=>") && !self.cur.nl_before);
         if ok.is_none() { self.restore(s); }
@@ -529,10 +650,8 @@ impl<'a> Parser<'a> {
             return Ok(Expr::Yield(arg, delegate));
         }
         if let Some(n) = self.ident_name() {
-            let s = self.save();
-            self.bump()?;
-            if self.is("=>") && !self.cur.nl_before { self.bump()?; return self.arrow_body(vec![(Pat::Id(n), None)], None, false); }
-            self.restore(s);
+            let arrow = { let t = self.peek()?; matches!(t.tok, Tok::P("=>")) && !t.nl_before };
+            if arrow { self.bump()?; self.bump()?; return self.arrow_body(vec![(Pat::Id(n), None)], None, false); }
         }
         let lhs = self.cond(no_in)?;
         if let Tok::P(p) = self.cur.tok {
@@ -676,9 +795,19 @@ impl<'a> Parser<'a> {
         let t = self.cur.tok.clone();
         match t {
             Tok::Num(n) => { self.bump()?; Ok(Expr::Num(n)) }
+            Tok::BigInt(d) => { self.bump()?; Ok(Expr::BigInt(d)) }
             Tok::Str(s) => { self.bump()?; Ok(Expr::Str(s)) }
             Tok::Template(parts, srcs) => { self.bump()?; let e = self.template_exprs(&srcs)?; Ok(Expr::Template(parts, e)) }
             Tok::Regex(b, f) => { self.bump()?; Ok(Expr::Regex(b, f)) }
+            Tok::Ident(n) if &*n == "import" && matches!(self.peek()?.tok, Tok::P("(") | Tok::P(".")) => {
+                self.bump()?;
+                if self.eat(".")? { let m = self.prop_ident()?; if &*m != "meta" || !self.module { return self.err("import.meta só existe em módulos"); } return Ok(Expr::ImportMeta); }
+                self.expect("(")?;
+                let e = self.assign(false)?;
+                if self.eat(",")? && !self.is(")") { let _ = self.assign(false)?; self.eat(",")?; }
+                self.expect(")")?;
+                Ok(Expr::ImportCall(Box::new(e)))
+            }
             Tok::Ident(n) => {
                 self.bump()?;
                 if &*n == "arguments" && self.in_func { self.uses_args = true; }
@@ -769,3 +898,5 @@ impl<'a> Parser<'a> {
 
 /// Lê um programa inteiro.
 pub fn parse(src: &str) -> Result<Vec<Stmt>, SyntaxError> { Parser::new(src)?.program() }
+/// C31: lê um módulo ES.
+pub fn parse_module(src: &str) -> Result<Vec<Stmt>, SyntaxError> { Parser::new(src)?.module_program() }

@@ -190,8 +190,26 @@ impl Codec {
         self.outputs = outs;
     }
 
+    /// C27.5: codecs Realtek têm registradores próprios ("coef", no widget de fornecedor 0x20). Nestes modelos o codec
+    /// nasce controlando sozinho o amplificador externo (EAPD automático) e o corta ou segura quando acha que pode: o
+    /// alto-falante sai baixo ou some. O Linux desliga esse automatismo na partida (`alc_fill_eapd_coef`, coef 0x10 bit
+    /// 9, mesma lista de modelos); quem manda no EAPD é o driver (verbo 0x70C, em `program`).
+    fn realtek_eapd(&mut self, h: &mut dyn Hw, l: &mut Link) {
+        const COEF10_BIT9: [u32; 17] = [0x0230, 0x0233, 0x0235, 0x0236, 0x0245, 0x0255, 0x0256, 0x0257, 0x0282, 0x0283, 0x0286, 0x0287, 0x0288, 0x0298, 0x0300, 0x0225, 0x0295];
+        if self.vendor >> 16 != 0x10EC || !COEF10_BIT9.contains(&(self.vendor & 0xFFFF)) { return; }
+        if !self.widgets.iter().any(|w| w.nid == 0x20 && w.wtype == 0xF) { return; }
+        set16(h, l, 0x20, 0x5, 0x10); // índice
+        let Some(v) = get(h, l, 0x20, 0xC00, 0).map(|v| v & 0xFFFF) else { return };
+        if v & (1 << 9) != 0 {
+            set16(h, l, 0x20, 0x5, 0x10); // a leitura avança o índice
+            set16(h, l, 0x20, 0x4, v & !(1 << 9));
+        }
+        self.lines.push(format!("Realtek {:04x}: coef 0x10 = {:04x}{}", self.vendor & 0xFFFF, v, if v & (1 << 9) != 0 { " -> EAPD automatico desligado" } else { " (EAPD automatico ja desligado)" }));
+    }
+
     /// Liga todo o caminho de cada saída e aponta os DACs para o fluxo `tag` com o formato `fmt`.
     pub fn program(&mut self, h: &mut dyn Hw, l: &mut Link, tag: u32, fmt: u32) {
+        self.realtek_eapd(h, l);
         let outs = self.outputs.clone();
         let mut log: Vec<String> = Vec::new();
         for o in &outs {
@@ -216,6 +234,14 @@ impl Codec {
             }
             let dac = o.dac;
             let (sf, ss) = (get(h, l, dac, 0xA00, 0).unwrap_or(0xFFFF_FFFF), get(h, l, dac, 0xF06, 0).unwrap_or(0xFFFF_FFFF));
+            // C27.5: o volume que cada amplificador do caminho aceitou (passo lido de volta / 0 dB / máximo): "som baixo" se vê aqui
+            let mut amps = String::new();
+            for &(nid, _) in &o.path {
+                let Some(w) = self.widget(nid).filter(|w| w.out_amp_present() && w.out_amp & 0x7F00 != 0) else { continue };
+                let (le, ri) = (get(h, l, nid, 0xBA0, 0).unwrap_or(0xFF), get(h, l, nid, 0xB80, 0).unwrap_or(0xFF));
+                amps.push_str(&format!(" nid {} {}/{} (0 dB {}, max {})", nid, le & 0xFF, ri & 0xFF, w.out_amp & 0x7F, (w.out_amp >> 8) & 0x7F));
+            }
+            if !amps.is_empty() { log.push(format!("  amplificadores do pino {}:{}", o.pin, amps)); }
             log.push(format!("  DAC {}: formato lido {:04x} (pedido {:04x}), fluxo/canal lido {:02x} (pedido {:02x})", dac, sf & 0xFFFF, fmt, ss & 0xFF, tag << 4));
         }
         self.lines.append(&mut log);

@@ -80,7 +80,7 @@ class Vm:
         self.log = os.path.join(B, name + ".log"); self.mon = os.path.join(B, name + ".mon")
         for p in (self.log, self.mon):
             if os.path.exists(p): os.remove(p)
-        cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", "max", "-accel", "tcg,thread=multi", "-m", os.environ.get("FER_QEMU_MEM", "768M"), "-smp", "4",
+        cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", os.environ.get("FER_QEMU_CPU", "max"), "-accel", "tcg,thread=multi", "-m", os.environ.get("FER_QEMU_MEM", "768M"), "-smp", "4",
                "-nic", "user,model=e1000", "-serial", "file:" + self.log, "-display", "none", "-vga", "std",
                "-no-reboot", "-no-shutdown", "-monitor", f"unix:{self.mon},server,nowait"] + args
         if uefi:
@@ -233,7 +233,11 @@ def main():
         repo = os.path.join(ROOT, "build", "update", "feros", "stable", "manifest.txt")
         newb = re.search(r"^build (\S+)", open(repo).read(), re.M).group(1) if os.path.exists(repo) else None
         ok(newb is not None and newb > installed, f"repositorio com build mais novo ({newb}) que o instalado ({installed})")
-        srv = subprocess.Popen([sys.executable, "-m", "http.server", "8090", "--directory", os.path.join(ROOT, "build", "update")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # C22.8: o servidor do make atualizacao; FER_CORTAR=1 corta esses pedidos de bloco no meio (o aparelho tem que
+        # tentar de novo e terminar)
+        srv_log = open(os.path.join(B, "servidor.log"), "w")
+        srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "update", "serve.py"), "--porta", "8090", "--pasta", os.path.join(ROOT, "build", "update"),
+                                "--cortar", os.environ.get("FER_CORTAR", "")], stdout=srv_log, stderr=subprocess.STDOUT)
         try:
             m = Mon(vm.mon); time.sleep(3)
             if a.auto:
@@ -274,6 +278,9 @@ def main():
             got = re.search(r"baixados (\d+) bytes", r.group(0) if r else "")
             ok(got is not None and int(got.group(1)) == want,
                f"baixou so os pedacos que mudaram: {got.group(1) if got else '?'} bytes (esperado {want} de {sum(sz.values())})")
+            if os.environ.get("FER_CORTAR"):
+                rt = re.findall(r"\[instalador\] bloco \w+: [^\n]*tento de novo[^\n]*", vm.text())
+                ok(len(rt) >= 1, f"C22.8: conexao cortada no meio de um bloco: o aparelho tentou de novo ({len(rt)}x) e terminou: " + (rt[0] if rt else "nada"))
             if not a.auto: m.key("ret", 2)            # Reiniciar agora (no automatico o "Instalar" ja reinicia)
             ok(vm.wait(r"\[POWER\] pid \d+ pediu reiniciar", 60) is not None and m.halted(60),
                "reiniciou (com -no-reboot -no-shutdown o QEMU para em 'shutdown' no reset)")

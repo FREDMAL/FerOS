@@ -441,6 +441,7 @@ version = "0.1.0"
 name = "fer-core"
 version = "0.24.0"
 dependencies = [
+ "fer-abi",
  "fer-install",
  "fontdue",
  "hashbrown",
@@ -573,6 +574,7 @@ dependencies = [
 name = "fermedia"
 version = "0.24.0"
 dependencies = [
+ "filmcraft-hevc",
  "gpucore",
  "mp3core",
 ]
@@ -620,6 +622,13 @@ dependencies = [
 [[package]]
 name = "filmcraft-bitstream"
 version = "0.9.0"
+
+[[package]]
+name = "filmcraft-hevc"
+version = "0.9.0"
+dependencies = [
+ "filmcraft-bitstream",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -691,6 +700,21 @@ name = "gpucore"
 version = "0.24.0"
 
 [[package]]
+name = "grid8"
+version = "1.0.0"
+dependencies = [
+ "fer-rt",
+ "grid8core",
+]
+
+[[package]]
+name = "grid8core"
+version = "1.0.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "group"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -758,6 +782,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "html5"
+version = "0.24.0"
+
+[[package]]
 name = "inout"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -792,6 +820,7 @@ dependencies = [
 name = "jscore"
 version = "0.24.0"
 dependencies = [
+ "html5",
  "libm",
 ]
 
@@ -858,9 +887,12 @@ name = "mp3core"
 version = "0.24.0"
 dependencies = [
  "filmcraft-av1",
+ "filmcraft-hevc",
  "libm",
  "nanomp3",
  "opus1",
+ "oxideav-ac3",
+ "oxideav-h264",
  "rusty_h264-common",
  "rusty_h264-decoder",
  "rusty_vp9",
@@ -900,6 +932,7 @@ dependencies = [
 name = "netcore"
 version = "0.24.0"
 dependencies = [
+ "html5",
  "jpeg-encoder",
  "miniz_oxide 0.8.9",
  "png",
@@ -971,6 +1004,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8371789de09e00d6805166461224f024848c1fd155c6df28da8c19eebcc3650d"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "oxideav-ac3"
+version = "0.0.13"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "oxideav-h264"
+version = "0.2.1"
+dependencies = [
+ "libm",
+ "thiserror",
 ]
 
 [[package]]

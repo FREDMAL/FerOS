@@ -33,6 +33,8 @@ pub struct Usb {
     inst: Vec<(u8, String, u64, bool)>,
     diag: Vec<String>,
     pub status: String,
+    /// C27.7: um pedido em andamento (ver [`OCUPADO`]).
+    em_uso: bool,
     /// o serviço avisou que as unidades mudaram: perguntar já
     hint: bool,
     last_poll: u64,
@@ -46,10 +48,16 @@ pub struct Usb {
 
 fn err_of(e: CallErr) -> i64 { match e { CallErr::Timeout => 110, _ => 5 } }
 
+/// C27.7: o cliente do serviço já está num pedido (uma tarefa de fundo esperando a resposta cede a vez à tela, e a tela
+/// pediu outra coisa). Não é erro do pendrive: é "tente na próxima volta". Até a C27.6 isso voltava como erro de E/S, e
+/// a leitura de um bloco do vídeo enquanto o som do filme lia o mesmo pendrive terminava pela metade (as amostras
+/// daquele trecho nunca mais vinham: o borrão verde do Surface Go).
+pub const OCUPADO: i64 = 16;
+
 impl Usb {
     pub fn new() -> Usb {
         Usb { cli: None, sup: Supervised::new("usb-svc"), vols: Vec::new(), inst: Vec::new(), diag: Vec::new(),
-              status: "usb: ainda nao iniciado".into(), hint: false, last_poll: 0, dirty: false, crash_at: 0, selftest: false }
+              status: "usb: ainda nao iniciado".into(), em_uso: false, hint: false, last_poll: 0, dirty: false, crash_at: 0, selftest: false }
     }
 
     /// Mensagens do serviço que não são respostas (estado e avisos).
@@ -64,12 +72,16 @@ impl Usb {
     }
 
     fn call(&mut self, op: u16, a: u64, b: u64, input: &[u8]) -> Result<(i64, Vec<u8>), i64> {
+        // volátil: quem lê pode ser a volta da tela enquanto a tarefa que escreveu está suspensa no meio do pedido
+        if unsafe { core::ptr::read_volatile(&self.em_uso) } { return Err(OCUPADO); }
         let mut cli = self.cli.take().ok_or(5i64)?;
+        unsafe { core::ptr::write_volatile(&mut self.em_uso, true) };
         let me = self as *mut Usb;
         let r = cli.call(op, a, b, input, TIMEOUT_MS,
             // SEGURANCA: a interface tem um fio só; `self` não é tocado por mais ninguém durante a chamada
             &mut || { crate::ipc::pump(); while let Some(m) = crate::ipc::next_usb() { if let Some(r) = unsafe { (*me).absorb(&m) } { return Some(r); } } None },
-            &mut || crate::jobs::pause(1));
+            &mut || crate::jobs::pause_reply());
+        unsafe { core::ptr::write_volatile(&mut self.em_uso, false) };
         let out = match &r { Ok((_, n)) => cli.data()[..*n].to_vec(), Err(_) => Vec::new() };
         if let Err(e) = r { println!("[usb] pedido {} sem resposta do usb-svc: {:?}", op, e); }
         self.cli = Some(cli);

@@ -8,10 +8,13 @@
 //! | `0x1000` | fila de conclusão de administração (64 × 16 B) |
 //! | `0x2000` | fila de submissão de E/S |
 //! | `0x3000` | fila de conclusão de E/S |
-//! | `0x4000` | buffer de dados (uma página: um bloco lógico de até 4 KiB, PRP1 só) |
+//! | `0x4000` | lista de PRPs (C22.8: até 512 páginas por comando) |
+//! | `0x5000` | buffer de dados ([`BUF_PAGES`] páginas: 64 KiB do lote do kernel + 1 bloco de folga para o desalinhado) |
 //!
 //! Sem interrupções: as filas de E/S são criadas com IEN = 0, o INTMS mascara os vetores e o driver espera a fase da
-//! entrada de conclusão mudar. O driver do Fer é chamado pelo kernel um setor de cada vez, então uma fila de 64 sobra.
+//! entrada de conclusão mudar. C22.8: um lote do kernel (até 128 setores seguidos) é UM comando de leitura/gravação
+//! (PRP1 + PRP2 ou lista de PRPs), respeitando o MDTS do controlador; antes era um comando por setor de 512 B (e, com
+//! bloco de 4 KiB, ler o bloco inteiro 8 vezes, e gravar = ler + gravar por setor).
 use crate::BlkError;
 
 /// O hardware que o controlador enxerga: registradores (BAR0), memória de DMA e relógio.
@@ -30,12 +33,16 @@ pub trait NvmeHw {
     fn barrier(&mut self) {}
 }
 
-pub const DMA_BYTES: usize = 5 * 4096;
+/// Páginas do buffer de dados (64 KiB + uma de folga para lotes desalinhados com blocos de 4 KiB).
+pub const BUF_PAGES: usize = 17;
+pub const DMA_BYTES: usize = (5 + BUF_PAGES) * 4096;
 const ASQ: usize = 0x0000;
 const ACQ: usize = 0x1000;
 const IOSQ: usize = 0x2000;
 const IOCQ: usize = 0x3000;
-const BUF: usize = 0x4000;
+const PRPL: usize = 0x4000;
+const BUF: usize = 0x5000;
+const BUF_BYTES: usize = BUF_PAGES * 4096;
 const QMAX: u16 = 64;
 
 // registradores
@@ -80,6 +87,10 @@ pub struct Nvme {
     pub version: u32,
     /// O controlador tem cache de gravação volátil (o flush importa).
     pub vwc: bool,
+    /// C22.8: maior transferência de um comando (MDTS; 0 no Identify = sem limite, aqui o buffer).
+    pub max_xfer: usize,
+    /// C22.8: comandos de leitura/gravação mandados (para os testes e o log).
+    pub cmds: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +141,7 @@ impl Nvme {
             Ok(s & 1 != 0)
         })?;
         let mut n = Nvme {
-            dstrd, qsize, cid: 0, nsid: 0, lba_shift: 9, nlba: 0, model: [b' '; 40], serial: [b' '; 20], version, vwc: false,
+            dstrd, qsize, cid: 0, nsid: 0, lba_shift: 9, nlba: 0, model: [b' '; 40], serial: [b' '; 20], version, vwc: false, max_xfer: BUF_BYTES, cmds: 0,
             a: Queue { sq: ASQ, cq: ACQ, qid: 0, tail: 0, head: 0, phase: true },
             io: Queue { sq: IOSQ, cq: IOCQ, qid: 1, tail: 0, head: 0, phase: true },
         };
@@ -140,6 +151,8 @@ impl Nvme {
         n.serial.copy_from_slice(&id[4..24]);
         n.model.copy_from_slice(&id[24..64]);
         n.vwc = id[525] & 1 != 0;
+        let mdts = id[77] as u32;
+        if mdts != 0 { n.max_xfer = BUF_BYTES.min(4096usize << mdts.min(20)); }
         // 5. o primeiro namespace ativo (CNS 2); controladores 1.0 sem a lista: o 1
         let mut nsid = 1;
         if version >= 0x0001_0100 && n.admin(hw, ADM_IDENTIFY, 0, pa + BUF as u64, [2, 0, 0, 0, 0, 0]).is_ok() {
@@ -174,19 +187,19 @@ impl Nvme {
 
     fn admin(&mut self, hw: &mut dyn NvmeHw, opcode: u32, nsid: u32, prp1: u64, cdw: [u32; 6]) -> Result<u32, BlkError> {
         let mut q = self.a;
-        let r = self.submit(hw, &mut q, opcode, nsid, prp1, cdw);
+        let r = self.submit(hw, &mut q, opcode, nsid, (prp1, 0), cdw);
         self.a = q;
         r
     }
-    fn io_cmd(&mut self, hw: &mut dyn NvmeHw, opcode: u32, prp1: u64, cdw: [u32; 6]) -> Result<u32, BlkError> {
+    fn io_cmd(&mut self, hw: &mut dyn NvmeHw, opcode: u32, prp: (u64, u64), cdw: [u32; 6]) -> Result<u32, BlkError> {
         let mut q = self.io;
-        let r = self.submit(hw, &mut q, opcode, self.nsid, prp1, cdw);
+        let r = self.submit(hw, &mut q, opcode, self.nsid, prp, cdw);
         self.io = q;
         r
     }
 
     /// Escreve a entrada na fila, toca a campainha e espera a conclusão (fase). Devolve o DW0 da conclusão.
-    fn submit(&mut self, hw: &mut dyn NvmeHw, q: &mut Queue, opcode: u32, nsid: u32, prp1: u64, cdw: [u32; 6]) -> Result<u32, BlkError> {
+    fn submit(&mut self, hw: &mut dyn NvmeHw, q: &mut Queue, opcode: u32, nsid: u32, (prp1, prp2): (u64, u64), cdw: [u32; 6]) -> Result<u32, BlkError> {
         self.cid = self.cid.wrapping_add(1);
         let cid = self.cid;
         let e = q.sq + q.tail as usize * 64;
@@ -195,6 +208,8 @@ impl Nvme {
         w[1] = nsid;
         w[6] = prp1 as u32;
         w[7] = (prp1 >> 32) as u32;
+        w[8] = prp2 as u32;
+        w[9] = (prp2 >> 32) as u32;
         w[10..16].copy_from_slice(&cdw);
         for (i, v) in w.iter().enumerate() { hw.mem_w32(e + 4 * i, *v); }
         q.tail = (q.tail + 1) % self.qsize;
@@ -219,39 +234,76 @@ impl Nvme {
         Ok(dw0)
     }
 
-    /// Lê/grava o bloco lógico `lba` inteiro no buffer de DMA.
-    fn block(&mut self, hw: &mut dyn NvmeHw, write: bool, lba: u64) -> Result<(), BlkError> {
-        if lba >= self.nlba { return Err(BlkError::Range); }
-        let pa = hw.mem_pa() + BUF as u64;
-        self.io_cmd(hw, if write { IO_WRITE } else { IO_READ }, pa, [lba as u32, (lba >> 32) as u32, 0, 0, 0, 0]).map(|_| ())
+    /// C22.8: lê/grava `nblk` blocos lógicos a partir de `lba` de/para o início do buffer de DMA, num comando só.
+    fn xfer(&mut self, hw: &mut dyn NvmeHw, write: bool, lba: u64, nblk: u64) -> Result<(), BlkError> {
+        if nblk == 0 || lba.checked_add(nblk).is_none_or(|e| e > self.nlba) { return Err(BlkError::Range); }
+        let len = (nblk << self.lba_shift) as usize;
+        if len > BUF_BYTES.min(self.max_xfer).max(1 << self.lba_shift) { return Err(BlkError::Range); }
+        let base = hw.mem_pa() + BUF as u64;
+        let pages = len.div_ceil(4096);
+        let prp2 = match pages {
+            1 => 0,
+            2 => base + 4096,
+            _ => {
+                for k in 1..pages { let v = base + 4096 * k as u64; hw.mem_w32(PRPL + 8 * (k - 1), v as u32); hw.mem_w32(PRPL + 8 * (k - 1) + 4, (v >> 32) as u32); }
+                hw.mem_pa() + PRPL as u64
+            }
+        };
+        self.cmds += 1;
+        self.io_cmd(hw, if write { IO_WRITE } else { IO_READ }, (base, prp2), [lba as u32, (lba >> 32) as u32, (nblk - 1) as u32, 0, 0, 0]).map(|_| ())
     }
 
-    /// Lê o setor de 512 bytes `sector`.
-    pub fn read512(&mut self, hw: &mut dyn NvmeHw, sector: u64, out: &mut [u8; 512]) -> Result<(), BlkError> {
-        if sector >= self.sectors() { return Err(BlkError::Range); }
+    /// Setores de 512 B por comando (folga de um bloco para o começo desalinhado com blocos de 4 KiB).
+    fn run_sectors(&self) -> usize { (BUF_BYTES.min(self.max_xfer) >> 9).saturating_sub((1 << (self.lba_shift - 9)) - 1).max(1) }
+
+    /// C22.8: lê `out.len() / 512` setores seguidos a partir de `sector` (um comando por até 64 KiB).
+    pub fn read_run(&mut self, hw: &mut dyn NvmeHw, sector: u64, out: &mut [u8]) -> Result<(), BlkError> {
+        let n = (out.len() / 512) as u64;
+        if out.len() % 512 != 0 || sector.checked_add(n).is_none_or(|e| e > self.sectors()) { return Err(BlkError::Range); }
         let per = self.lba_shift - 9;
-        let (lba, off) = (sector >> per, ((sector & ((1 << per) - 1)) * 512) as usize);
-        self.block(hw, false, lba)?;
-        out.copy_from_slice(&hw.mem()[BUF + off..BUF + off + 512]);
+        let step = self.run_sectors();
+        for (k, chunk) in out.chunks_mut(step * 512).enumerate() {
+            let s = sector + (k * step) as u64;
+            let cnt = (chunk.len() / 512) as u64;
+            let (first, last) = (s >> per, (s + cnt - 1) >> per);
+            self.xfer(hw, false, first, last - first + 1)?;
+            let off = ((s - (first << per)) * 512) as usize;
+            chunk.copy_from_slice(&hw.mem()[BUF + off..BUF + off + chunk.len()]);
+        }
         Ok(())
     }
 
-    /// Grava o setor `sector` (bloco de 4 KiB: lê, troca o pedaço, grava). `flush` = esvazia o cache do controlador.
-    pub fn write512(&mut self, hw: &mut dyn NvmeHw, sector: u64, data: &[u8; 512], flush: bool) -> Result<(), BlkError> {
-        if sector >= self.sectors() { return Err(BlkError::Range); }
+    /// C22.8: grava setores seguidos (um comando por até 64 KiB; com bloco de 4 KiB e começo/fim desalinhados, lê os
+    /// blocos antes). `flush` = esvazia o cache do controlador UMA vez, no fim.
+    pub fn write_run(&mut self, hw: &mut dyn NvmeHw, sector: u64, data: &[u8], flush: bool) -> Result<(), BlkError> {
+        let n = (data.len() / 512) as u64;
+        if data.len() % 512 != 0 || sector.checked_add(n).is_none_or(|e| e > self.sectors()) { return Err(BlkError::Range); }
         let per = self.lba_shift - 9;
-        let (lba, off) = (sector >> per, ((sector & ((1 << per) - 1)) * 512) as usize);
-        if per > 0 { self.block(hw, false, lba)?; }
-        hw.mem()[BUF + off..BUF + off + 512].copy_from_slice(data);
-        self.block(hw, true, lba)?;
+        let mask = (1u64 << per) - 1;
+        let step = self.run_sectors();
+        for (k, chunk) in data.chunks(step * 512).enumerate() {
+            let s = sector + (k * step) as u64;
+            let cnt = (chunk.len() / 512) as u64;
+            let (first, last) = (s >> per, (s + cnt - 1) >> per);
+            if s & mask != 0 || (s + cnt) & mask != 0 { self.xfer(hw, false, first, last - first + 1)?; }
+            let off = ((s - (first << per)) * 512) as usize;
+            hw.mem()[BUF + off..BUF + off + chunk.len()].copy_from_slice(chunk);
+            self.xfer(hw, true, first, last - first + 1)?;
+        }
         if flush { self.flush(hw)?; }
         Ok(())
     }
 
+    /// Lê o setor de 512 bytes `sector`.
+    pub fn read512(&mut self, hw: &mut dyn NvmeHw, sector: u64, out: &mut [u8; 512]) -> Result<(), BlkError> { self.read_run(hw, sector, out) }
+
+    /// Grava o setor `sector`. `flush` = esvazia o cache do controlador.
+    pub fn write512(&mut self, hw: &mut dyn NvmeHw, sector: u64, data: &[u8; 512], flush: bool) -> Result<(), BlkError> { self.write_run(hw, sector, data, flush) }
+
     /// Tudo o que foi gravado vai para a memória não volátil.
     pub fn flush(&mut self, hw: &mut dyn NvmeHw) -> Result<(), BlkError> {
         if !self.vwc { return Ok(()); }
-        self.io_cmd(hw, IO_FLUSH, 0, [0; 6]).map(|_| ())
+        self.io_cmd(hw, IO_FLUSH, (0, 0), [0; 6]).map(|_| ())
     }
 
     /// Antes de desligar ou entregar o controlador (opcional): pede o desligamento normal (CC.SHN = 01).

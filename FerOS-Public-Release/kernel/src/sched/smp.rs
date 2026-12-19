@@ -93,6 +93,46 @@ pub fn lapic_initial_count(counted: u64, ticks: u64, pit_hz: u32, target_hz: u32
     Some(c.min(u32::MAX as u64) as u32)
 }
 
+/// C27.4: enderecos dos IOAPICs da MADT (entradas do tipo 1), ate quatro, so na janela que o kernel mapeia (1 a 4 GiB).
+pub fn ioapic_bases(t: &[u8]) -> [Option<u32>; 4] {
+    let mut out = [None; 4];
+    if t.len() < 44 || &t[..4] != b"APIC" { return out; }
+    let len = (u32::from_le_bytes([t[4], t[5], t[6], t[7]]) as usize).min(t.len());
+    let (mut p, mut n) = (44usize, 0);
+    while p + 2 <= len && n < out.len() {
+        let (ty, l) = (t[p], t[p + 1] as usize);
+        if l < 2 || p + l > len { break; }
+        if ty == 1 && l >= 12 {
+            let a = u32::from_le_bytes([t[p + 4], t[p + 5], t[p + 6], t[p + 7]]);
+            if a >= 1 << 30 && a % 0x400 == 0 { out[n] = Some(a); n += 1; }
+        }
+        p += l;
+    }
+    out
+}
+
+/// C27.4: frequencia fixa do timer de energia do ACPI.
+pub const PM_TIMER_HZ: u64 = 3_579_545;
+
+/// C27.4: de duas leituras do timer do ACPI (`p0`, `p1`, com a volta em `mask`), do TSC que passou e do que o timer da
+/// APIC desceu: `(TSC em kHz, contagens da APIC por ms)`. `None` = numeros impossiveis.
+pub fn pm_calibration(p0: u32, p1: u32, mask: u32, tsc: u64, apic: u64) -> Option<(u64, u32)> {
+    let dp = (p1.wrapping_sub(p0) & mask) as u128;
+    if dp < 1000 { return None; }
+    let per_ms = |c: u64| (c as u128 * PM_TIMER_HZ as u128 / (dp * 1000)) as u64;
+    let (khz, count) = (per_ms(tsc), per_ms(apic));
+    if !(100_000..=20_000_000).contains(&khz) || count < 1000 { return None; }
+    Some((khz, count.min(u32::MAX as u64) as u32))
+}
+
+/// C27.4: TSC em kHz pelo CPUID.15H (`eax` denominador, `ebx` numerador, `ecx` cristal em Hz). Skylake/Kaby Lake informam a
+/// razao mas nao o cristal, que neles e de 24 MHz (a mesma tabela do Linux). 0 = nao da para saber.
+pub fn tsc_khz_from_crystal(eax: u32, ebx: u32, ecx: u32, crystal_24mhz: bool) -> u64 {
+    let hz = if ecx != 0 { ecx as u64 } else if crystal_24mhz { 24_000_000 } else { 0 };
+    if eax == 0 || ebx == 0 || hz == 0 { return 0; }
+    hz * ebx as u64 / eax as u64 / 1000
+}
+
 /// Quantos processadores ligar: `fer.smp=0` ou `fer.smp=1` = só o BSP; `fer.smp=N` = no máximo N; sem nada = todos.
 pub fn cpus_wanted(has: impl Fn(&str) -> bool) -> usize {
     const WORDS: [&str; 9] = ["fer.smp=0", "fer.smp=1", "fer.smp=2", "fer.smp=3", "fer.smp=4", "fer.smp=5", "fer.smp=6", "fer.smp=7", "fer.smp=8"];
@@ -215,6 +255,32 @@ mod tests {
     extern crate std;
     use std::sync::Arc;
     use std::vec::Vec;
+
+    #[test]
+    fn c27_4_relogio_pelo_timer_do_acpi_sem_o_pit() {
+        // 20 ms a 1,6 GHz (TSC) e 24 MHz (timer da APIC no Kaby Lake), com o contador de 24 bits dando a volta
+        let dp = (PM_TIMER_HZ / 50) as u32;
+        let p0 = 0xFF_FFF0u32;
+        let (khz, count) = pm_calibration(p0, (p0 + dp) & 0xFF_FFFF, 0xFF_FFFF, 32_000_000, 480_000).unwrap();
+        assert!(khz.abs_diff(1_600_000) < 50 && count.abs_diff(24_000) < 2, "{khz} kHz, {count}/ms");
+        assert_eq!(pm_calibration(5, 5, u32::MAX, 32_000_000, 480_000), None, "timer parado");
+        assert_eq!(pm_calibration(0, dp, u32::MAX, 10, 480_000), None, "TSC impossivel");
+    }
+
+    #[test]
+    fn c27_4_tsc_pelo_cpuid_15h() {
+        assert_eq!(tsc_khz_from_crystal(2, 134, 0, true), 1_608_000, "Kaby Lake-Y: sem cristal no CPUID, 24 MHz da tabela");
+        assert_eq!(tsc_khz_from_crystal(2, 134, 0, false), 0, "modelo desconhecido sem cristal: nao chuta");
+        assert_eq!(tsc_khz_from_crystal(1, 100, 25_000_000, false), 2_500_000);
+        assert_eq!(tsc_khz_from_crystal(0, 100, 25_000_000, true), 0);
+    }
+
+    #[test]
+    fn c27_4_ioapics_da_madt() {
+        let t = madt(&[&[0, 8, 0, 0, 1, 0, 0, 0], &[1, 12, 2, 0, 0, 0, 0xC0, 0xFE, 0, 0, 0, 0], &[1, 12, 3, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]]);
+        assert_eq!(ioapic_bases(&t), [Some(0xFEC0_0000), None, None, None], "endereco fora da janela fica de fora");
+        assert_eq!(ioapic_bases(b"curta"), [None; 4]);
+    }
 
     fn madt(entries: &[&[u8]]) -> Vec<u8> {
         let mut t = Vec::new();

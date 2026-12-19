@@ -16,7 +16,7 @@ checks = {
     # dono da tela
     "GUI entrega a tela: camada numa area clonavel + geometria da abertura": "ToServer::DesktopAttach" in desk and "B_CLONEABLE_AREA" in desk and "fb_off" in desk,
     "GUI apresenta na camada e avisa as linhas mudadas": "presenter.present_hole(cv, layer," in gui and "presenter.last_rows()" in gui and "d.damage(a, z)" in gui and "pub fn last_rows" in presenter,
-    "buraco do video anunciado antes do dano (overlay)": gui.index("d.set_overlay(plane_phys);") < gui.index("if let Some((a, z)) = presenter.last_rows()"),
+    "buraco do video anunciado antes do dano (overlay)": gui.index("d.set_overlay(plane_phys);") < gui.index("match (presenter.last_rect(), presenter.last_rows())"),
     "video coberto por janela vai pela camada": "!desk.as_ref().is_some_and(|d| d.overlay_covered())" in gui and "F_OVERLAY_COVERED" in smap,
     "mapa da tela por seqlock (sem syscall na GUI)": "pub fn publish(" in smap and "pub fn read(" in smap and "s0 & 1 == 1" in smap,
     "entrada: toque em janela vai ao servidor, arrasto preso ate soltar": "pub struct Router" in smap and "d.route_pointer(x, y, p.down as u8)" in gui and "d.route_key(code, pressed)" in gui,

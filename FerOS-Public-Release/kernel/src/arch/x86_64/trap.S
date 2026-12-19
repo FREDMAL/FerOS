@@ -60,6 +60,27 @@ ISR_NOERR 241
 ISR_NOERR 242
 ISR_NOERR 255
 
+/* C27.4: vetores 33..255 sem dono. Um toco de 8 bytes por vetor: `call isr_stray` empilha o endereco de retorno no
+   lugar do codigo de erro, e dele sai o numero do vetor. Antes esses vetores nao tinham porta na IDT: uma interrupcao
+   espuria do PIC (0x27) ou uma que o firmware deixou ligada virava #NP/#GP no kernel e o boot morria calado. */
+.align 16
+.global isr_stray_stubs
+isr_stray_stubs:
+.rept 223
+    call isr_stray
+    .balign 8
+.endr
+isr_stray:
+    pushq %rax                 /* fica no lugar do vetor */
+    leaq isr_stray_stubs(%rip), %rax
+    negq %rax
+    addq 8(%rsp), %rax         /* retorno - isr_stray_stubs = 8*i + 5 */
+    shrq $3, %rax
+    addq $33, %rax
+    movq $0, 8(%rsp)           /* codigo de erro = 0 */
+    xchgq %rax, (%rsp)         /* devolve RAX e deixa o vetor */
+    jmp isr_common
+
 isr_common:
     testb $3, 24(%rsp)         /* CS do quadro: veio do Ring 3? */
     jz 1f

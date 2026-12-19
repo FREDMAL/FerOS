@@ -158,7 +158,10 @@ fn sample_table(stbl: &[u8]) -> Option<Vec<Frame>> {
     Some(frames)
 }
 
-pub fn open(s: &mut dyn Source) -> Option<Track> {
+pub fn open(s: &mut dyn Source) -> Option<Track> { open_tipo(s, false) }
+/// C27.6: a faixa AC-3/E-AC-3 (`ac-3`/`ec-3`) de um filme (`asc` vem vazio: o próprio pacote diz tudo).
+pub fn open_dolby(s: &mut dyn Source) -> Option<Track> { open_tipo(s, true) }
+fn open_tipo(s: &mut dyn Source, dolby: bool) -> Option<Track> {
     let len = s.len();
     let (moov, moofs) = scan(s)?;
     let mvhd_scale = child(&moov, b"mvhd").and_then(|m| if m.first() == Some(&1) { be32(m, 20) } else { be32(m, 12) }).unwrap_or(0);
@@ -170,11 +173,14 @@ pub fn open(s: &mut dyn Source) -> Option<Track> {
         if child(mdia, b"hdlr").and_then(|h| h.get(8..12)) != Some(b"soun") { continue; }
         let Some(stbl) = child(mdia, b"minf").and_then(|m| child(m, b"stbl")) else { continue };
         let Some(stsd) = child(stbl, b"stsd") else { continue };
-        let Some(entry) = stsd.get(8..).map(boxes).and_then(|v| v.into_iter().find(|(k, _)| k == b"mp4a")) else { continue };
+        let Some(entry) = stsd.get(8..).map(boxes).and_then(|v| v.into_iter().find(|(k, _)| if dolby { k == b"ac-3" || k == b"ec-3" } else { k == b"mp4a" })) else { continue };
         // AudioSampleEntry: 28 bytes antes das caixas filhas (versão 0); v1/v2 têm mais
         let ver = be16(entry.1, 8).unwrap_or(0);
         let skip = match ver { 1 => 28 + 16, 2 => 28 + 36, _ => 28 };
-        let Some(asc) = entry.1.get(skip..).and_then(|c| child(c, b"esds")).and_then(esds_asc) else { continue };
+        let asc = if dolby { Vec::new() } else {
+            let Some(asc) = entry.1.get(skip..).and_then(|c| child(c, b"esds")).and_then(esds_asc) else { continue };
+            asc
+        };
         let mdhd = child(mdia, b"mdhd")?;
         let (timescale, mdur) = if mdhd.first() == Some(&1) { (be32(mdhd, 20)?, be64(mdhd, 24)?) } else { (be32(mdhd, 12)?, be32(mdhd, 16)? as u64) };
         // quadros: tabelas clássicas
@@ -252,7 +258,7 @@ pub struct VideoTrack {
     /// `false` = H.264 (`avc1`/`avc3`); `true` = AV1 (`av01`, com `av1` = os OBUs de configuração do `av1C`).
     pub is_av1: bool,
     pub av1: Vec<u8>,
-    /// C3.126: HEVC (`hvc1`/`hev1`): o `hvcC` inteiro (perfil, profundidade, VPS/SPS/PPS). Só a GPU decodifica HEVC.
+    /// C3.126: HEVC (`hvc1`/`hev1`): o `hvcC` inteiro (perfil, profundidade, VPS/SPS/PPS). 
     pub hevc: Vec<u8>,
     /// Conjuntos de parâmetros (SPS e PPS) do `avcC`, e o tamanho do prefixo de cada NAL nas amostras.
     pub sps: Vec<Vec<u8>>,
@@ -269,7 +275,7 @@ pub struct VideoTrack {
     pub has_audio: bool,
 }
 
-fn avcc(b: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>, usize)> {
+pub fn avcc(b: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>, usize)> {
     if b.len() < 7 || b[0] != 1 { return None; }
     let nal_len = (b[4] & 3) as usize + 1;
     let mut o = 5;
@@ -282,6 +288,17 @@ fn avcc(b: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>, usize)> {
     let mut pps = Vec::new();
     for _ in 0..npps { let l = be16(b, o)? as usize; o += 2; pps.push(b.get(o..o + l)?.to_vec()); o += l; }
     Some((sps, pps, nal_len))
+}
+
+/// C27.6: o registro `avcC` a partir dos conjuntos de parâmetros (o contrário de [`avcc`]).
+pub fn monta_avcc(sps: &[Vec<u8>], pps: &[Vec<u8>], nal_len: usize) -> Vec<u8> {
+    let p = |i: usize| sps.first().and_then(|s| s.get(i)).copied().unwrap_or(0);
+    let mut v = vec![1, p(1), p(2), p(3), 0xFC | (nal_len.clamp(1, 4) - 1) as u8, 0xE0 | sps.len().min(31) as u8];
+    let poe = |l: &[Vec<u8>], v: &mut Vec<u8>| for n in l { v.extend_from_slice(&(n.len() as u16).to_be_bytes()); v.extend_from_slice(n); };
+    poe(&sps[..sps.len().min(31)], &mut v);
+    v.push(pps.len().min(255) as u8);
+    poe(&pps[..pps.len().min(255)], &mut v);
+    v
 }
 
 /// Primeira faixa de vídeo H.264 (`avc1`/`avc3`) do arquivo.

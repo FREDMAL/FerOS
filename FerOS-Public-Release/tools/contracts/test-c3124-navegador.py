@@ -19,7 +19,9 @@ checks = {
     "pintura so das linhas visiveis": "wr.ys.partition_point(|&y0| y0 <= scroll)" in browser and "if yy > bottom + 8.0 * u { break; }" in browser,
     "fila de quadros prontos com teto fixo": "pub const READY_MAX: usize = 3;" in mv and "pub struct ReadyQueue<F>" in mv and "pub fn take_due(" in mv,
     "GUI usa a fila: decodificar e mostrar separados": "ready: mv::ReadyQueue<YuvFrame>" in gvideo and "c.ready.take_due(t, |f| st.recycle(f))" in gvideo,
-    "sem decodificar nesta volta, o quadro da hora ainda sai da fila": ("Self::show_next(c, shell, usb, t as f64, decode);" in gvideo or "Self::show_next(c, shell, usb, t as f64, decode, live);" in gvideo) and "if decode && !c.ended && c.ready.wants_more()" in gvideo,
+    "sem decodificar nesta volta, o quadro da hora ainda sai da fila": ("Self::show_next(c, shell, usb, t as f64, decode);" in gvideo or "Self::show_next(c, shell, usb, t as f64, decode, live);" in gvideo
+        # C22.9: o quadro da hora sai da fila na volta do vblank (`select`), decodificando ou não
+        or "Self::show_next(c, shell, usb, tp, decode, live, select)" in gvideo) and "if decode && !c.ended && c.ready.wants_more()" in gvideo,
     "memoria da fila entra na checagem de abertura": "(mv::READY_MAX as u64 + 1) * (meta.width as u64 * meta.height as u64 * 3 / 2)" in gvideo,
 }
 for name, ok in checks.items():

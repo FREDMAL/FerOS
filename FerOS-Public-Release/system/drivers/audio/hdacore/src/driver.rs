@@ -5,8 +5,10 @@ use crate::hw::{reg, Hw, AUDIO_LEN, AUDIO_OFF};
 use crate::mix::Mix;
 use alloc::{format, string::String, vec, vec::Vec};
 
-/// Quanto áudio fica escrito à frente do ponteiro de leitura do hardware (80 ms a 48 kHz estéreo 16 bits).
-pub const AHEAD: u64 = 15360;
+/// Quanto áudio fica escrito à frente do ponteiro de leitura do hardware (120 ms a 48 kHz estéreo 16 bits). C22.9: era
+/// 80 ms; com os 4 processadores ligados, uma volta do serviço atrasada pela trava global não pode deixar o DMA alcançar
+/// o que foi escrito (os sons novos entram pela volta atrás, `REWIND_MARGIN`, então isto não atrasa clique nenhum).
+pub const AHEAD: u64 = 23040;
 /// C3.125: bytes por segundo do fluxo de saída (48 kHz, 16 bits, estéreo: `FMT_48K_16_STEREO`).
 pub const OUT_BYTES_PER_SEC: u32 = 48_000 * 4;
 /// Um som novo entra a partir de tantos bytes à frente do ponteiro de leitura (~10 ms): o resto do que estava enfileirado é refeito.
@@ -34,6 +36,9 @@ pub struct Driver {
     pub underruns: u32,
     pub starts: u32,
     pub log: Vec<String>,
+    /// C22.9: a menor folga (bytes escritos e ainda não tocados) vista antes de completar o anel, desde `take_low_ahead`.
+    /// Perto de zero = o serviço quase chegou tarde (o estalo de estouro vem logo depois).
+    low_ahead: u64,
 }
 
 pub struct InitError { pub msg: String, pub log: Vec<String> }
@@ -61,7 +66,7 @@ impl Driver {
         if let Err(e) = ctrl::setup_stream(h, sd) { bail!(e); }
         codec.program(h, &mut link, ctrl::STREAM_TAG, ctrl::FMT_48K_16_STEREO);
         log.push(format!("verbos enviados {}, timeouts {}", link.verbs, link.timeouts));
-        Ok(Driver { link, codec, sd, running: false, wpos: 0, played: 0, zeroed: 0, quiesced: false, last_lpib: 0, silent_since: None, checkpoints: Vec::new(), underruns: 0, starts: 0, log })
+        Ok(Driver { link, codec, sd, running: false, wpos: 0, played: 0, zeroed: 0, quiesced: false, last_lpib: 0, silent_since: None, checkpoints: Vec::new(), underruns: 0, starts: 0, log, low_ahead: u64::MAX })
     }
 
     /// Vai travar por muito tempo (mais que ~0,4 s: USB, ACPI, decodificação…): zera TODO o anel para o hardware tocar silêncio em vez de
@@ -158,13 +163,16 @@ impl Driver {
                 self.checkpoints.truncate(i);
                 let (pending, cur_music, cur_epoch) = (mix.take_pending(), mix.music.clone(), mix.music_epoch);
                 if cp.music_epoch != cur_epoch { cp.music = cur_music; cp.music_epoch = cur_epoch; }
+                cp.set_enhanced(mix.enhanced()); // C27.5: a cópia é de antes de o usuário ligar/desligar o realce
                 *mix = cp;
                 mix.set_pending(pending);
                 self.wpos = w;
             }
+            let _ = mix.take_cut();
             mix.activate_pending();
         }
         let ahead = self.wpos.saturating_sub(self.played);
+        self.low_ahead = self.low_ahead.min(ahead);
         if ahead < AHEAD {
             let bytes = ((AHEAD - ahead) as usize) & !3;
             if bytes > 0 { self.write_ring(h, mix, bar, playing, bytes); }
@@ -188,6 +196,11 @@ impl Driver {
     /// alto-falante (o LPIB do DMA diz o que o hardware consumiu). É o que separa a posição do mixer do relógio de áudio.
     pub fn queued_secs(&self) -> f32 { if self.running { self.wpos.saturating_sub(self.played) as f32 / OUT_BYTES_PER_SEC as f32 } else { 0.0 } }
 
+    /// C22.9: menor folga desde a última leitura (µs; `None` = nenhuma volta tocando) e recomeça a contagem.
+    pub fn take_low_ahead(&mut self) -> Option<u64> {
+        let v = core::mem::replace(&mut self.low_ahead, u64::MAX);
+        (v != u64::MAX).then(|| v * 1_000_000 / OUT_BYTES_PER_SEC as u64)
+    }
     pub fn summary(&self) -> String {
         let outs: Vec<String> = self.codec.outputs.iter().map(|o| format!("{:?}{}", o.kind, if o.enabled { "" } else { "(mudo)" })).collect();
         format!("audio HDA: codec {:08x}, saidas {}; {}; reinicios {}, estouros {}", self.codec.vendor, outs.join("+"), if self.running { "tocando" } else { "parado" }, self.starts, self.underruns)

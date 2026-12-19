@@ -82,6 +82,13 @@ impl SurfDesc {
     /// Linhas de Y antes do UV (campo do `MFX_SURFACE_STATE`).
     pub fn y_cb_offset_rows(&self) -> u32 { self.uv_off / self.pitch }
     /// Passo do croma.
+    /// C27.5: a superfície inteira em preto (Y 16, croma neutro 128). Memória zerada, em YUV, é verde.
+    pub fn fill_black(&self, b: &mut [u8]) {
+        let end = (self.size as usize).min(b.len());
+        let uv = (self.uv_off as usize).min(end);
+        b[..uv].fill(16);
+        b[uv..end].fill(128);
+    }
     pub fn c_pitch(&self) -> u32 { if self.layout == Layout::I420Linear { self.pitch / 2 } else { self.pitch } }
 }
 

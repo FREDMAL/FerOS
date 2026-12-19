@@ -16,7 +16,8 @@ pub const ENOMEM: i64 = -12;
 /// Janela virtual (igual em todos os processos): depois do heap máximo, 1 GiB.
 pub const SHM_BASE: u64 = USER_BASE + 0x1_0000_0000;
 pub const SHM_SIZE: u64 = 0x4000_0000;
-pub const SHM_SLOTS: usize = 64;
+/// C27.5: 128 (eram 64, divididos pelo sistema inteiro; um vídeo com muitas referências sozinho usava 58).
+pub const SHM_SLOTS: usize = 128;
 /// Maior pedaço contíguo (16 MiB): uma superfície 4K NV12 Tile-Y cabe.
 pub const SHM_MAX_CHUNK_PAGES: u32 = 4096;
 /// C3.174: donos por pedaço (Áreas clonadas por vários teams: GUI, media-svc, aplicativos).

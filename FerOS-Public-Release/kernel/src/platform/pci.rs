@@ -235,6 +235,22 @@ pub fn aspm_off<C: PciCfg + ?Sized>(c: &mut C, bdf: u16) -> Result<i64, i64> {
     Err(ENODEV)
 }
 
+/// C22.9: HD Audio Intel com som limpo, como o Linux faz no `azx_init_pci`: zera os bits 2:0 do TCSEL (0x44; o manual da
+/// Intel e o Linux: "ensuring these bits are 0 clears playback static") e desliga o "no snoop" (bit 11 do DEVC, 0x78:
+/// com ele ligado o controlador le a memoria sem passar pelo cache do processador, e o som que ainda esta no cache sai
+/// velho: estalos e chiado). So controladores HD Audio Intel da lista com DMA; nada mais da configuracao e escrito.
+/// Devolve `tcsel_antigo | devc_antigo << 8`.
+pub fn hda_snoop_fix<C: PciCfg + ?Sized>(c: &mut C, bdf: u16) -> Result<i64, i64> {
+    let (v, _) = id_of(c, bdf).ok_or(ENODEV)?;
+    if v != 0x8086 || !allowed_at(c, bdf).is_some_and(|a| a.dma) { return Err(EACCES); }
+    if c.cfg_read(bdf, 0x08) >> 16 != 0x0403 { return Err(EACCES); }   // classe 04, subclasse 03 (HD Audio)
+    let t = c.cfg_read(bdf, 0x44);
+    if t & 7 != 0 { c.cfg_write(bdf, 0x44, t & !7); }
+    let d = c.cfg_read(bdf, 0x78);
+    if d & (1 << 11) != 0 { c.cfg_write(bdf, 0x78, d & !(1 << 11)); }
+    Ok((t & 0xFF) as i64 | ((d & 0xFFFF) as i64) << 8)
+}
+
 /// Lista (so para diagnostico) o `index`-esimo dispositivo PCI presente: `bdf << 48 | classe16 << 32 | (device << 16 | vendor)`.
 /// Janela da abertura grafica (BAR2 da HD 615) que o processo com CAP_FB enxerga alem do framebuffer: 16 MiB.
 /// Cobre o buffer nativo 1800x1200 (8,6 MiB) a partir de 4 MiB. So vale para o `fb.addr` que o GRUB entregou
@@ -653,6 +669,28 @@ mod tests {
         assert!(wake(&mut f, hda).is_ok());
         assert_eq!(wake(&mut f, sst), Err(EACCES));
         assert_eq!(wake(&mut f, qemu), Err(EACCES));
+    }
+
+    #[test]
+    fn c229_hda_snoop_fix_clears_only_tcsel_and_nosnoop_on_intel_hd_audio() {
+        let mut f = Fake::new();
+        let (hda, sst, vga) = (bdf(0, 14, 0), bdf(0, 19, 0), bdf(0, 2, 0));
+        f.dev(hda, 0x8086, 0x9D71);
+        f.dev(sst, 0x8086, 0x9D70);
+        f.dev(vga, 0x8086, 0x591E);
+        f.regs.insert((hda, 0x08), 0x0403_0021);
+        f.regs.insert((sst, 0x08), 0x0401_0021);
+        f.regs.insert((hda, 0x44), 0xAB00_0007);
+        f.regs.insert((hda, 0x78), 0x1234_0805);
+        assert_eq!(hda_snoop_fix(&mut f, hda), Ok(0x07 | 0x0805 << 8));
+        assert_eq!(f.regs[&(hda, 0x44)], 0xAB00_0000, "so os bits 2:0 do TCSEL");
+        assert_eq!(f.regs[&(hda, 0x78)], 0x1234_0005, "so o bit 11 (no snoop) do DEVC");
+        let n = f.log.len();
+        assert_eq!(hda_snoop_fix(&mut f, hda), Ok(0x0005 << 8), "ja limpo");
+        assert_eq!(f.log.len(), n, "ja limpo: nada escrito");
+        assert_eq!(hda_snoop_fix(&mut f, sst), Err(EACCES), "o DSP SST nao");
+        assert_eq!(hda_snoop_fix(&mut f, vga), Err(EACCES), "outro dispositivo nao");
+        assert_eq!(hda_snoop_fix(&mut f, bdf(0, 9, 0)), Err(ENODEV));
     }
 
     #[test]

@@ -1,0 +1,2 @@
+      1 [NEXTFS] journal: 1024 KiB em LBA 3573760 (criado agora); metadados com write-back de ate 1000 ms
+      2 [NEXTFS] journal: 1024 KiB em LBA 3573760 (existente); metadados com write-back de ate 1000 ms

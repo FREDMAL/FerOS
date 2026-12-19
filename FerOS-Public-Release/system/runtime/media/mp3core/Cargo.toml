@@ -18,8 +18,17 @@ vp8-decoder = { path = "../../../../third_party/vp8-decoder" }
 rusty_vp9 = { path = "../../../../third_party/rusty-vp9" }
 # AV1 (especificação 1.0.0, bit a bit igual à libdav1d): cópia adaptada sem std e num só fio em ../vendor/filmcraft-av1.
 filmcraft-av1 = { path = "../../../../third_party/filmcraft-av1" }
+# C27.6: HEVC (H.265) Main e Main 10: cópia adaptada sem std e num só fio (reserva da GPU). `params`/`slice`/`dpb` também servem ao caminho da GPU.
+filmcraft-hevc = { path = "../../../../third_party/filmcraft-hevc" }
+# C27.6: H.264 de 10 bits, 4:2:2, 4:4:4 e entrelaçado: cópia adaptada (só o decodificador, sem std).
+oxideav-h264 = { path = "../../../../third_party/oxideav-h264" }
+# C27.6: AC-3 e E-AC-3 (o som da maioria dos filmes): cópia adaptada (só o decodificador, sem std).
+oxideav-ac3 = { path = "../../../../third_party/oxideav-ac3" }
 
 [dev-dependencies]
 # nos testes do host: thread_local! de verdade (os testes rodam em paralelo)
 rusty_vp9 = { path = "../../../../third_party/rusty-vp9", features = ["std"] }
 filmcraft-av1 = { path = "../../../../third_party/filmcraft-av1", features = ["std"] }
+filmcraft-hevc = { path = "../../../../third_party/filmcraft-hevc", features = ["std"] }
+oxideav-h264 = { path = "../../../../third_party/oxideav-h264", features = ["std"] }
+oxideav-ac3 = { path = "../../../../third_party/oxideav-ac3", features = ["std"] }

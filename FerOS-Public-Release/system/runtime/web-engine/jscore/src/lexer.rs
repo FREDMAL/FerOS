@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     Num(f64),
+    /// C31: literal `123n` (dígitos decimais, já convertidos de hexa/octal/binário).
+    BigInt(alloc::rc::Rc<str>),
     Str(Rc<str>),
     /// Template: pedaços de texto (já sem escapes) e as expressões entre eles, ainda como código-fonte.
     Template(Vec<Rc<str>>, Vec<String>),
@@ -21,11 +23,13 @@ pub enum Tok {
 #[derive(Clone, Debug)]
 pub struct Token { pub tok: Tok, pub nl_before: bool, pub pos: usize }
 
+#[cfg(test)]
 const PUNCT: [&str; 54] = [
     ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
     "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
     "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?",
 ];
+#[cfg(test)]
 const PUNCT1: [&str; 3] = [":", "=", "."];
 
 pub const KEYWORDS: [&str; 36] = [
@@ -34,9 +38,55 @@ pub const KEYWORDS: [&str; 36] = [
     "default", "void", "class", "extends", "super", "async", "await", "yield",
 ];
 
-fn kw(s: &str) -> Option<&'static str> { KEYWORDS.iter().copied().find(|k| *k == s) }
+/// C28: palavra reservada por `match` (o compilador separa pelo tamanho e pelos bytes; antes eram 36 comparações de texto
+/// por identificador, e a análise de um script grande passava um quarto do tempo comparando textos).
+fn kw(s: &str) -> Option<&'static str> {
+    if s.len() < 2 || s.len() > 10 || !s.as_bytes()[0].is_ascii_lowercase() { return None; }
+    Some(match s {
+        "var" => "var", "let" => "let", "const" => "const", "function" => "function", "return" => "return", "if" => "if", "else" => "else",
+        "for" => "for", "while" => "while", "do" => "do", "break" => "break", "continue" => "continue", "new" => "new", "delete" => "delete",
+        "typeof" => "typeof", "instanceof" => "instanceof", "in" => "in", "of" => "of", "this" => "this", "null" => "null", "true" => "true",
+        "false" => "false", "throw" => "throw", "try" => "try", "catch" => "catch", "finally" => "finally", "switch" => "switch", "case" => "case",
+        "default" => "default", "void" => "void", "class" => "class", "extends" => "extends", "super" => "super", "async" => "async",
+        "await" => "await", "yield" => "yield",
+        _ => return None,
+    })
+}
 
-pub struct Lexer<'a> { src: &'a [u8], text: &'a str, pub pos: usize }
+/// C28: pontuação pelo primeiro byte (a mais longa que casa), sem percorrer a lista inteira.
+fn punct(b: &[u8]) -> Option<&'static str> {
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+    let (c1, c2, c3) = (at(1), at(2), at(3));
+    Some(match at(0) {
+        b'>' => match (c1, c2, c3) { (b'>', b'>', b'=') => ">>>=", (b'>', b'>', _) => ">>>", (b'>', b'=', _) => ">>=", (b'>', _, _) => ">>", (b'=', _, _) => ">=", _ => ">" },
+        b'.' => if c1 == b'.' && c2 == b'.' { "..." } else { "." },
+        b'=' => match (c1, c2) { (b'=', b'=') => "===", (b'=', _) => "==", (b'>', _) => "=>", _ => "=" },
+        b'!' => match (c1, c2) { (b'=', b'=') => "!==", (b'=', _) => "!=", _ => "!" },
+        b'*' => match (c1, c2) { (b'*', b'=') => "**=", (b'*', _) => "**", (b'=', _) => "*=", _ => "*" },
+        b'<' => match (c1, c2) { (b'<', b'=') => "<<=", (b'<', _) => "<<", (b'=', _) => "<=", _ => "<" },
+        b'&' => match (c1, c2) { (b'&', b'=') => "&&=", (b'&', _) => "&&", (b'=', _) => "&=", _ => "&" },
+        b'|' => match (c1, c2) { (b'|', b'=') => "||=", (b'|', _) => "||", (b'=', _) => "|=", _ => "|" },
+        b'?' => match (c1, c2) { (b'?', b'=') => "??=", (b'?', _) => "??", (b'.', _) => "?.", _ => "?" },
+        b'+' => match c1 { b'+' => "++", b'=' => "+=", _ => "+" },
+        b'-' => match c1 { b'-' => "--", b'=' => "-=", _ => "-" },
+        b'/' => if c1 == b'=' { "/=" } else { "/" },
+        b'%' => if c1 == b'=' { "%=" } else { "%" },
+        b'^' => if c1 == b'=' { "^=" } else { "^" },
+        b'{' => "{", b'}' => "}", b'(' => "(", b')' => ")", b'[' => "[", b']' => "]", b';' => ";", b',' => ",", b'~' => "~", b':' => ":",
+        _ => return None,
+    })
+}
+
+pub struct Lexer<'a> {
+    src: &'a [u8],
+    text: &'a str,
+    pub pos: usize,
+    /// C28: nomes e strings curtas já vistos. Num script minificado os mesmos `a`, `b`, `e`, `t` se repetem
+    /// milhares de vezes; com a tabela cada repetição custa um contador do `Rc`, não uma alocação nova.
+    names: Vec<Option<Rc<str>>>,
+}
+
+const NAMES: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LexError { pub pos: usize, pub msg: &'static str }
@@ -45,10 +95,58 @@ fn is_id_start(c: char) -> bool { c.is_alphabetic() || c == '_' || c == '$' }
 fn is_id_part(c: char) -> bool { c.is_alphanumeric() || c == '_' || c == '$' || c == '\u{200c}' || c == '\u{200d}' }
 
 impl<'a> Lexer<'a> {
-    pub fn new(text: &'a str) -> Lexer<'a> { Lexer { src: text.as_bytes(), text, pos: 0 } }
+    /// C28: depois de um `(` em `pos`, diz se o parêntese que fecha é seguido de `=>` na mesma linha.
+    /// `Some(false)` = certamente não é seta; `None` = não deu para saber (barra, crase ou fim), e o parser tenta do
+    /// jeito antigo. Uma barra pode ser regex com `)` dentro, por isso ela desiste em vez de adivinhar.
+    pub fn arrow_after_paren(&self, pos: usize) -> Option<bool> {
+        let b = self.src;
+        let mut i = pos;
+        let mut depth = 1usize;
+        while i < b.len() {
+            match b[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if b[i] != b')' { return Some(false); }
+                        i += 1;
+                        while i < b.len() && matches!(b[i], b' ' | b'\t') { i += 1; }
+                        if i < b.len() && b[i] == b'/' { return None; }
+                        return Some(b.get(i) == Some(&b'=') && b.get(i + 1) == Some(&b'>'));
+                    }
+                }
+                q @ (b'"' | b'\'') => {
+                    i += 1;
+                    while i < b.len() && b[i] != q { if b[i] == b'\\' { i += 1; } else if b[i] == b'\n' { return None; } i += 1; }
+                }
+                b'/' | b'`' => return None,
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+    pub fn new(text: &'a str) -> Lexer<'a> { Lexer { src: text.as_bytes(), text, pos: 0, names: Vec::new() } }
+
+    /// O mesmo `Rc<str>` para o mesmo texto (até 32 bytes); colisão na tabela só troca a entrada.
+    fn intern(&mut self, t: &str) -> Rc<str> {
+        if t.len() > 32 { return Rc::from(t); }
+        if self.names.is_empty() { self.names.resize(NAMES, None); }
+        let mut h: u32 = 0x811c_9dc5;
+        for &b in t.as_bytes() { h = (h ^ b as u32).wrapping_mul(0x0100_0193); }
+        let slot = &mut self.names[(h as usize) & (NAMES - 1)];
+        if let Some(r) = slot { if &**r == t { return r.clone(); } }
+        let r: Rc<str> = Rc::from(t);
+        *slot = Some(r.clone());
+        r
+    }
 
     fn peek(&self, k: usize) -> u8 { *self.src.get(self.pos + k).unwrap_or(&0) }
-    fn ch(&self) -> Option<char> { self.text[self.pos..].chars().next() }
+    #[inline]
+    fn ch(&self) -> Option<char> {
+        // C28: ASCII (quase todo o código) sem decodificar UTF-8
+        match self.src.get(self.pos) { None => None, Some(&b) if b < 0x80 => Some(b as char), Some(_) => self.text[self.pos..].chars().next() }
+    }
 
     /// Pula espaços e comentários; devolve se passou por uma quebra de linha.
     fn skip(&mut self) -> Result<bool, LexError> {
@@ -74,8 +172,32 @@ impl<'a> Lexer<'a> {
         let pos = self.pos;
         let Some(c) = self.ch() else { return Ok(Token { tok: Tok::Eof, nl_before: nl, pos }) };
         let tok = if c.is_ascii_digit() || (c == '.' && self.peek(1).is_ascii_digit()) { self.number()? }
-            else if c == '"' || c == '\'' { Tok::Str(self.string(c)?.into()) }
+            else if c == '"' || c == '\'' {
+                // C28: string sem escape: o pedaço do texto direto (sem `String` no meio), curtas pela tabela
+                let q = c as u8;
+                let mut i = self.pos + 1;
+                while i < self.src.len() && self.src[i] != q && self.src[i] != b'\\' && self.src[i] != b'\n' && self.src[i] != b'\r' { i += 1; }
+                if i < self.src.len() && self.src[i] == q {
+                    let start = self.pos + 1;
+                    self.pos = i + 1;
+                    Tok::Str(self.intern(&self.text[start..i]))
+                } else { Tok::Str(self.string(c)?.into()) }
+            }
             else if c == '`' { self.template()? }
+            else if c.is_ascii_alphabetic() || c == '_' || c == '$' {
+                // C28: nome só com ASCII: um pedaço do texto direto para o `Rc` (sem `String` no meio)
+                let start = self.pos;
+                let mut i = start;
+                while i < self.src.len() && (self.src[i].is_ascii_alphanumeric() || self.src[i] == b'_' || self.src[i] == b'$') { i += 1; }
+                if i == self.src.len() || (self.src[i] < 0x80 && self.src[i] != b'\\') {
+                    self.pos = i;
+                    let t = &self.text[start..i];
+                    match kw(t) { Some(k) => Tok::P(k), None => Tok::Ident(self.intern(t)) }
+                } else {
+                    let s = self.ident()?;
+                    match kw(&s) { Some(k) => Tok::P(k), None => Tok::Ident(s.into()) }
+                }
+            }
             else if is_id_start(c) || c == '\\' {
                 let s = self.ident()?;
                 match kw(&s) { Some(k) => Tok::P(k), None => Tok::Ident(s.into()) }
@@ -86,7 +208,7 @@ impl<'a> Lexer<'a> {
             else {
                 let rest = &self.text[self.pos..];
                 if rest.starts_with("?.") && self.peek(2).is_ascii_digit() { self.pos += 1; Tok::P("?") }
-                else if let Some(p) = PUNCT.iter().chain(PUNCT1.iter()).find(|p| rest.starts_with(**p)) { self.pos += p.len(); Tok::P(p) }
+                else if let Some(p) = punct(rest.as_bytes()) { self.pos += p.len(); Tok::P(p) }
                 else { return Err(LexError { pos, msg: "caractere inesperado" }); }
             };
         Ok(Token { tok, nl_before: nl, pos })
@@ -106,8 +228,25 @@ impl<'a> Lexer<'a> {
                 any = true;
             }
             if !any { return Err(LexError { pos: start, msg: "número inválido" }); }
-            if self.peek(0) == b'n' { self.pos += 1; }
+            if self.peek(0) == b'n' {
+                let digits: String = core::str::from_utf8(&self.src[start + 2..self.pos]).unwrap_or("").chars().filter(|c| *c != '_').collect();
+                self.pos += 1;
+                let b = crate::bigint::BigInt::parse(&digits, radix).unwrap_or_default();
+                return Ok(Tok::BigInt(alloc::rc::Rc::from(b.to_string_radix(10).as_str())));
+            }
             return Ok(Tok::Num(v));
+        }
+        // C28: inteiro curto sem ponto, expoente, `_` nem `n` (o caso comum): sem `String` no meio
+        {
+            let mut i = self.pos;
+            let mut v: u64 = 0;
+            while i < self.src.len() && self.src[i].is_ascii_digit() && i - self.pos < 15 { v = v * 10 + (self.src[i] - b'0') as u64; i += 1; }
+            let n = i - self.pos;
+            let after = self.src.get(i).copied().unwrap_or(0);
+            if n > 0 && n < 15 && !(after.is_ascii_digit() || matches!(after, b'.' | b'e' | b'E' | b'_' | b'n')) && (n == 1 || self.src[self.pos] != b'0') {
+                self.pos = i;
+                return Ok(Tok::Num(v as f64));
+            }
         }
         let mut s = String::new();
         let mut seen_dot = false;
@@ -121,7 +260,11 @@ impl<'a> Lexer<'a> {
             else { break; }
             self.pos += 1;
         }
-        if self.peek(0) == b'n' { self.pos += 1; }
+        if self.peek(0) == b'n' {
+            self.pos += 1;
+            if seen_dot || seen_e || (s.len() > 1 && s.starts_with('0')) { return Err(LexError { pos: start, msg: "BigInt inválido" }); }
+            return Ok(Tok::BigInt(alloc::rc::Rc::from(s.as_str())));
+        }
         // legado: 0755 é octal
         if s.len() > 1 && s.starts_with('0') && s.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
             return Ok(Tok::Num(s.bytes().fold(0f64, |a, b| a * 8.0 + (b - b'0') as f64)));
@@ -208,7 +351,7 @@ impl<'a> Lexer<'a> {
                         Tok::P("}") => depth -= 1,
                         _ => {}
                     }
-                    prev_expr = match &t.tok { Tok::Num(_) | Tok::Str(_) | Tok::Template(..) | Tok::Regex(..) | Tok::Ident(_) => true, Tok::P(p) => matches!(*p, ")" | "]" | "}" | "this" | "null" | "true" | "false" | "super"), Tok::Eof => false };
+                    prev_expr = match &t.tok { Tok::Num(_) | Tok::BigInt(_) | Tok::Str(_) | Tok::Template(..) | Tok::Regex(..) | Tok::Ident(_) => true, Tok::P(p) => matches!(*p, ")" | "]" | "}" | "this" | "null" | "true" | "false" | "super"), Tok::Eof => false };
                 };
                 exprs.push(String::from(&self.text[from..end]));
                 self.pos = end + 1;
@@ -220,6 +363,11 @@ impl<'a> Lexer<'a> {
     }
 
     fn ident(&mut self) -> Result<String, LexError> {
+        // C28: caminho rápido: só ASCII até o fim do nome (um pedaço do texto, sem empurrar caractere por caractere)
+        let start = self.pos;
+        let mut i = start;
+        while i < self.src.len() && (self.src[i].is_ascii_alphanumeric() || self.src[i] == b'_' || self.src[i] == b'$') { i += 1; }
+        if i > start && (i == self.src.len() || (self.src[i] < 0x80 && self.src[i] != b'\\')) { self.pos = i; return Ok(String::from(&self.text[start..i])); }
         let mut s = String::new();
         while let Some(c) = self.ch() {
             if c == '\\' && self.peek(1) == b'u' { self.escape(&mut s)?; continue; }
@@ -254,3 +402,28 @@ impl<'a> Lexer<'a> {
 /// `f64` de um texto decimal (sem `std`): parte inteira, fração e expoente, com arredondamento correto para os casos
 /// comuns (via a conversão de `core`).
 pub fn parse_f64(s: &str) -> Option<f64> { s.parse::<f64>().ok() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// C28: a pontuação pelo primeiro byte dá o mesmo que a lista antiga (a mais longa que casa) em todo prefixo.
+    #[test]
+    fn pontuacao_igual_a_lista() {
+        let cs = b"><=!.*&|?+-/%^{}()[];,~:a ";
+        for &a in cs { for &b in cs { for &c in cs { for &d in cs {
+            let t = [a, b, c, d];
+            let s = core::str::from_utf8(&t).unwrap();
+            let velho = PUNCT.iter().chain(PUNCT1.iter()).find(|p| s.starts_with(**p)).copied();
+            assert_eq!(punct(&t), velho, "{s:?}");
+        } } } }
+        for k in KEYWORDS { assert_eq!(kw(k), Some(k)); }
+        for n in ["x", "variavel", "If", "classe", "$", "_a"] { assert_eq!(kw(n), None); }
+    }
+    #[test]
+    fn nomes_ascii_e_unicode() {
+        for (src, want) in [("abc_1$ ", "abc_1$"), ("ação+", "ação"), ("x\\u0041y", "xAy"), ("end", "end")] {
+            let mut l = Lexer::new(src);
+            assert_eq!(l.next(false).unwrap().tok, Tok::Ident(want.into()), "{src}");
+        }
+    }
+}

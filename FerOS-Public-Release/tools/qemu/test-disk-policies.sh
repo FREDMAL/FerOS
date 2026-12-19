@@ -12,6 +12,7 @@ VERSION="0.25.0"
 ISO="build/feros-v${VERSION}.iso"
 TIMEOUT="${FER_BOOT_TIMEOUT:-90}"
 [[ -s "$ISO" ]] || { echo "ISO não encontrada. Execute primeiro: make iso"; exit 1; }
+ISO="$(bash tools/qemu/iso-autotestes.sh)"   # C27.4: a ISO normal sobe sem os autotestes
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "ERRO: QEMU não encontrado."; exit 1; }
 command -v sha256sum >/dev/null 2>&1 || { echo "ERRO: sha256sum não encontrado."; exit 1; }
 FAILS=0

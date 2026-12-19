@@ -16,7 +16,7 @@ checks = {
     "pulso: sem resposta = nao responde; morto = parou; toque reabre": "RemoteState::Unresponsive" in rem and "const PONG_LATE: f32 = 4.0;" in rem and "Abrindo o navegador de novo" in rem,
     "lado do app: so o navegador, sem bloqueio, teclado e midia pedidos a interface": "pub struct WebApp" in app and "if self.app_mode { return; }" in rd("sdk/fer-core/src/shell.rs") and "FromApp::OpenMedia" in app,
     "processo web-app: rede propria, superficie quadrada, so linhas mudadas": "struct Net" in wmain and "app_surface_alloc(side, side)" in wmain and "dst != src" in wmain,
-    "GUI lanca (modulo web ou /apps/web-app.fer), sem tela/toque/PCI/DMA": "const WEB_CAPS: u32 = 1 | 2 | (1 << 10);" in gui and "app_manager.launch(PROG_WEB, WEB_CAPS, mask)" in gui and "fn web_frame(" in gui,
+    "GUI lanca (modulo web ou /apps/web-app.fer), sem tela/toque/PCI/DMA": "const WEB_CAPS: u32 = (fer_rt::abi::CAP_IPC | fer_rt::abi::CAP_APP_SURFACE | fer_rt::abi::CAP_SANDBOX) as u32;" in gui and "app_manager.launch(PROG_WEB, WEB_CAPS, mask)" in gui and "fn web_frame(" in gui,
     "GUI volta ao navegador interno se nao ha processo": "shell.set_web_app_available(false);" in gui,
     "mensagens do navegador vao para a fila de apps": ("0xA180..=0xA184" in ipc or "0xA180..=0xA185" in ipc),  # C3.185: + FsCall do Arquivos separado
     "net-svc monta pedidos por cliente": "let mut asms: Vec<(u32, Assembler)>" in net,

@@ -57,6 +57,14 @@ pub const RC_RX_STBC_FLAG_S: u32 = 6;
 pub const RC_TS_FLAG: u32 = 0x200;
 pub const STA_PS_PARAM_RX_WAKE_POLICY: u32 = 0;
 pub const STA_PS_RX_WAKE_POLICY_WAKE: u32 = 0;
+/// C25: os outros parâmetros de economia da estação (`enum wmi_sta_powersave_param`, Linux `wmi.h`).
+pub const STA_PS_PARAM_TX_WAKE_THRESHOLD: u32 = 1;
+pub const STA_PS_PARAM_PSPOLL_COUNT: u32 = 2;
+pub const STA_PS_PARAM_INACTIVITY_TIME: u32 = 3;
+pub const STA_PS_TX_WAKE_THRESHOLD_ALWAYS: u32 = 0;
+pub const STA_PS_PSPOLL_COUNT_NO_MAX: u32 = 0;
+pub const STA_PS_MODE_DISABLED: u32 = 0;
+pub const STA_PS_MODE_ENABLED: u32 = 1;
 pub const NUM_UNITS_IS_NUM_VDEVS: u32 = 1 << 0;
 pub const NUM_UNITS_IS_NUM_PEERS: u32 = 1 << 1;
 pub const NUM_UNITS_IS_NUM_ACTIVE_PEERS: u32 = 1 << 2;
@@ -294,6 +302,13 @@ pub fn pdev_set_param(param: u32, value: u32) -> Vec<u8> {
     one(WMI_TLV_TAG_STRUCT_PDEV_SET_PARAM_CMD, &w)
 }
 
+/// C25: `wmi_tlv_sta_powersave_mode_cmd` (`ath10k_wmi_set_psmode`): liga ou desliga a economia da estação.
+pub fn sta_ps_mode(vdev: u32, mode: u32) -> Vec<u8> {
+    let mut w = W::default();
+    w.u32(vdev).u32(mode);
+    one(WMI_TLV_TAG_STRUCT_STA_POWERSAVE_MODE_CMD, &w)
+}
+
 pub fn sta_ps_param(vdev: u32, param: u32, value: u32) -> Vec<u8> {
     let mut w = W::default();
     w.u32(vdev).u32(param).u32(value);
@@ -518,6 +533,9 @@ mod tests {
         assert_eq!(peer_assoc(&pa), g::PEER_ASSOC_HT);
         assert_eq!(pdev_set_param(0x55, 1), g::PDEV_SET_PARAM);
         assert_eq!(sta_ps_param(0, STA_PS_PARAM_RX_WAKE_POLICY, STA_PS_RX_WAKE_POLICY_WAKE), g::STA_PS_RX_WAKE);
+        // C25: modo de economia: cabeçalho TLV (8 bytes de corpo, tag 0x6c) + vdev + modo
+        assert_eq!(sta_ps_mode(0, STA_PS_MODE_ENABLED), [8, 0, 0x6c, 0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(sta_ps_param(0, STA_PS_PARAM_INACTIVITY_TIME, 200)[4..], [0, 0, 0, 0, 3, 0, 0, 0, 200, 0, 0, 0]);
     }
 
     fn ev(id: u32, body: &[u8]) -> Vec<u8> { frame(id, body) }

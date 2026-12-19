@@ -39,11 +39,14 @@ pub struct Acpi {
     pub ep: Option<u32>,
     pub sup: Supervised,
     pub battery: Option<(u8, bool)>,
+    /// C25: o detalhe da bateria (saúde, ciclos, consumo) e os nomes (`modelo\tfabricante\tquímica`) novos.
+    pub detail: Option<ap::BatteryDetail>,
+    pub names: Option<String>,
     test_crash_at: u64,
 }
 
 impl Acpi {
-    pub fn new() -> Acpi { Acpi { ep: None, sup: Supervised::new("acpi-svc"), battery: None, test_crash_at: 0 } }
+    pub fn new() -> Acpi { Acpi { ep: None, sup: Supervised::new("acpi-svc"), battery: None, detail: None, names: None, test_crash_at: 0 } }
 
     /// Lança (ou relança) o serviço e manda o "eu sou o seu pai". Nunca espera.
     pub fn start(&mut self) -> bool {
@@ -68,7 +71,9 @@ impl Acpi {
         while let Some(m) = crate::ipc::next_acpi() {
             let (k, p) = crate::ipc::parts(&m);
             match k {
-                ap::K_BATTERY => self.battery = ap::decode_battery(p),
+                ap::K_BATTERY => { self.battery = ap::decode_battery(p); if self.battery.is_none() { self.detail = None; } }
+                ap::K_BATTERY_INFO => self.detail = ap::BatteryDetail::decode(p),
+                ap::K_BATTERY_NAME => self.names = Some(String::from_utf8_lossy(p).into_owned()),
                 ap::K_BUTTON if !p.is_empty() => pressed.push(p[0]),
                 ap::K_STATUS => println!("[acpi-svc] {}", String::from_utf8_lossy(p)),
                 _ => {}
@@ -97,7 +102,8 @@ impl Acpi {
     /// Antes de desligar: `\_S5_` pelo AML (espera a resposta até 400 ms; sem o serviço, o kernel procura na DSDT).
     pub fn prepare_s5(&mut self) -> Option<(u8, u8)> {
         let ep = self.ep?;
-        if sys::send(ep, ap::K_PREPARE_S5, &[]) < 0 { return None; }
+        // C27: pedido pela ida do acpi-svc, com o lugar da resposta reservado na volta da interface
+        if fer_rt::rodovia::pedir(ep, ap::K_PREPARE_S5, &[]) < 0 { return None; }
         let t0 = sys::time_ms();
         while sys::time_ms().saturating_sub(t0) < 400 {
             crate::ipc::pump();
@@ -105,7 +111,8 @@ impl Acpi {
                 let (k, p) = crate::ipc::parts(&m);
                 if k == ap::K_S5 && p.len() >= 3 { return (p[0] == 1).then_some((p[1], p[2])); }
             }
-            sys::sleep_ms(2);
+            // a resposta acorda a espera na hora (antes: olhava a cada 2 ms)
+            crate::ipc::wait(20_000, false);
         }
         None
     }

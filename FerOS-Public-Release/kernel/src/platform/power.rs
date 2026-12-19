@@ -58,6 +58,19 @@ pub fn parse_fadt_power(f: &[u8]) -> Option<PowerRegs> {
     Some(PowerRegs { revision: f[8], flags, smi_cmd: d(48), acpi_en: f[52], pm1a_cnt: d(64), pm1b_cnt: d(68), reset, sleep_ctrl })
 }
 
+/// C27.4: o timer de energia do ACPI (3,579545 MHz) pela FADT: `(porta, máscara do contador)`. É um relógio de referência
+/// que não depende de interrupção nenhuma. `None` numa plataforma "hardware-reduced" ou sem ele.
+pub fn parse_pm_timer(f: &[u8]) -> Option<(u16, u32)> {
+    if f.len() < 116 || &f[..4] != b"FACP" { return None; }
+    let d = |o: usize| f.get(o..o + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let flags = d(112);
+    if flags & (1 << 20) != 0 || f[91] != 4 { return None; }
+    let mask = if flags & (1 << 8) != 0 { u32::MAX } else { 0x00FF_FFFF };
+    let mut port = d(76);
+    if port == 0 && f.len() >= 220 && f[208] == 1 { port = d(212); } // X_PM_TMR_BLK no espaço de E/S
+    (port != 0 && port <= 0xFFFC).then_some((port as u16, mask))
+}
+
 /// Lê um inteiro de dado AML pequeno (o que aparece nos pacotes `\_S5_`): ZeroOp, OneOp, BytePrefix, WordPrefix.
 fn aml_small_int(b: &[u8]) -> Option<(u8, usize)> {
     match *b.first()? {
@@ -119,6 +132,23 @@ pub fn s5_choice() -> Option<(u8, u8)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c27_4_timer_do_acpi_pela_fadt() {
+        let mut f = [0u8; 276];
+        f[..4].copy_from_slice(b"FACP");
+        f[91] = 4;
+        f[76..80].copy_from_slice(&0x1808u32.to_le_bytes());
+        assert_eq!(super::parse_pm_timer(&f), Some((0x1808, 0x00FF_FFFF)));
+        f[113] = 1; // TMR_VAL_EXT
+        assert_eq!(super::parse_pm_timer(&f), Some((0x1808, u32::MAX)));
+        f[76..80].fill(0);
+        f[208] = 1;
+        f[212..216].copy_from_slice(&0x608u32.to_le_bytes());
+        assert_eq!(super::parse_pm_timer(&f), Some((0x608, u32::MAX)), "so o bloco estendido");
+        f[114] = 1 << 4; // hardware-reduced
+        assert_eq!(super::parse_pm_timer(&f), None);
+        assert_eq!(super::parse_pm_timer(&f[..50]), None);
+    }
     #[allow(unused_imports)]
     use std::{borrow::ToOwned, boxed::Box, string::{String, ToString}, vec::Vec};
     use super::*;

@@ -2,13 +2,11 @@
 //! lista achatada de blocos de texto. É o que o CSS precisa para seletores (`div > p`, `.menu a`) e para o layout em
 //! caixas.
 //!
-//! O analisador é tolerante como o de um navegador, só que mais simples:
-//! - fecha sozinho `<p>`, `<li>`, `<dt>`/`<dd>`, `<tr>`, `<td>`/`<th>` e `<option>` quando o próximo começa;
-//! - ignora fechamento sem abertura;
-//! - um fechamento fecha também o que ficou aberto dentro.
+//! C24: a análise é a do crate `html5` (especificação HTML inteira, 100% da suíte do html5lib), a mesma que monta o
+//! DOM do JavaScript; esta árvore é a cópia enxuta que o CSS e o layout usam.
 //!
-//! O conteúdo de `<script>`, `<noscript>`, `<template>`, `<svg>`, `<iframe>`, `<object>` e `<canvas>` é pulado.
-//! O texto de `<style>` fica guardado para o CSS.
+//! Ficam de fora `<script>`, `<noscript>`, `<template>`, `<style>`, `<title>`, `<link>`, `<base>` e o MathML; de
+//! `<svg>`, `<iframe>`, `<object>` e `<canvas>` fica só a caixa. O texto de `<style>` fica guardado para o CSS.
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -65,14 +63,10 @@ impl Dom {
 }
 
 pub fn is_void(n: &str) -> bool { matches!(n, "br" | "hr" | "img" | "input" | "meta" | "link" | "area" | "base" | "col" | "embed" | "source" | "track" | "wbr" | "param") }
-fn is_raw_skip(n: &str) -> bool { matches!(n, "script" | "noscript" | "template" | "svg" | "iframe" | "object" | "canvas" | "math") }
-/// Destes fica o elemento (sem o conteúdo): ocupam o espaço deles no layout (ícones SVG, quadros).
+/// Elementos que não entram na árvore do desenho (nem eles nem o conteúdo).
+fn is_dropped(n: &str) -> bool { matches!(n, "script" | "noscript" | "template" | "style" | "title" | "link" | "base") }
+/// Destes fica o elemento sem o conteúdo: ocupam o espaço deles no layout (ícones SVG, quadros, objetos).
 fn keeps_box(n: &str) -> bool { matches!(n, "svg" | "iframe" | "canvas" | "object") }
-/// Elementos de bloco que fecham um `<p>` aberto.
-fn closes_p(n: &str) -> bool {
-    matches!(n, "address" | "article" | "aside" | "blockquote" | "details" | "div" | "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "form"
-        | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hr" | "main" | "menu" | "nav" | "ol" | "p" | "pre" | "section" | "table" | "ul")
-}
 
 fn find_ci(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
     if pat.is_empty() || b.len() < pat.len() { return None; }
@@ -84,174 +78,67 @@ fn find_ci(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
     None
 }
 
-struct Builder { dom: Dom, stack: Vec<usize> }
-
-impl Builder {
-    fn cur(&self) -> usize { *self.stack.last().unwrap_or(&0) }
-    fn push_node(&mut self, kind: NodeKind) -> Option<usize> {
-        if self.dom.nodes.len() >= MAX_NODES { return None; }
-        let parent = self.cur();
-        let id = self.dom.nodes.len();
-        self.dom.nodes.push(Node { kind, parent, children: Vec::new() });
-        self.dom.nodes[parent].children.push(id);
-        Some(id)
-    }
-    fn text(&mut self, t: &str) {
-        if t.is_empty() { return; }
-        let p = self.cur();
-        // junta com o texto anterior do mesmo pai (entidades e quebras de pedaço não criam nós a mais)
-        if let Some(&last) = self.dom.nodes[p].children.last() {
-            if let NodeKind::Text(s) = &mut self.dom.nodes[last].kind { s.push_str(t); return; }
-        }
-        let _ = self.push_node(NodeKind::Text(String::from(t)));
-    }
-    fn open_index(&self, tag: &str) -> Option<usize> {
-        self.stack.iter().rposition(|&n| self.dom.tag(n) == tag)
-    }
-    /// Fecha até (inclusive) o elemento aberto `tag`, se houver um "no escopo" (sem atravessar `stop`).
-    /// `<html>` e `<body>` (os 3 primeiros da pilha) nunca fecham.
-    fn close(&mut self, tag: &str, stop: &[&str]) -> bool {
-        for i in (3..self.stack.len()).rev() {
-            let t = self.dom.tag(self.stack[i]);
-            if t == tag { self.stack.truncate(i); return true; }
-            if stop.contains(&t) { return false; }
-        }
-        false
-    }
-    fn open(&mut self, tag: String, attrs: Vec<(String, String)>) {
-        // fechamentos implícitos
-        match tag.as_str() {
-            "li" => { self.close("li", &["ul", "ol", "menu"]); }
-            "dt" | "dd" => { if !self.close("dd", &["dl"]) { self.close("dt", &["dl"]); } }
-            "tr" => { self.close("tr", &["table", "tbody", "thead", "tfoot"]); }
-            "td" | "th" => { if !self.close("td", &["tr", "table"]) { self.close("th", &["tr", "table"]); } }
-            "option" => { self.close("option", &["select", "datalist"]); }
-            "tbody" | "thead" | "tfoot" => { for t in ["tbody", "thead", "tfoot"] { self.close(t, &["table"]); } }
-            _ => {}
-        }
-        if closes_p(&tag) && self.open_index("p").is_some() { self.close("p", &["button", "td", "th", "li", "table"]); }
-        let void = is_void(&tag);
-        if let Some(id) = self.push_node(NodeKind::Element { tag, attrs }) { if !void { self.stack.push(id); } }
-    }
-}
-
-/// Monta a árvore a partir do HTML.
+/// Monta a árvore a partir do HTML. C24: quem analisa é o `html5` (a especificação inteira, a mesma árvore que o
+/// JavaScript vê); aqui só se copia o que o desenho usa, e se recolhem as folhas de estilo, o título e a base.
 pub fn parse(bytes: &[u8]) -> Dom {
     let s = String::from_utf8_lossy(bytes);
-    let b = s.as_bytes();
-    // `<html>`, `<head>` e `<body>` existem sempre (como num navegador), mesmo que a página não os escreva
-    let el = |tag: &str, parent: usize, children: Vec<usize>| Node { kind: NodeKind::Element { tag: String::from(tag), attrs: Vec::new() }, parent, children };
-    let mut bd = Builder {
-        dom: Dom { nodes: alloc::vec![Node { kind: NodeKind::Document, parent: 0, children: alloc::vec![1] }, el("html", 0, alloc::vec![2, 3]), el("head", 1, Vec::new()), el("body", 1, Vec::new())],
-            styles: Vec::new(), sheets: Vec::new(), title: String::new(), base: None },
-        stack: alloc::vec![0, 1, 3],
-    };
-    let mut i = 0;
-    let mut text_start = 0;
-    while i < b.len() {
-        if b[i] != b'<' { i += 1; continue; }
-        // texto até aqui
-        if text_start < i { let t = crate::html::decode(&s[text_start..i]); bd.text(&t); }
-        if b[i..].starts_with(b"<!--") {
-            i = find_ci(b, i + 4, b"-->").map_or(b.len(), |e| e + 3);
-            text_start = i;
-            continue;
-        }
-        if i + 1 < b.len() && (b[i + 1] == b'!' || b[i + 1] == b'?') {
-            i = b[i..].iter().position(|&c| c == b'>').map_or(b.len(), |e| i + e + 1);
-            text_start = i;
-            continue;
-        }
-        let closing = i + 1 < b.len() && b[i + 1] == b'/';
-        let ns = i + 1 + closing as usize;
-        let mut ne = ns;
-        while ne < b.len() && (b[ne].is_ascii_alphanumeric() || b[ne] == b'-' || b[ne] == b':') { ne += 1; }
-        if ne == ns {
-            // `<` solto no texto
-            i += 1;
-            continue;
-        }
-        let name = s[ns..ne].to_ascii_lowercase();
-        // fim da tag, respeitando aspas
-        let mut j = ne;
-        let mut q = 0u8;
-        while j < b.len() {
-            let c = b[j];
-            if q != 0 { if c == q { q = 0; } } else if c == b'"' || c == b'\'' { q = c; } else if c == b'>' { break; }
-            j += 1;
-            if j - i > 8000 { break; }
-        }
-        let tag_end = (j + 1).min(b.len());
-        if closing {
-            match name.as_str() {
-                "html" | "head" | "body" => {}
-                "p" if bd.open_index("p").is_none() => { bd.open(String::from("p"), Vec::new()); bd.close("p", &[]); }
-                "br" => bd.open(String::from("br"), Vec::new()),
-                _ => { bd.close(&name, &[]); }
-            }
-            i = tag_end;
-            text_start = i;
-            continue;
-        }
-        let attrs = crate::html::parse_attrs(s.get(ne..j.min(b.len())).unwrap_or(""));
-        i = tag_end;
-        text_start = i;
-        if is_raw_skip(&name) {
-            if keeps_box(&name) && !b[..tag_end].ends_with(b"/>") {
-                if let Some(id) = bd.push_node(NodeKind::Element { tag: name.clone(), attrs: attrs.clone() }) { let _ = id; }
-            } else if keeps_box(&name) {
-                let _ = bd.push_node(NodeKind::Element { tag: name.clone(), attrs: attrs.clone() });
-                continue;
-            }
-            // pula até `</nome`
-            let mut pat = Vec::from(&b"</"[..]);
-            pat.extend_from_slice(name.as_bytes());
-            let end = find_ci(b, i, &pat).unwrap_or(b.len());
-            i = b[end..].iter().position(|&c| c == b'>').map_or(b.len(), |e| end + e + 1);
-            text_start = i;
-            continue;
-        }
-        if name == "style" || name == "title" || name == "textarea" {
-            let mut pat = Vec::from(&b"</"[..]);
-            pat.extend_from_slice(name.as_bytes());
-            let end = find_ci(b, i, &pat).unwrap_or(b.len());
-            let raw = &s[i..end];
-            match name.as_str() {
-                "style" => { if media_attr_ok(&attrs) { bd.dom.styles.push(String::from(raw)); } }
-                "title" => { if bd.dom.title.is_empty() { bd.dom.title = String::from(crate::html::decode(raw).trim()); } }
-                _ => {
-                    bd.open(name.clone(), attrs);
-                    let t = crate::html::decode(raw);
-                    bd.text(&t);
-                    bd.close("textarea", &[]);
+    let t = html5::parse_document(&s, html5::Options { scripting: true });
+    from_tree(&t)
+}
+
+/// Converte a árvore do `html5` (o DOM único) na árvore do desenho.
+pub fn from_tree(t: &html5::Tree) -> Dom {
+    let mut dom = Dom { nodes: alloc::vec![Node { kind: NodeKind::Document, parent: 0, children: Vec::new() }], styles: Vec::new(), sheets: Vec::new(), title: String::new(), base: None };
+    // (nó do html5, pai no Dom)
+    let mut st: Vec<(usize, usize)> = t.nodes[0].children.iter().rev().map(|&c| (c, 0)).collect();
+    while let Some((n, parent)) = st.pop() {
+        if dom.nodes.len() >= MAX_NODES { break; }
+        let kind = match &t.nodes[n].kind {
+            html5::Kind::Text(x) => NodeKind::Text(x.clone()),
+            html5::Kind::Element { ns, name, attrs } => {
+                let foreign = *ns != html5::Ns::Html;
+                let tag = name.as_str();
+                let pairs = || attrs.iter().filter(|a| a.prefix.is_none()).map(|a| (a.name.clone(), a.value.clone())).collect::<Vec<_>>();
+                if !foreign {
+                    match tag {
+                        "style" => { if media_attr_ok(&pairs()) && !in_template(t, n) { dom.styles.push(t_text(t, n)); } }
+                        "title" => { if dom.title.is_empty() && !in_template(t, n) { dom.title = String::from(t_text(t, n).trim()); } }
+                        "link" => {
+                            let a = pairs();
+                            let rel = a.iter().find(|(k, _)| k == "rel").map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
+                            if rel.split_whitespace().any(|r| r == "stylesheet") && !rel.contains("alternate") && media_attr_ok(&a) {
+                                if let Some((_, h)) = a.iter().find(|(k, _)| k == "href") { if !h.trim().is_empty() { dom.sheets.push(String::from(h.trim())); } }
+                            }
+                        }
+                        "base" => { if dom.base.is_none() { dom.base = pairs().into_iter().find(|(k, _)| k == "href").map(|(_, v)| v); } }
+                        _ => {}
+                    }
+                    if is_dropped(tag) { continue; }
+                } else if tag != "svg" {
+                    // MathML e o resto do SVG não se desenham (ainda); o `<svg>` fica como caixa
+                    continue;
                 }
+                NodeKind::Element { tag: String::from(tag), attrs: pairs() }
             }
-            i = b[end..].iter().position(|&c| c == b'>').map_or(b.len(), |e| end + e + 1);
-            text_start = i;
-            continue;
-        }
-        if name == "link" {
-            let rel = attrs.iter().find(|(k, _)| k == "rel").map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
-            if rel.split_whitespace().any(|r| r == "stylesheet") && media_attr_ok(&attrs) {
-                if let Some((_, h)) = attrs.iter().find(|(k, _)| k == "href") { if !h.trim().is_empty() { bd.dom.sheets.push(String::from(h.trim())); } }
-            }
-            continue;
-        }
-        if matches!(name.as_str(), "html" | "body") {
-            // atributos (class, style, bgcolor) vão para o elemento que já existe
-            let id = if name == "html" { 1 } else { 3 };
-            if let NodeKind::Element { attrs: a, .. } = &mut bd.dom.nodes[id].kind { for kv in attrs { if !a.iter().any(|(k, _)| *k == kv.0) { a.push(kv); } } }
-            continue;
-        }
-        if name == "head" { continue; }
-        if name == "base" {
-            if let Some((_, h)) = attrs.iter().find(|(k, _)| k == "href") { bd.dom.base = Some(h.clone()); }
-            continue;
-        }
-        bd.open(name, attrs);
+            _ => continue,
+        };
+        let id = dom.nodes.len();
+        let skip_kids = matches!(&kind, NodeKind::Element { tag, .. } if keeps_box(tag));
+        dom.nodes.push(Node { kind, parent, children: Vec::new() });
+        dom.nodes[parent].children.push(id);
+        if !skip_kids { for &c in t.nodes[n].children.iter().rev() { st.push((c, id)); } }
     }
-    if text_start < b.len() { let t = crate::html::decode(&s[text_start..]); bd.text(&t); }
-    bd.dom
+    dom
+}
+
+fn t_text(t: &html5::Tree, n: usize) -> String {
+    let mut out = String::new();
+    for &c in &t.nodes[n].children { if let html5::Kind::Text(x) = &t.nodes[c].kind { out.push_str(x); } }
+    out
+}
+fn in_template(t: &html5::Tree, mut n: usize) -> bool {
+    while let Some(p) = t.nodes[n].parent { if matches!(t.nodes[p].kind, html5::Kind::Fragment) { return true; } n = p; }
+    false
 }
 
 /// Só os endereços de `<link rel=stylesheet>` (para pedir as folhas logo que a página chega, sem montar a árvore).

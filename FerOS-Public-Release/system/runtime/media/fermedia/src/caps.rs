@@ -25,7 +25,8 @@ impl Codec {
         Some(match s { "H.264" => Codec::H264, "VP8" => Codec::Vp8, "VP9" => Codec::Vp9, "HEVC" | "H.265" => Codec::Hevc, "AV1" => Codec::Av1, _ => return None })
     }
     /// Existe decodificador por software no Fer?
-    pub fn has_software(self) -> bool { !matches!(self, Codec::Hevc) }
+    /// C27.6: agora todos (o HEVC ganhou a reserva em software, `third_party/filmcraft-hevc`).
+    pub fn has_software(self) -> bool { matches!(self, Codec::H264 | Codec::Vp8 | Codec::Vp9 | Codec::Hevc | Codec::Av1) }
 }
 
 /// O que se sabe do fluxo antes de decodificar (do contêiner e dos parâmetros: SPS, cabeçalho VP9, etc.).
@@ -91,6 +92,9 @@ pub const BACKEND_C3126: Backend = Backend { h264: true, vp8: false, vp9: false,
 /// C3.127: + o programa HCP do VP9 perfil 0. VP9 10 bits (P010), HEVC (HCP) e VP8 (MFX) vêm depois.
 pub const BACKEND_C3127: Backend = Backend { h264: true, vp8: false, vp9: true, vp9_10bit: false, hevc: false };
 
+/// C27.6: + o programa HCP do HEVC (Main e Main 10) e o VP9 de 10 bits (perfil 2), com superfícies P010.
+pub const BACKEND_C276: Backend = Backend { hevc: true, vp9_10bit: true, ..BACKEND_C3127 };
+
 /// Estado do motor de hardware no `media-svc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HwState {
@@ -111,7 +115,7 @@ pub enum Engine { Gpu, Cpu }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Route {
-    /// `None` = não dá para tocar (HEVC sem GPU, perfil fora de tudo).
+    /// `None` = não dá para tocar (nenhum motor faz).
     pub engine: Option<Engine>,
     pub why: &'static str,
 }
@@ -149,7 +153,7 @@ pub fn route(i: &StreamInfo, hw: Option<&HwCaps>, state: HwState, backend: Backe
     let cpu = |why: &'static str| -> Route {
         if i.codec.has_software() { Route { engine: Some(Engine::Cpu), why } } else { Route { engine: None, why } }
     };
-    let Some(c) = hw else { return cpu(if i.codec == Codec::Hevc { "HEVC só toca pela GPU Intel (não há decodificador HEVC por software)" } else { "sem GPU Intel conhecida: decodificação por software" }) };
+    let Some(c) = hw else { return cpu("sem GPU Intel conhecida: decodificação por software") };
     if let Err(why) = silicon_ok(i, c) { return cpu(why); }
     let programmed = match i.codec { Codec::H264 => backend.h264, Codec::Vp8 => backend.vp8, Codec::Vp9 => backend.vp9 && (i.bit_depth == 8 || backend.vp9_10bit), Codec::Hevc => backend.hevc, Codec::Av1 => false };
     if !programmed {
@@ -157,7 +161,7 @@ pub fn route(i: &StreamInfo, hw: Option<&HwCaps>, state: HwState, backend: Backe
             Codec::Vp8 => "VP8: a GPU suporta; o programa MFX do VP8 ainda não está no FerMedia (software por enquanto)",
             Codec::Vp9 if backend.vp9 => "VP9 10 bits: a GPU suporta; o FerMedia ainda não tem superfícies P010 (software por enquanto)",
             Codec::Vp9 => "VP9: a GPU suporta este perfil; o programa HCP do VP9 ainda não está no FerMedia (software por enquanto)",
-            Codec::Hevc => "HEVC: a GPU suporta; o programa HCP do HEVC ainda não está no FerMedia e não há HEVC por software",
+            Codec::Hevc => "HEVC: a GPU suporta; o programa HCP do HEVC não está ligado (software)",
             _ => "software",
         });
     }
@@ -208,11 +212,17 @@ mod tests {
         let p2 = route(&vp9(2, 10), Some(&c), HwState::Ready, BACKEND_C3127);
         assert_eq!(p2.engine, Some(Engine::Cpu));
         assert!(p2.why.contains("P010"));
-        // HEVC: sem software; com hardware programado, GPU
+        // HEVC: com hardware programado, GPU; senão (C27.6) o software
         let hevc = StreamInfo { profile: 1, ..StreamInfo::simple(Codec::Hevc, 1920, 1080) };
         assert_eq!(route(&hevc, Some(&c), HwState::Ready, all).engine, Some(Engine::Gpu));
-        assert_eq!(route(&hevc, Some(&c), HwState::Ready, BACKEND_C3126).engine, None);
-        assert_eq!(route(&hevc, None, HwState::Absent, all).engine, None, "sem GPU não há HEVC");
+        assert_eq!(route(&hevc, Some(&c), HwState::Ready, BACKEND_C3126).engine, Some(Engine::Cpu));
+        assert_eq!(route(&hevc, None, HwState::Absent, all).engine, Some(Engine::Cpu), "sem GPU, por software");
+        assert_eq!(route(&hevc, Some(&c), HwState::Ready, BACKEND_C276).engine, Some(Engine::Gpu));
+        assert_eq!(route(&StreamInfo { profile: 2, bit_depth: 10, ..hevc }, Some(&c), HwState::Cold, BACKEND_C276).engine, Some(Engine::Gpu), "Main 10");
+        assert_eq!(route(&StreamInfo { profile: 4, ..hevc }, Some(&c), HwState::Ready, BACKEND_C276).engine, Some(Engine::Cpu), "extensões: software, que recusa com o motivo");
+        assert_eq!(route(&vp9(0, 8), Some(&c), HwState::Ready, BACKEND_C276).engine, Some(Engine::Gpu));
+        assert_eq!(route(&vp9(2, 10), Some(&c), HwState::Ready, BACKEND_C276).engine, Some(Engine::Gpu));
+        assert_eq!(route(&vp9(2, 12), Some(&c), HwState::Ready, BACKEND_C276).engine, Some(Engine::Cpu));
         // AV1: sempre CPU
         let av1 = StreamInfo::simple(Codec::Av1, 1920, 1080);
         assert_eq!(route(&av1, Some(&c), HwState::Ready, all).engine, Some(Engine::Cpu));

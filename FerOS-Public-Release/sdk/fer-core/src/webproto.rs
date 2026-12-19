@@ -35,6 +35,12 @@ pub const EV_VIDS_STEP: u8 = 2;
 pub const EV_VIDS_FAV: u8 = 3;
 /// Vídeos: a interface começou a tocar um vídeo (para os vistos recentemente).
 pub const EV_VIDS_PLAYED: u8 = 4;
+/// C27.5: um arquivo mudou (excluído): o Vídeos varre de novo.
+pub const EV_VIDS_RESCAN: u8 = 5;
+/// C27.5: há algo novo copiado em outro app: o Arquivos pega com `CTL_CLIP_TAKE`.
+pub const EV_CLIP: u8 = 6;
+/// C32: o estilo do sistema (`arg` = `theme::FER` ou `theme::FERSTYLE`): o app separado troca e redesenha tudo.
+pub const EV_STYLE: u8 = 7;
 
 pub const K_FRAME: u16 = 0xA180;
 pub const K_PONG: u16 = 0xA181;

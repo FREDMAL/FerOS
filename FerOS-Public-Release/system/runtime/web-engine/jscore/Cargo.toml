@@ -7,3 +7,4 @@ description = "Motor JavaScript do navegador do Fer (léxico, parser, interpreta
 
 [dependencies]
 libm = "0.2"
+html5 = { path = "../html5" }

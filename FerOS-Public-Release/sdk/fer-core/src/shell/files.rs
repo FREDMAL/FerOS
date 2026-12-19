@@ -11,6 +11,7 @@ use crate::fileicons::{self, Icon};
 
 
 mod ops;
+pub(super) use ops::{checkbox, LONG_PRESS};
 
 /// Uma entrada de diretório (já decodificada pelo laço principal).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,8 @@ pub(super) struct FilesState {
     /// C3.185, lado do app: arquivos a abrir nos apps da interface (Texto, Imagens, Música, Vídeos) e o atalho das
     /// Configurações.
     pub open_out: Vec<crate::filesproto::Op>,
+    /// C27.5: caminhos copiados em outro app (um por linha), esperando o Arquivos separado pegar.
+    pub clip_in: String,
 }
 
 /// Lado (px) das miniaturas guardadas e quantas ficam em memória.
@@ -110,7 +113,7 @@ impl FilesState {
     }
 
     pub fn new() -> FilesState {
-        FilesState { tabs: alloc::vec![Tab::new(1, "/")], cur: 0, next_id: 2, want: Vec::new(), create: None, scroll0: 0.0, side_scroll: 0.0, side0: 0.0, places: Vec::new(), usb: Vec::new(), eject_want: None, started: false, ops: ops::Ops::default(), thumbs: Vec::new(), remote: Default::default(), open_out: Vec::new() }
+        FilesState { tabs: alloc::vec![Tab::new(1, "/")], cur: 0, next_id: 2, want: Vec::new(), create: None, scroll0: 0.0, side_scroll: 0.0, side0: 0.0, places: Vec::new(), usb: Vec::new(), eject_want: None, started: false, ops: ops::Ops::default(), thumbs: Vec::new(), remote: Default::default(), open_out: Vec::new(), clip_in: String::new() }
     }
     pub(super) fn tab(&self) -> &Tab { &self.tabs[self.cur] }
     /// Nada para cancelar com Esc (menu, arrasto, seleção de vários).
@@ -657,7 +660,7 @@ impl Shell {
     pub(super) fn files_drag(&mut self, x: f32, y: f32) {
         if self.files_remote() { self.files_pointer(x, y, true, false); return; }
         if self.files_move(x, y) { return; }
-        if (y - self.start.1).abs() < TAP_SLOP { return; }
+        if (y - self.start.1).abs() < TAP_SLOP * self.u.max(1.0) { return; }
         let u = self.u;
         let body = win::body_rect(self.w as f32, self.h as f32, u);
         let l = layout(&mut self.fonts, u, body, &self.files);
@@ -1238,7 +1241,7 @@ mod tests {
         let i = m.acts.iter().position(|a| *a == act).unwrap_or_else(|| panic!("sem {:?} em {:?}", act, m.acts));
         (rows[i].cx(), rows[i].cy())
     }
-    /// Toca uma ação do menu. C20: segurar um item agora só o marca; o menu do item vem do "Mais" da barra de seleção.
+    /// Toca uma ação do menu. C27.5: segurar um item já o abre; em seleção, sem menu, vem do "Mais" da barra.
     fn press_menu(s: &mut Shell, act: ops::Act) {
         if s.files.ops.menu.is_none() && s.files.ops.multi { bar(s, ops::BarAct::More); }
         let (x, y) = menu_row(s, act);
@@ -1269,17 +1272,28 @@ mod tests {
         assert!(s.files.ops.held.as_ref().unwrap().picked, "segurou 0,45 s");
         assert!(s.take_sounds().contains(&Sound::ToggleOn), "feedback sonoro ao pegar");
         s.pointer_up(x, y);
-        assert!(s.files.ops.menu.is_none(), "C20: segurar um item nao abre menu");
         assert!(s.files.ops.multi && s.files.ops.marks == ["zeta.txt"], "o item fica marcado");
+        // C27.5: e o menu abre ali mesmo, com copiar e selecionar tudo
+        let acts = s.files.ops.menu.as_ref().expect("segurar abre o menu").acts.clone();
+        assert_eq!(acts, [ops::Act::Open, ops::Act::Copy, ops::Act::Cut, ops::Act::SelectAll, ops::Act::Delete]);
+        let (pn, _) = ops::menu_geom(s.u, win::body_rect(s.w as f32, s.h as f32, s.u), s.files.ops.menu.as_ref().unwrap());
+        tap(&mut s, if pn.x > 60.0 { pn.x - 20.0 } else { pn.x + pn.w + 20.0 }, pn.y + 5.0);
+        assert!(s.files.ops.menu.is_none() && s.files.ops.marks == ["zeta.txt"], "tocar fora so fecha o menu");
         let l = lay(&mut s);
         let acts: Vec<ops::BarAct> = l.bar.iter().map(|b| b.1).collect();
         assert_eq!(acts, ops::BAR, "barra com fechar, selecionar tudo, copiar, recortar, excluir e mais");
         s.render();
-        // segurar outro marca mais um; segurar de novo um marcado desmarca
+        // segurar outro marca mais um, e o menu vale para os dois; segurar um marcado abre o menu sem desmarcar
         let (x2, y2) = cell_xy(&mut s, "alfa.bin");
-        hold(&mut s, x2, y2); s.pointer_up(x2, y2);
-        assert_eq!(s.files.ops.marks.len(), 2);
-        hold(&mut s, x2, y2); s.pointer_up(x2, y2);
+        for _ in 0..2 {
+            hold(&mut s, x2, y2); s.pointer_up(x2, y2);
+            assert_eq!(s.files.ops.marks.len(), 2);
+            let acts = s.files.ops.menu.as_ref().unwrap().acts.clone();
+            assert!(!acts.contains(&ops::Act::Open) && acts.contains(&ops::Act::SelectAll), "{acts:?}");
+            s.key(Key::Escape);
+        }
+        // o quadradinho: um toque desmarca
+        tap(&mut s, x2, y2);
         assert_eq!(s.files.ops.marks, ["zeta.txt"]);
         // o "Mais" abre o menu do item (Abrir, Copiar, Recortar, Excluir)
         bar(&mut s, ops::BarAct::More);
@@ -1297,7 +1311,7 @@ mod tests {
         let mut s = ready("/usb/PEN", &mut v);
         let (x, y) = cell_xy(&mut s, "b.png");
         hold(&mut s, x, y); s.pointer_up(x, y);
-        bar(&mut s, ops::BarAct::All);
+        press_menu(&mut s, ops::Act::SelectAll); // C27.5: direto do menu de segurar
         assert_eq!(s.files.ops.marks.len(), 3, "a pasta inteira: {:?}", s.files.ops.marks);
         s.render();
         let l = lay(&mut s);
@@ -1315,6 +1329,7 @@ mod tests {
         s.files.go("/usb/PEN"); serve(&mut s, &mut v); s.render();
         let (x, y) = cell_xy(&mut s, "b.png");
         hold(&mut s, x, y); s.pointer_up(x, y);
+        s.key(Key::Escape);
         bar(&mut s, ops::BarAct::All);
         bar(&mut s, ops::BarAct::All);
         assert!(!s.files.ops.multi && s.files.ops.marks.is_empty());
@@ -1487,7 +1502,8 @@ mod tests {
         let mut v = world();
         let mut s = ready("/usb/PEN", &mut v);
         let (x, y) = cell_xy(&mut s, "b.png");
-        hold(&mut s, x, y); s.pointer_up(x, y); // C20: segurar ja marca
+        hold(&mut s, x, y); s.pointer_up(x, y); // segurar ja marca (e abre o menu)
+        s.key(Key::Escape);
         assert!(s.files.ops.multi && s.files.ops.marks == ["b.png"]);
         let (x2, y2) = cell_xy(&mut s, "foto 1.jpg");
         tap(&mut s, x2, y2);
@@ -1508,6 +1524,8 @@ mod tests {
         let mut s2 = ready("/usb/PEN", &mut v);
         let (x, y) = cell_xy(&mut s2, "b.png");
         hold(&mut s2, x, y); s2.pointer_up(x, y);
+        s2.key(Key::Escape); // fecha o menu
+        assert!(s2.files.ops.multi);
         s2.key(Key::Escape);
         assert!(!s2.files.ops.multi && s2.foreground() == Some(AppId::Files));
         s2.key(Key::Escape);
@@ -1658,7 +1676,6 @@ mod tests {
         let mut s = ready("/", &mut v);
         let (x, y) = cell_xy(&mut s, "zeta.txt");
         hold(&mut s, x, y); s.pointer_up(x, y);
-        bar(&mut s, ops::BarAct::More);
         assert!(s.files.ops.menu.is_some());
         s.key(Key::Escape); // fecha o menu primeiro
         assert!(s.files.ops.menu.is_none() && s.foreground() == Some(AppId::Files));

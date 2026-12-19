@@ -60,6 +60,9 @@ pub fn extrapolate(clock_s: f64, at_us: u64, now_us: u64, moving: bool, max_extr
     clock_s + now_us.saturating_sub(at_us).min(max_extra_us) as f64 / 1e6
 }
 
+/// C27.5: segundos → unidades da faixa, arredondando (o inverso exato de `pts / escala`).
+pub fn to_ticks(secs: f64, timescale: u64) -> i64 { (secs.max(0.0) * timescale as f64 + 0.5) as i64 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +97,19 @@ mod tests {
         assert_eq!(extrapolate(10.0, 1_000_000, 1_050_000, true, 300_000), 10.05);
         assert_eq!(extrapolate(10.0, 1_000_000, 9_000_000, true, 300_000), 10.3, "no maximo 300 ms a frente");
         assert_eq!(extrapolate(10.0, 1_000_000, 1_050_000, false, 300_000), 10.0);
+    }
+
+    #[test]
+    fn c275_o_tempo_de_um_quadro_volta_exatamente_para_ele() {
+        let mut truncava = 0;
+        for ts in [600u64, 12_800, 15_360, 24_000, 30_000, 48_000, 90_000, 1_000_000_000] {
+            for k in 0..20_000u64 {
+                let pts = k * 1001 * ts / 24_000;
+                let secs = pts as f64 / ts as f64;
+                assert_eq!(to_ticks(secs, ts), pts as i64, "{ts} {k}");
+                if (secs * ts as f64) as i64 != pts as i64 { truncava += 1; }
+            }
+        }
+        assert!(truncava > 0, "a conta antiga errava por 1 em alguns quadros (o salto voltava um grupo inteiro)");
     }
 }

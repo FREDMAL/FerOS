@@ -6,6 +6,7 @@ license = "MIT"
 description = "Logica pura da rede do Fer (URL, cabecalho HTTP, protocolo IPC browser<->net-svc), testada no host"
 
 [dependencies]
+html5 = { path = "../web-engine/html5" }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 zune-core = { version = "0.4", default-features = false }
 zune-jpeg = { version = "0.4", default-features = false }

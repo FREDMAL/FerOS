@@ -62,6 +62,11 @@ pub struct Reading {
     pub full: u32,
     pub design: u32,
     pub count: u8,
+    /// C25: capacidades em mAh (corrente) em vez de mWh (energia); a taxa então é em mA.
+    pub unit_mah: bool,
+    /// C25: tensão de projeto (mV, 0 = desconhecida) e ciclos de carga (`_BIX`; `None` = o firmware não informa).
+    pub design_mv: u32,
+    pub cycles: Option<u32>,
 }
 
 impl Reading {
@@ -71,8 +76,38 @@ impl Reading {
 }
 
 /// Capacidades de projeto e da ultima carga cheia (`_BIX`/`_BIF`). 0 = desconhecida.
+/// C25: mais a unidade (mAh ou mWh), a tensao de projeto e os ciclos de carga (so no `_BIX`).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Info { pub design: u32, pub full: u32 }
+pub struct Info { pub design: u32, pub full: u32, pub unit_mah: bool, pub design_mv: u32, pub cycles: Option<u32> }
+
+impl Info {
+    /// Do pacote `_BIX` (`bix = true`) ou `_BIF`, ja como inteiros (textos viram 0). Funcao pura.
+    pub fn parse(v: &[u64], bix: bool) -> Option<Info> {
+        let o = bix as usize; // o `_BIX` tem a revisao na frente
+        if v.len() < 3 + o { return None; }
+        let cycles = if bix && v.len() > 8 && v[8] < UNKNOWN { Some(v[8] as u32) } else { None };
+        Some(Info { design: known(v[1 + o]).unwrap_or(0), full: known(v[2 + o]).unwrap_or(0), unit_mah: v[o] == 1, design_mv: v.get(4 + o).and_then(|&x| known(x)).unwrap_or(0), cycles })
+    }
+}
+
+impl Reading {
+    /// C25: saude da bateria (%): carga cheia de agora sobre a de projeto. `None` sem as duas.
+    pub fn health_pct(&self) -> Option<u32> {
+        if self.design == 0 || self.full == 0 || self.full >= UNKNOWN as u32 { return None; }
+        Some(((self.full as u64 * 100 + self.design as u64 / 2) / self.design as u64).min(120) as u32)
+    }
+    /// C25: potencia (mW) que entra ou sai agora. Em mAh a taxa e corrente: multiplica pela tensao.
+    pub fn power_mw(&self) -> Option<u32> {
+        if self.rate == 0 || self.rate >= UNKNOWN as u32 { return None; }
+        if self.unit_mah { if self.volt_mv == 0 { None } else { Some((self.rate as u64 * self.volt_mv as u64 / 1000) as u32) } } else { Some(self.rate) }
+    }
+    /// C25: capacidade em mWh (converte mAh pela tensao de projeto ou a atual).
+    pub fn to_mwh(&self, cap: u32) -> u32 {
+        if !self.unit_mah { return cap; }
+        let mv = if self.design_mv != 0 { self.design_mv } else { self.volt_mv };
+        (cap as u64 * mv as u64 / 1000) as u32
+    }
+}
 
 /// Pacote `_BST`: estado (bit0 descarregando, bit1 carregando, bit2 critico), taxa, capacidade restante, tensao (mV).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -92,6 +127,7 @@ impl Bst {
 /// Baterias com dado invalido sao ignoradas; se nenhuma sobra, devolve o motivo da primeira.
 pub fn evaluate(units: &[(Info, Bst)], ac: Option<bool>) -> Result<Reading, &'static str> {
     let (mut rem, mut full, mut design, mut flags, mut rate, mut volt, mut n) = (0u64, 0u64, 0u64, 0u32, 0u64, 0u32, 0u8);
+    let (mut unit_mah, mut design_mv, mut cycles) = (false, 0u32, None::<u32>);
     let mut why = "sem bateria";
     for (info, b) in units {
         let Some(f) = known(info.full as u64).or(known(info.design as u64)) else { if n == 0 { why = "capacidade desconhecida" } continue };
@@ -100,13 +136,17 @@ pub fn evaluate(units: &[(Info, Bst)], ac: Option<bool>) -> Result<Reading, &'st
         if b.remaining as u64 > 2 * f as u64 { if n == 0 { why = "restante maior que o dobro da capacidade" } continue; }
         rem += b.remaining as u64;
         full += f as u64;
-        design += known(info.design as u64).unwrap_or(f) as u64;
+        // C25: projeto desconhecido fica 0 (a saude some), em vez de valer a carga cheia (saude falsa de 100%)
+        design += known(info.design as u64).unwrap_or(0) as u64;
         flags |= b.state;
         if b.rate != UNKNOWN as u32 {
             // algumas placas informam a taxa de descarga como inteiro negativo de 32 bits
             rate += if b.rate & 0x8000_0000 != 0 { (!b.rate).wrapping_add(1) as u64 } else { b.rate as u64 };
         }
         if n == 0 || (b.volt != UNKNOWN as u32 && b.volt != 0) { volt = if b.volt == UNKNOWN as u32 { 0 } else { b.volt }; }
+        if n == 0 { unit_mah = info.unit_mah; design_mv = info.design_mv; }
+        // varias baterias: os ciclos que contam sao os da mais gasta
+        if let Some(c) = info.cycles { cycles = Some(cycles.map_or(c, |x: u32| x.max(c))); }
         n += 1;
     }
     if n == 0 { return Err(why); }
@@ -123,7 +163,7 @@ pub fn evaluate(units: &[(Info, Bst)], ac: Option<bool>) -> Result<Reading, &'st
         PowerState::Charging if rate > 0 && full > rem => Some((full - rem) * 60 / rate),
         _ => None,
     }.filter(|&m| m <= 48 * 60).map(|m| m as u32);
-    Ok(Reading { pct, state, ac, critical: flags & 4 != 0, minutes, volt_mv: volt, rate: rate.min(UNKNOWN) as u32, remaining: rem.min(UNKNOWN) as u32, full: full.min(UNKNOWN) as u32, design: design.min(UNKNOWN) as u32, count: n })
+    Ok(Reading { pct, state, ac, critical: flags & 4 != 0, minutes, volt_mv: volt, rate: rate.min(UNKNOWN) as u32, remaining: rem.min(UNKNOWN) as u32, full: full.min(UNKNOWN) as u32, design: design.min(UNKNOWN) as u32, count: n, unit_mah, design_mv, cycles })
 }
 
 /// Tira o ruido do percentual: descarregando o valor nao sobe, carregando nao desce, a menos que a diferenca seja de 3 pontos ou mais
@@ -176,6 +216,8 @@ pub struct BatteryDriver<H: Hw> {
     reg_trace: String,
     bst_trace: String,
     ec_path: String,
+    /// C25: (modelo, fabricante, quimica) da primeira bateria, como o firmware escreve (vazio = nao informado).
+    pub names: (String, String, String),
 }
 
 impl<H: Hw> BatteryDriver<H> {
@@ -196,6 +238,13 @@ impl<H: Hw> BatteryDriver<H> {
             Err(_) => Err("fluxo inesperado".into()),
         }
     }
+    fn pkg_vals(&mut self, path: &str) -> Result<Vec<Val>, String> {
+        match self.call(path, &[])? {
+            Val::Pkg(p) => Ok(p.borrow().clone()),
+            _ => Err("nao devolveu pacote".into()),
+        }
+    }
+    fn ints(&self, v: &[Val]) -> Vec<u64> { v.iter().map(|x| self.it.int(x)).collect() }
     fn pkg_ints(&mut self, path: &str) -> Result<Vec<u64>, String> {
         match self.call(path, &[])? {
             Val::Pkg(p) => { let v: Vec<Val> = p.borrow().clone(); Ok(v.iter().map(|x| self.it.int(x)).collect()) }
@@ -216,7 +265,7 @@ impl<H: Hw> BatteryDriver<H> {
         let mut it = Interp::new(EcHost::new(hw));
         for t in tables { it.load(t); }
         let mut d = BatteryDriver { it, bats: Vec::new(), ac_node: None, ac: None, units: Vec::new(), reading: None, fails: 0, last_err: String::new(), next_ac: 0, next_bst: 0, next_info: 0,
-            pending: Vec::new(), log: Vec::new(), ev: Vec::new(), ready: false, polls: 0, ec_dumps: Vec::new(), dump2_at: 0, reg_trace: String::new(), bst_trace: String::new(), ec_path: String::new() };
+            pending: Vec::new(), log: Vec::new(), ev: Vec::new(), ready: false, polls: 0, ec_dumps: Vec::new(), dump2_at: 0, reg_trace: String::new(), bst_trace: String::new(), ec_path: String::new(), names: Default::default() };
         let (nodes, errs) = (d.it.node_count(), d.it.errors.len());
         d.say(format!("AML: {} nos, {} erros de carga", nodes, errs));
         for (p, a) in [("\\_PIC", &[1u64][..]), ("\\_SB._INI", &[][..])] {
@@ -286,22 +335,27 @@ impl<H: Hw> BatteryDriver<H> {
 
     fn read_info(&mut self, i: usize, log: bool) {
         let p = self.bats[i].path.clone();
-        let r = match self.pkg_ints(&format!("{}._BIX", p)) {
-            Ok(v) if v.len() > 3 => Some((known(v[2]).unwrap_or(0), known(v[3]).unwrap_or(0), v)),
+        let r = match self.pkg_vals(&format!("{}._BIX", p)) {
+            Ok(v) if v.len() > 3 => Info::parse(&self.ints(&v), true).map(|inf| (inf, v, true)),
             bix => {
                 if let Err(e) = &bix { if log && e != "nao existe" { self.say(format!("_BIX erro: {}", e)); } }
-                match self.pkg_ints(&format!("{}._BIF", p)) {
-                    Ok(v) if v.len() > 2 => Some((known(v[1]).unwrap_or(0), known(v[2]).unwrap_or(0), v)),
+                match self.pkg_vals(&format!("{}._BIF", p)) {
+                    Ok(v) if v.len() > 2 => Info::parse(&self.ints(&v), false).map(|inf| (inf, v, false)),
                     Ok(_) => { if log { self.say("_BIF curto".into()); } None }
                     Err(e) => { if log { self.say(format!("_BIF erro: {}", e)); } None }
                 }
             }
         };
-        if let Some((design, full, mut raw)) = r {
-            raw.truncate(8);
+        if let Some((info, vals, bix)) = r {
+            // C25: textos do pacote: modelo, numero de serie (nao guardado), quimica e fabricante
+            let o = bix as usize * 7;
+            let txt = |k: usize| vals.get(k + o).and_then(|v| match v { Val::Str(s) => Some(s.trim().chars().take(40).collect::<String>()), _ => None }).unwrap_or_default();
+            if i == 0 { self.names = (txt(9), txt(12), txt(11)); }
+            let mut raw = self.ints(&vals);
+            raw.truncate(9);
             let b = &mut self.bats[i];
-            b.info = Info { design, full };
-            b.info_ok = design != 0 || full != 0;
+            b.info = info;
+            b.info_ok = info.design != 0 || info.full != 0;
             b.raw_info = raw;
         }
     }

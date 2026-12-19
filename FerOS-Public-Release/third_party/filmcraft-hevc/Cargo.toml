@@ -1,0 +1,30 @@
+# Cópia adaptada para o Fer (sem std, um fio só) do decodificador do crate filmcraft-hevc 0.9.0
+# (decodificador H.265 "clean-room" da ITU-T H.265: Main e Main 10, 4:2:0), licença MIT OR Apache-2.0.
+# Mudanças (C27.6): #![no_std] + alloc quando sem a feature "std"; rayon retirado (o caminho de um fio do original);
+# thiserror trocado por Display escrito à mão; Mutex/OnceLock de um fio só (src/sync.rs); sem catch_unwind (no Fer um
+# panic derruba só o serviço de mídia, que o kernel religa); `params`/`slice`/`dpb` públicos alimentam o caminho da GPU.
+# Algoritmo inalterado. Os testes do original que precisam de ffmpeg (conformidade e sintéticos)
+# ficaram de fora; os do Fer estão em mp3core.
+[package]
+name = "filmcraft-hevc"
+version = "0.9.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+name = "filmcraft_hevc"
+path = "src/lib.rs"
+
+[features]
+std = []
+
+[dependencies]
+filmcraft-bitstream = { path = "../filmcraft-bitstream" }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }
+unsafe_code = "deny"

@@ -25,7 +25,7 @@ checks = {
     "GUI copia o pedido antes de ler e confere a superficie com o kernel": "let copy: Vec<u8> = mb[..n].into();" in host and "sys::app_surface_validate(pid, s.va, total)" in host,
     "GUI: so arquivos abertos pelo processo; no maximo 16; fecha o que ficou": "if !self.handles.contains(&h) => reply(-fp::EBADF" in host and "const MAX_OPEN: usize = 16;" in host and "for h in files_host.take_orphans() { usb.u_close(h); }" in gui,
     "pedido de pendrive vira tarefa de USB (a tela nao para)": ("FilesFs { seq: u32, open: bool }" in jobs or "FilesFs { seq: u32, open: bool, host: u8, gen: u32 }" in jobs) and ("jobs::Tag::FilesFs { seq, open }" in gui or "jobs::Tag::FilesFs { seq, open, host, gen }" in gui) and "fileshost::run_usb(" in gui,
-    "GUI lanca (modulo files ou /apps/files-app.fer) sem tela/toque/PCI/DMA e volta ao de dentro": "const FILES_CAPS: u32 = 1 | 2 | (1 << 10);" in gui and "app_manager.launch(PROG_FILES, FILES_CAPS, mask)" in gui and "shell.files_reopen_inside();" in gui and "/downloads/arquivos.cfg" in gui,
+    "GUI lanca (modulo files ou /apps/files-app.fer) sem tela/toque/PCI/DMA e volta ao de dentro": "const FILES_CAPS: u32 = 1 | 2 | (1 << 10);" in gui and "app_manager.launch(PROG_FILES, FILES_CAPS, mask)" in gui and "shell.files_reopen_inside();" in gui and "fer_rt::paths::ARQUIVOS" in gui,
     "ejetar recusado durante uma copia do processo": "shell.fs_busy() || files_host.copying()" in gui,
     "kernel: programa 20 do modulo files": "pub const PROG_FILES: u32 = 20;" in kern and '"files", MAX_MODULE' in kmain and grub.count("module2 /boot/files.nximg files") >= 6,
     "build e ISO levam o Arquivos": "-p files-app" in build and "build/files.nximg" in build and "build/files.nximg" in iso and '"apps/files"' in ws,

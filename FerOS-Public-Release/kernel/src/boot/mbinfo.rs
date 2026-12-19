@@ -131,6 +131,17 @@ pub fn for_each_module<'a>(info: &'a [u8], mut f: impl FnMut(Module<'a>)) {
     });
 }
 
+/// C22.8: nome do carregador (tag 2: "GRUB 2.x", "FerOS UEFI (C22.8)").
+pub fn loader_name(info: &[u8]) -> Option<&str> {
+    let mut out = None;
+    for_each_tag(info, |kind, body| {
+        if kind != 2 || out.is_some() { return; }
+        let end = body.iter().position(|&c| c == 0).unwrap_or(body.len());
+        out = core::str::from_utf8(&body[..end]).ok();
+    });
+    out
+}
+
 /// C17: a linha de comando inteira do kernel (vazia se o GRUB nao mandou).
 pub fn cmdline<'a>(info: &'a [u8]) -> &'a str {
     let mut out: &'a str = "";

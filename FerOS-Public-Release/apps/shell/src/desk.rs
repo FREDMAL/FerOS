@@ -30,6 +30,9 @@ pub struct DeskClient {
     fmt: (u8, u8, u8, u32),
     last_alive: u64,
     pub frames_damaged: u64,
+    /// C22.8: quadros com dano por retângulo e pixels de dano somados (para o teste do compositor).
+    pub rect_frames: u64,
+    pub damage_px: u64,
     /// C18: mensagens que nao couberam na porta do servidor (ela estava cheia): vao na proxima volta. A interface nunca
     /// espera o servidor (antes cada movimento do ponteiro podia esperar ate 20 ms pela porta).
     outbox: alloc::collections::VecDeque<ToServer>,
@@ -63,7 +66,7 @@ impl DeskClient {
             }
         };
         let map = Area::clone_from("fer:gui:mapa", map_id, kk::B_READ_AREA).map_err(|e| alloc::format!("mapa: {:?}", e))?;
-        let mut d = DeskClient { server, _reply: reply, layer, map, geom, router: Router::default(), snap: Snapshot::default(), overlay: None, fmt, last_alive: 0, frames_damaged: 0, outbox: Default::default(), dropped: 0 };
+        let mut d = DeskClient { server, _reply: reply, layer, map, geom, router: Router::default(), snap: Snapshot::default(), overlay: None, fmt, last_alive: 0, frames_damaged: 0, rect_frames: 0, damage_px: 0, outbox: Default::default(), dropped: 0 };
         d.refresh();
         Ok(d)
     }
@@ -119,6 +122,17 @@ impl DeskClient {
         self.snap = m.read_retry();
     }
     pub fn overlay_covered(&self) -> bool { self.snap.overlay_covered() }
+    /// C22.8: o servidor está sem janelas de aplicativo: a GUI apresenta direto na tela (sem a cópia da camada).
+    pub fn direct(&self) -> bool { self.snap.direct() }
+    /// C22.8: só o retângulo que mudou na camada.
+    pub fn damage_rect(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        if x1 <= x0 || y1 <= y0 { return; }
+        self.frames_damaged += 1;
+        self.rect_frames += 1;
+        self.damage_px += ((x1 - x0) * (y1 - y0)) as u64;
+        let c = |v: usize| v.min(u16::MAX as usize) as u16;
+        self.send(ToServer::DesktopDamageRect { x0: c(x0), y0: c(y0), x1: c(x1), y1: c(y1) });
+    }
 
     /// Ponteiro em coordenadas da tela. `true` = foi para o servidor (o shell não vê este evento).
     pub fn route_pointer(&mut self, x: f32, y: f32, buttons: u8) -> bool {

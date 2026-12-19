@@ -208,8 +208,41 @@ pub mod nr {
     /// supervisores recriarem serviços que caíram. Precisa de CAP_SPAWN.
     pub const SYS_PROC_STATUS: u64 = 89;
 
+    /// C22.9: cpu_stats(buf[128]) -> 0. Diagnóstico do processador para o Monitor, sem capability (só leitura):
+    /// `flags u32 | base_mhz u32 | max_mhz u32 | cur_mhz u32 | therm u64 | pkg_therm u64 | tsc u64 | cpus u32 | modo u32 |
+    /// ocioso[8] u64 (TSC no hlt, por processador) | pedido u64 | smp u32 (motivo, MADT, pedidos, APIC id) | 0 u32`.
+    pub const SYS_CPU_STATS: u64 = 90;
+    /// C22.9: proc_cpu(buf, len) -> n. Tempo de processador de cada processo vivo, sem capability (só leitura): `n`
+    /// entradas de 32 bytes `pid u32 | 0 u32 | µs u64 | nome[16]`.
+    pub const SYS_PROC_CPU: u64 = 91;
+    /// C22.9: pci_hda_snoop(bdf) -> tcsel_antigo | devc_antigo << 8. Exige CAP_PCI; só controladores HD Audio Intel da
+    /// lista com DMA. Zera os bits 2:0 do TCSEL (0x44) e o "no snoop" (bit 11 do DEVC, 0x78), como o Linux: som sem
+    /// chiado nem estalos de memória lida fora do cache.
+    pub const SYS_PCI_HDA_SNOOP: u64 = 92;
+
+    /// C22.9: cpu_idle(buf: *mut [u8; 80]) -> 0. O repouso dos processadores: modo (hlt/MWAIT), dica, flags, tabela
+    /// do CPUID.05H:EDX, TSC e a residência do pacote em C2/C3/C6/C7/C8/C9/C10 (ciclos do TSC; 0 = sem o contador).
+    pub const SYS_CPU_IDLE: u64 = 93;
+
+    /// C25: power_hint(h) -> dica anterior. Com `h = u64::MAX` só lê (qualquer processo; os serviços leem a cada volta
+    /// para dormir mais com a tela apagada). Trocar exige CAP_POWER (a interface). Bits: 0 tela apagada, 1 na bateria,
+    /// 5:4 modo (0 equilibrado, 1 desempenho, 2 economia). O kernel ajusta o EPP do HWP e a grade de acordadas.
+    pub const SYS_POWER_HINT: u64 = 94;
+    /// C25: energy(buf[64]) -> 0. Energia para o Monitor, sem capability (só leitura): `dica u32 | flags u32 (bit 0 RAPL,
+    /// bit 1 PS/2) | acordadas u64 | tsc u64 | unidade u32 | EPP u32 | pacote u64 | núcleos u64 | gráficos u64 |
+    /// trocas da dica u32 | 0 u32`. Os contadores de energia são os brutos de 32 bits do RAPL.
+    pub const SYS_ENERGY: u64 = 95;
+    /// C27: enviar(destino, tipo, dados, tamanho, pista) -> 0. Como `SYS_SEND`, mas escolhe a pista (`rodovia::*`):
+    /// ida (comando), ida esperando resposta (reserva um lugar na volta de quem pede), volta (evento) ou volta-resposta
+    /// (usa a reserva: nunca acha a fila cheia). Nunca bloqueia: sem lugar, `-EAGAIN` na hora.
+    pub const SYS_RODOVIA_ENVIAR: u64 = 96;
+    /// C27: receber(msg[72], pistas, prazo_us) -> tamanho. `pistas`: `rodovia::R_*` (sem ida nem volta = as duas, a volta
+    /// primeiro). Esperar acorda com mensagem em QUALQUER pista (como um epoll) e só vale com as duas pistas; `prazo_us`
+    /// 0 = sem prazo; vencido = `-ETIMEDOUT` (-110). O byte 7 da mensagem diz a pista em que ela veio.
+    pub const SYS_RODOVIA_RECEBER: u64 = 97;
+
     /// Maior número de syscall definido (para tabelas de despacho e testes).
-    pub const SYS_MAX: u64 = 89;
+    pub const SYS_MAX: u64 = 97;
 
     /// Todos os números com o nome, em ordem crescente (diagnóstico e testes de consistência).
     pub const ALL: &[(&str, u64)] = &[
@@ -302,6 +335,14 @@ pub mod nr {
         ("SYS_MODULE_READ", SYS_MODULE_READ),
         ("SYS_LAT_READ", SYS_LAT_READ),
         ("SYS_PROC_STATUS", SYS_PROC_STATUS),
+        ("SYS_CPU_STATS", SYS_CPU_STATS),
+        ("SYS_PROC_CPU", SYS_PROC_CPU),
+        ("SYS_PCI_HDA_SNOOP", SYS_PCI_HDA_SNOOP),
+        ("SYS_CPU_IDLE", SYS_CPU_IDLE),
+        ("SYS_POWER_HINT", SYS_POWER_HINT),
+        ("SYS_ENERGY", SYS_ENERGY),
+        ("SYS_RODOVIA_ENVIAR", SYS_RODOVIA_ENVIAR),
+        ("SYS_RODOVIA_RECEBER", SYS_RODOVIA_RECEBER),
     ];
 }
 
@@ -338,6 +379,11 @@ pub mod cap {
     /// C19: controladores de disco liberados pela CLASSE PCI (NVMe, SD Host): mapear a BAR, bus-master, acordar. So o
     /// driver de disco (o kernel o da no boot); fica fora de `CAP_MASK`, entao nenhum `spawn` o delega.
     pub const CAP_DISKHW: u32 = 1 << 12;
+    /// C22.8: **sandbox** (navegador). Sem `CAP_FS`, os caminhos só valem dentro de `/cache/` (respostas da rede,
+    /// corpo de pedidos, console do JS): nada de `/config` (senha do Wi-Fi), arquivos da pessoa ou do sistema. E os
+    /// objetos do Kernel Kit (portas, semáforos, áreas) só os do próprio processo: não acha nem escreve nas portas de
+    /// outro, não clona área de outro.
+    pub const CAP_SANDBOX: u32 = 1 << 13;
     pub const CAP_ALL: u32 = CAP_FS | CAP_IPC;
 }
 

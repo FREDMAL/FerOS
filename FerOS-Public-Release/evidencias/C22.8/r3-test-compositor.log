@@ -1,0 +1,13 @@
+python3 tools/qemu/test-compositor.py
+  ok: display-svc iniciado no boot
+  ok: o display-svc ficou dono da tela
+  ok: sem janelas: modo direto (a interface escreve na tela, sem copia extra)
+  ok: janela aberta: o servidor volta a compor
+  ok: janela aberta: a interface vai para a camada
+     quadros de dano: 107, por retangulo: 107, media 8444 px por quadro (tela inteira: 786432 px)
+  ok: com a janela: fora do modo direto e com dano por retangulo
+  ok: o dano medio e menor que meia tela (so o que mudou vai para a tela)
+  ok: janela fechada: volta ao modo direto
+  ok: sem PANIC
+
+COMPOSITOR: TUDO OK

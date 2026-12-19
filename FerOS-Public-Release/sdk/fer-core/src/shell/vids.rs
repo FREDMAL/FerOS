@@ -4,14 +4,23 @@
 //! * A GUI varre os pendrives, `/videos` e `/downloads` (`vids_add`), lê duração/resolução de cada arquivo e faz a
 //!   capa com um quadro do próprio vídeo (`vids_poster_request`/`vids_poster`). Nada é inventado: cada capa mostra a
 //!   duração e a resolução reais; a estrela marca os **Favoritos** (não há "nota" nos arquivos).
+//! * C27.5: um toque seleciona a capa e o segundo abre; segurar marca e abre o menu (ver `vids/sel.rs`).
 //! * Trilho: Início (vistos por último primeiro), Biblioteca (A–Z), Pastas (agrupado pela pasta).
 //! * Chips: Favoritos e Carregados recentemente (abertos por último). Controles: anterior, recomeçar, próximo, som e
 //!   tela cheia (abre o player do vídeo atual).
 //! * O player usa o mesmo motor do navegador (`super::video`): pendrive lido aos pedaços, qualquer resolução que caiba
 //!   na memória, som pelo player de música.
-//! * Favoritos e vistos recentemente ficam em `/downloads/videos.cfg` (a GUI grava: `take_vids_cfg`).
+//! * Favoritos e vistos recentemente ficam em `/config/videos.cfg` (a GUI grava: `take_vids_cfg`).
 use super::*;
 use core::cell::RefCell;
+
+/// C27.5: seleção, menu e os quadradinhos.
+pub(super) mod sel;
+/// C28: tela cheia do player (animação).
+pub(super) mod fs;
+
+/// C28: tocando há tanto tempo sem ninguém mexer, o player entra sozinho em tela cheia.
+pub const AUTO_FULL_SECS: f32 = 60.0;
 
 /// O que a GUI descobre de cada vídeo.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,12 +62,21 @@ pub(super) struct VidsState {
     pub muted_from: Option<f32>,
     /// C3.181: o toque atual começou na barra de progresso do player (arrastar pula no vídeo).
     pub scrubbing: bool,
+    /// C27.5: capa selecionada, marcadas e o menu.
+    pub pick: sel::VSel,
     hits: RefCell<Vec<(Rect, VHit)>>,
     max_scroll: core::cell::Cell<f32>,
     /// C3.187: a biblioteca em processo próprio (lado da interface; o player continua aqui).
     pub remote: super::webremote::AppRemote,
     /// C3.187, lado do app: pedidos para a interface (tocar, mudo, favoritos).
     pub out: Vec<crate::filesproto::Op>,
+    /// C28: tela cheia: a animação, de onde o vídeo saiu (área na janela), segundos tocando sem ninguém mexer (entra
+    /// sozinho em [`AUTO_FULL_SECS`]) e se o usuário saiu da tela cheia neste vídeo (aí não entra sozinho de novo).
+    pub fs: fs::FullscreenAnim,
+    pub fs_from: Rect,
+    pub fs_idle: f32,
+    pub fs_seen_t: f32,
+    pub fs_auto_off: bool,
 }
 
 fn title_of(path: &str) -> String {
@@ -233,8 +251,9 @@ fn placeholder(cv: &mut Canvas, fonts: &mut Fonts, r: Rect, title: &str, u: f32,
 }
 
 pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &VidsState, vs: &super::video::VideoState, volume: f32, time: f32) {
-    cv.rrect(body, 0.0, Paint::Solid(c32(BG)), 1.0);
+    // C22.9: o player pinta o próprio fundo (preto): sem a passada a mais do fundo da biblioteca
     if st.player { draw_player(cv, fonts, u, body, st, vs, time); return; }
+    cv.rrect(body, 0.0, Paint::Solid(c32(BG)), 1.0);
     let l = lay(body, u);
     let mut hits = st.hits.borrow_mut();
     hits.clear();
@@ -268,6 +287,7 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
         // estrela de favorito no canto da capa
         let sr = Rect::new(pr.x + pr.w - 34.0 * u, pr.y + 6.0 * u, 28.0 * u, 28.0 * u);
         if fav || true { cv.circle(sr.cx(), sr.cy(), 13.0 * u, Paint::Solid(argb(if fav { 150 } else { 90 }, 0, 0, 0)), 1.0); draw_star(cv, sr.cx(), sr.cy(), 9.0 * u, fav, u); }
+        sel::draw_card(cv, u, st, &it.m.path, pr); // C27.5
         // vídeo tocando agora: barrinha roxa embaixo da capa
         if st.cur.as_deref() == Some(it.m.path.as_str()) { cv.rrect(Rect::new(pr.x + 4.0 * u, pr.y + pr.h + 3.0 * u, pr.w * 0.5, 3.0 * u), 1.5 * u, Paint::Solid(rgb(PURPLE.0, PURPLE.1, PURPLE.2)), 1.0); }
         let tt = super::files::fit(fonts, Weight::Semi, 16.0 * u, &title, r.w);
@@ -292,6 +312,7 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
         cv.rrect(Rect::new(tr.x, ty, tr.w, th), 2.0 * u, Paint::Solid(argb(110, 255, 255, 255)), 1.0);
     }
     cv.set_clip_raw(clip0);
+    if sel::draw_bar(cv, fonts, u, st, &l) { sel::draw_menu(cv, fonts, u, body, st); return; }
     // barra de baixo
     cv.line(l.bar.x, l.bar.y, l.bar.x + l.bar.w, l.bar.y, 1.0, argb(30, 255, 255, 255));
     for (i, (r, name)) in l.chips.iter().zip(["Favoritos", "Carregados recentemente"]).enumerate() {
@@ -313,8 +334,13 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
 }
 
 /// Área do quadro no player e barra de controles.
-pub(super) struct PLay { pub area: Rect, pub bar: Rect, pub seek: Rect, pub back: Rect, pub prev: Rect, pub rew: Rect, pub play: Rect, pub fwd: Rect, pub next: Rect, pub star: Rect }
+pub(super) struct PLay { pub area: Rect, pub bar: Rect, pub seek: Rect, pub back: Rect, pub prev: Rect, pub rew: Rect, pub play: Rect, pub fwd: Rect, pub next: Rect, pub star: Rect, pub full: Rect }
 impl PLay {
+    /// C28: a barra de controles inteira descida `dy` (recolhendo na animação da tela cheia).
+    pub fn bar_moved(&self, dy: f32) -> PLay {
+        let m = |r: Rect| Rect::new(r.x, r.y + dy, r.w, r.h);
+        PLay { area: self.area, bar: m(self.bar), seek: m(self.seek), back: m(self.back), prev: m(self.prev), rew: m(self.rew), play: m(self.play), fwd: m(self.fwd), next: m(self.next), star: m(self.star), full: m(self.full) }
+    }
     /// C3.181: trilho da barra de progresso (sem o texto do tempo à direita).
     pub fn track(&self, u: f32) -> Rect { Rect::new(self.seek.x, self.seek.y, self.seek.w - 120.0 * u, self.seek.h) }
     /// Área de toque da barra: bem mais alta que o trilho (dedo no tablet).
@@ -325,7 +351,10 @@ impl PLay {
 pub(super) fn player_lay(body: Rect, u: f32, controls: bool) -> PLay {
     let ch = 88.0 * u;
     let edge = 36.0 * u;
-    let area = if controls { Rect::new(body.x, body.y, body.w, body.h - ch - edge) } else { body };
+    // C22.9: o vídeo fica abaixo da faixa do título (36 px), que é semitransparente: por cima do vídeo ela recusava o
+    // plano direto e, enquanto os controles apareciam, cada quadro ia pelo caminho RGB com a tela inteira redesenhada
+    let top = 36.0 * u;
+    let area = if controls { Rect::new(body.x, body.y + top, body.w, body.h - ch - edge - top) } else { body };
     let bar = Rect::new(body.x, body.y + body.h - ch - edge, body.w, ch + edge);
     let seek = Rect::new(bar.x + 24.0 * u, bar.y + 12.0 * u, bar.w - 48.0 * u, 18.0 * u);
     let by = bar.y + 40.0 * u;
@@ -338,15 +367,37 @@ pub(super) fn player_lay(body: Rect, u: f32, controls: bool) -> PLay {
     let prev = Rect::new(rew.x - s - 18.0 * u, by, s, s);
     let next = Rect::new(fwd.x + s + 18.0 * u, by, s, s);
     let star = Rect::new(bar.x + bar.w - s - 18.0 * u, by, s, s);
-    PLay { area, bar, seek, back, prev, rew, play, fwd, next, star }
+    // C28: tela cheia, à esquerda da estrela
+    let full = Rect::new(star.x - s - 14.0 * u, by, s, s);
+    PLay { area, bar, seek, back, prev, rew, play, fwd, next, star, full }
 }
 
+/// C28: como o player é desenhado. Na janela, com a tela cheia aberta (ou abrindo), o vídeo é desenhado por cima de
+/// tudo ([`Shell::draw_vids_fullscreen`]) e a janela só mostra as barras recolhendo; parado em tela cheia, o player
+/// inteiro vai por cima de tudo, com os controles flutuando sobre o vídeo.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PMode { Janela, Recolhendo, PorCima }
+
 fn draw_player(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &VidsState, vs: &super::video::VideoState, time: f32) {
+    let mode = if st.fs.on() { PMode::Recolhendo } else { PMode::Janela };
+    draw_player_ex(cv, fonts, u, body, st, vs, time, mode);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_player_ex(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &VidsState, vs: &super::video::VideoState, time: f32, mode: PMode) {
     let controls = time - st.controls_t < 4.0 || !vs.playing;
-    let pl = player_lay(body, u, true);
+    let pl0 = player_lay(body, u, true);
     cv.rrect(body, 0.0, Paint::Solid(rgb(0, 0, 0)), 1.0);
     let mine = st.cur.is_some() && vs.path == st.cur;
-    match mine && vs.draw_frame(cv, if controls { pl.area } else { body }) {
+    // barras recolhendo: a de cima sobe (com o cabeçalho da janela junto), a de baixo desce
+    let (top_dy, bot_dy) = match mode { PMode::Recolhendo => (st.fs.top_bar_offset * (36.0 * u + body.y), st.fs.bot_bar_offset * (pl0.bar.h + 4.0 * u)), _ => (0.0, 0.0) };
+    let pl = pl0.bar_moved(bot_dy);
+    let drew = match mode {
+        PMode::Recolhendo => true,
+        PMode::PorCima => mine && vs.draw_frame(cv, body),
+        PMode::Janela => mine && vs.draw_frame(cv, if controls { pl.area } else { body }),
+    };
+    match drew {
         true => {}
         false => {
             let msg = if mine && !vs.status.is_empty() { vs.status.as_str() } else if mine && vs.info.is_some_and(|i| i.width == 0) { "Este arquivo só tem som: tocando o áudio." } else { "Abrindo o vídeo…" };
@@ -354,15 +405,24 @@ fn draw_player(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &Vids
             cv.text(fonts, Weight::Regular, 16.0 * u, &m, pl.area.cx(), pl.area.cy() - 10.0 * u, Align::Center, rgb(0xa9, 0xa6, 0xb8));
         }
     }
-    if !controls { return; }
+    if !controls && mode != PMode::Recolhendo { return; }
+    if mode == PMode::Recolhendo && st.fs.bot_bar_offset >= 1.0 { return; }
+    let over = mode == PMode::PorCima;
+    // C22.9: o que muda com o segundo (trilho, bolinha, "m:ss / m:ss") e quando os controles somem sozinhos
+    if mine {
+        let sk = pl.seek;
+        vs.pos_rect.set(Some(Rect::new(sk.x - 14.0 * u, sk.y - 6.0 * u, sk.w + 28.0 * u, sk.h + 12.0 * u)));
+        if vs.playing { vs.ui_until.set(st.controls_t + 4.0); }
+    }
     let title = st.cur.as_deref().map(title_of).unwrap_or_default();
     let info = vs.info.filter(|_| mine);
     let mut top = title.clone();
     if let Some(i) = info { if i.width > 0 { top = format!("{top} · {} · {}", res_label(i.width, i.height), i.codec); } }
     let top = super::files::fit(fonts, Weight::Semi, 16.0 * u, &top, body.w - 40.0 * u);
-    cv.rrect(Rect::new(body.x, body.y, body.w, 36.0 * u), 0.0, Paint::Solid(argb(120, 0, 0, 0)), 1.0);
-    cv.text(fonts, Weight::Semi, 16.0 * u, &top, body.x + 20.0 * u, body.y + 8.0 * u, Align::Left, WHITE);
-    cv.rrect(pl.bar, 0.0, Paint::Solid(c32(BG)), 1.0);
+    cv.rrect(Rect::new(body.x, body.y + top_dy, body.w, 36.0 * u), 0.0, Paint::Solid(argb(if over { 150 } else { 120 }, 0, 0, 0)), 1.0);
+    cv.text(fonts, Weight::Semi, 16.0 * u, &top, body.x + 20.0 * u, body.y + 8.0 * u + top_dy, Align::Left, WHITE);
+    // por cima do vídeo (tela cheia) a barra é translúcida
+    if over { cv.rrect(pl.bar, 0.0, Paint::VGrad(argb(0, 0, 0, 0), argb(200, 0, 0, 0)), 1.0); } else { cv.rrect(pl.bar, 0.0, Paint::Solid(c32(BG)), 1.0); }
     let secs = info.map_or(0.0, |i| i.secs);
     // C3.181: durante o arraste a barra segue o dedo (a imagem vem atrás, pela prévia)
     let scrub = vs.scrub.filter(|_| mine);
@@ -383,6 +443,8 @@ fn draw_player(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &Vids
         let r = Rect::new(bx, bb.y - 46.0 * u, w, 32.0 * u);
         cv.rrect(r, 8.0 * u, Paint::Solid(argb(225, 0x24, 0x21, 0x30)), 1.0);
         cv.text(fonts, Weight::Semi, 16.0 * u, &lbl, r.cx(), r.y + 6.0 * u, Align::Center, WHITE);
+    } else if crate::theme::ferstyle() {
+        super::stylekit::glow_knob(cv, kx, bb.cy(), 8.0 * u, crate::theme::fs::PURPLE, u);
     } else {
         cv.circle(kx, bb.cy(), 8.0 * u, Paint::Solid(WHITE), 1.0);
     }
@@ -400,10 +462,89 @@ fn draw_player(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &Vids
     else { cv.tri((pc.0 - 6.0 * u, pc.1 - 11.0 * u), (pc.0 - 6.0 * u, pc.1 + 11.0 * u), (pc.0 + 12.0 * u, pc.1), WHITE); }
     let fav = st.cur.as_ref().is_some_and(|p| st.favs.contains(p));
     draw_star(cv, pl.star.cx(), pl.star.cy(), 13.0 * u, fav, u);
+    full_icon(cv, pl.full, st.fs.target >= 1.0, u);
+}
+
+/// C28: botão de tela cheia: quatro cantos com a ponta para fora (abrir) ou para dentro (sair).
+fn full_icon(cv: &mut Canvas, r: Rect, inside: bool, u: f32) {
+    let (cx, cy, k, a) = (r.cx(), r.cy(), 9.0 * u, 5.0 * u);
+    for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        if inside {
+            let (vx, vy) = (cx + sx * (k - a), cy + sy * (k - a));
+            cv.polyline(&[(vx + sx * a, vy), (vx, vy), (vx, vy + sy * a)], 2.2 * u, WHITE);
+        } else {
+            let (px, py) = (cx + sx * k, cy + sy * k);
+            cv.polyline(&[(px - sx * a, py), (px, py), (px, py - sy * a)], 2.2 * u, WHITE);
+        }
+    }
 }
 
 // ───────────── ações ─────────────
 impl Shell {
+    /// C28: onde o player fica: a tela inteira em tela cheia, senão o corpo da janela.
+    pub(super) fn vids_player_body(&self) -> Rect {
+        if self.vids.fs.target >= 1.0 { Rect::new(0.0, 0.0, self.w as f32, self.h as f32) } else { win::body_rect(self.w as f32, self.h as f32, self.u) }
+    }
+    /// C28: abre (`true`) ou fecha a tela cheia, animando. Sair à mão desliga a entrada automática neste vídeo.
+    pub(super) fn vids_fs_set(&mut self, on: bool) {
+        if !self.vids.player || (on && self.vids.fs.target >= 1.0) || (!on && self.vids.fs.target <= 0.0) { return; }
+        if on {
+            // o vídeo sai de onde está na janela
+            let body = win::body_rect(self.w as f32, self.h as f32, self.u);
+            if !self.vids.fs.on() { self.vids.fs_from = player_lay(body, self.u, true).area; }
+        } else {
+            self.vids.fs_auto_off = true;
+        }
+        self.vids.fs.set(on);
+        self.dirty = true;
+    }
+    /// C28: tela cheia automática (tocando há [`AUTO_FULL_SECS`] sem ninguém mexer) e a animação, a cada quadro.
+    pub(super) fn vids_fs_update(&mut self, dt: f32) {
+        let here = self.vids.player && self.vids_active() && self.screen == Screen::Home && self.win.swipe.is_none();
+        if !here {
+            // saiu da frente (outro app, bloqueio, minimizou): volta para a janela sem animação
+            if self.vids.fs.on() { self.vids.fs.reset(); self.vids_fs_area(); self.dirty = true; }
+            self.vids.fs_idle = 0.0;
+            return;
+        }
+        // qualquer toque ou tecla no player (que mostra os controles) recomeça a contagem
+        if self.vids.controls_t != self.vids.fs_seen_t { self.vids.fs_seen_t = self.vids.controls_t; self.vids.fs_idle = 0.0; }
+        let mine = self.vids.cur.is_some() && self.video.path == self.vids.cur && self.video.info.is_some_and(|i| i.width > 0);
+        if mine && self.video.playing && self.vids.fs.target < 1.0 && !self.vids.fs_auto_off && !self.vids.scrubbing {
+            self.vids.fs_idle += dt;
+            if self.vids.fs_idle >= AUTO_FULL_SECS { self.vids_fs_set(true); }
+        }
+        if self.vids.fs.moving() || self.vids.fs.on() {
+            let before = self.vids.fs;
+            self.vids.fs.tick(dt);
+            if self.vids.fs != before { self.vids_fs_area(); self.dirty = true; }
+        }
+    }
+    /// Tamanho em que a GUI entrega o quadro: acompanha o retângulo da animação.
+    fn vids_fs_area(&mut self) {
+        let (w, h) = (self.w as f32, self.h as f32);
+        let a = self.vids.fs;
+        self.video.area = Some(if a.full() { Rect::new(0.0, 0.0, w, h) }
+            else if a.progress > 0.0 { fs::video_rect(self.vids.fs_from, w, h, &a) }
+            else { player_lay(win::body_rect(w, h, self.u), self.u, true).area });
+    }
+    /// C28: o vídeo por cima de tudo (até da barra de status): crescendo da janela para a tela inteira, ou o player
+    /// inteiro parado em tela cheia.
+    pub(super) fn draw_vids_fullscreen(&mut self) {
+        if self.vids.fs.progress <= 0.0 || !self.vids.player || !self.vids_active() || self.screen != Screen::Home || self.win.swipe.is_some() { return; }
+        let (w, h, u) = (self.w as f32, self.h as f32, self.u);
+        let a = self.vids.fs;
+        self.video.direct.set(true);
+        if a.full() {
+            draw_player_ex(&mut self.cv, &mut self.fonts, u, Rect::new(0.0, 0.0, w, h), &self.vids, &self.video, self.time, PMode::PorCima);
+        } else {
+            let r = fs::video_rect(self.vids.fs_from, w, h, &a);
+            self.cv.rrect(r, fs::corner_radius(&a) * u, Paint::Solid(rgb(0, 0, 0)), 1.0);
+            let mine = self.vids.cur.is_some() && self.video.path == self.vids.cur;
+            if mine { self.video.draw_frame(&mut self.cv, r); }
+        }
+        self.video.direct.set(false);
+    }
     pub(super) fn vids_active(&self) -> bool { self.foreground() == Some(AppId::Videos) }
     /// Só para testes: onde está um botão ou cartão da biblioteca (depois de desenhar).
     #[cfg(test)]
@@ -427,7 +568,7 @@ impl Shell {
         self.dirty = true;
     }
     /// Arquivos que sumiram (pendrive tirado): só ficam os da lista.
-    pub fn vids_keep_only(&mut self, paths: &[String]) { self.vids.items.retain(|i| paths.contains(&i.m.path)); self.dirty = true; }
+    pub fn vids_keep_only(&mut self, paths: &[String]) { self.vids.items.retain(|i| paths.contains(&i.m.path)); self.vids.pick.marks.retain(|m| paths.contains(m)); if self.vids.pick.marks.is_empty() { self.vids.pick.clear(); } self.dirty = true; }
     pub fn vids_scan_done(&mut self) { self.vids.scanning = false; self.dirty = true; }
     /// Próxima capa a fazer (as visíveis primeiro), só com o app na frente e sem vídeo tocando.
     pub fn vids_poster_request(&mut self) -> Option<String> {
@@ -442,14 +583,14 @@ impl Shell {
         let Some(it) = self.vids.items.iter_mut().find(|i| i.m.path == path) else { return };
         if let Some(px) = px.filter(|p| p.len() == w * h && w > 0) { let mut c = Canvas::new(w, h); c.px = px; it.poster = Some(c); self.dirty = true; }
     }
-    /// Lê `/downloads/videos.cfg` (favoritos e vistos recentemente).
+    /// Lê `/config/videos.cfg` (favoritos e vistos recentemente).
     pub fn vids_load_cfg(&mut self, text: &str) {
         for l in text.lines() {
             if let Some(p) = l.strip_prefix("fav\t") { if !self.vids.favs.iter().any(|f| f == p) { self.vids.favs.push(p.into()); } }
             else if let Some(p) = l.strip_prefix("rec\t") { if !self.vids.recent.iter().any(|f| f == p) && self.vids.recent.len() < MAX_RECENT { self.vids.recent.push(p.into()); } }
         }
     }
-    /// Conteúdo novo de `/downloads/videos.cfg` (só quando mudou).
+    /// Conteúdo novo de `/config/videos.cfg` (só quando mudou).
     pub fn take_vids_cfg(&mut self) -> Option<String> {
         // C3.187: com a biblioteca separada, quem grava o videos.cfg é o processo dela
         if self.vids_remote() { self.vids.cfg_dirty = false; return None; }
@@ -496,8 +637,11 @@ impl Shell {
         self.vids.cur = Some(path.into());
         self.vids.player = true;
         self.vids.controls_t = self.time;
-        let body = win::body_rect(self.w as f32, self.h as f32, self.u);
-        self.video.area = Some(player_lay(body, self.u, true).area);
+        // C28: vídeo novo: a contagem para a tela cheia automática recomeça (em tela cheia, o próximo continua nela)
+        self.vids.fs_idle = 0.0;
+        self.vids.fs_auto_off = false;
+        let body = self.vids_player_body();
+        self.video.area = Some(if self.vids.fs.on() { body } else { player_lay(body, self.u, true).area });
         self.video_open(path);
         self.video.from_browser = false;
         self.dirty = true;
@@ -522,6 +666,7 @@ impl Shell {
     pub(super) fn vids_leave_player(&mut self) {
         if !self.vids.player { return; }
         self.vids.player = false;
+        self.vids.fs.reset();
         self.video_close();
         self.dirty = true;
     }
@@ -535,11 +680,11 @@ impl Shell {
 
     pub(super) fn vids_press(&mut self, x: f32, y: f32) {
         if self.vids_lib_remote() { self.remote_pointer(super::mediaremote::RemoteApp::Videos, x, y, true, false); return; }
-        if !self.vids.player { self.vids.drag = Some((y, self.vids.scroll, false)); return; }
+        if !self.vids.player { self.vids.drag = if self.vids_sel_press(x, y) { None } else { Some((y, self.vids.scroll, false)) }; return; }
         // C3.181: dedo na barra de progresso (com os controles à vista): começa a arrastar o vídeo
         let mine = self.vids.cur.is_some() && self.video.path == self.vids.cur && self.video.info.is_some_and(|i| i.secs > 0.0 && i.width > 0);
         let showing = self.time - self.vids.controls_t < 4.0 || !self.video.playing;
-        let pl = player_lay(win::body_rect(self.w as f32, self.h as f32, self.u), self.u, true);
+        let pl = player_lay(self.vids_player_body(), self.u, true);
         if mine && showing && pl.grab(self.u).contains(x, y) {
             self.vids.scrubbing = true;
             self.vids.controls_t = self.time;
@@ -549,32 +694,43 @@ impl Shell {
     pub(super) fn vids_drag(&mut self, x: f32, y: f32) {
         if self.vids_lib_remote() && !self.vids.scrubbing { self.remote_pointer(super::mediaremote::RemoteApp::Videos, x, y, true, false); return; }
         if self.vids.scrubbing {
-            let pl = player_lay(win::body_rect(self.w as f32, self.h as f32, self.u), self.u, true);
+            let pl = player_lay(self.vids_player_body(), self.u, true);
             self.vids.controls_t = self.time;
             self.video_scrub_move(pl.frac_at(x, self.u));
             return;
         }
+        if !self.vids.player && self.vids_sel_move(x, y) { return; }
         let Some((y0, s0, moved)) = self.vids.drag else { return };
-        let moved = moved || (y - y0).abs() > TAP_SLOP * self.u;
+        let moved = moved || (y - y0).abs() > TAP_SLOP * self.u.max(1.0);
         self.vids.drag = Some((y0, s0, moved));
         if moved { self.vids.scroll = (s0 - (y - y0)).clamp(0.0, self.vids.max_scroll.get()); self.dirty = true; }
     }
     /// Dedo subiu: `true` se foi arraste (não é toque).
-    pub(super) fn vids_release(&mut self) -> bool {
+    pub(super) fn vids_release(&mut self, x: f32, y: f32) -> bool {
         // C3.181: soltar a barra pula para o ponto (um toque na barra também: começa e solta no mesmo lugar)
         if core::mem::take(&mut self.vids.scrubbing) { self.vids.controls_t = self.time; self.video_scrub_end(); return true; }
+        if !self.vids.player && self.vids_sel_release(x, y) { self.vids.drag = None; return true; }
         matches!(self.vids.drag.take(), Some((_, _, true)))
     }
     /// C3.181: teclas no player: espaço pausa/toca, ← → pulam 10 s, Esc volta para a biblioteca.
     pub(super) fn vids_key(&mut self, k: Key) -> bool {
         if self.vids_lib_remote() { self.remote_key(super::mediaremote::RemoteApp::Videos, k); return true; }
-        if !self.vids.player { return false; }
+        if !self.vids.player {
+            // C27.5: Esc fecha o menu e depois a seleção; Enter abre a capa selecionada
+            let o = &mut self.vids.pick;
+            if k == Key::Escape && (o.menu.is_some() || o.multi) { if o.menu.take().is_none() { o.clear(); } self.dirty = true; return true; }
+            if k == Key::Enter && !o.multi { if let Some(p) = o.sel.clone() { self.vids_play(&p); return true; } }
+            return false;
+        }
         self.vids.controls_t = self.time;
         match k {
             Key::Char(' ') | Key::Enter => self.video_toggle(),
             Key::Left => self.video_skip(-super::video::SKIP_SECS),
             Key::Right => self.video_skip(super::video::SKIP_SECS),
+            // C28: Esc sai primeiro da tela cheia; F (ou F11) entra e sai
+            Key::Escape if self.vids.fs.target >= 1.0 => self.vids_fs_set(false),
             Key::Escape => self.vids_leave_player(),
+            Key::Char('f') | Key::Char('F') => { let on = self.vids.fs.target < 1.0; self.vids_fs_set(on); }
             _ => return false,
         }
         self.dirty = true;
@@ -584,12 +740,14 @@ impl Shell {
     pub(super) fn vids_tap(&mut self, x: f32, y: f32) {
         self.dirty = true;
         if self.vids.player {
-            let body = win::body_rect(self.w as f32, self.h as f32, self.u);
+            let body = self.vids_player_body();
             let showing = self.time - self.vids.controls_t < 4.0 || !self.video.playing;
             self.vids.controls_t = self.time;
             let pl = player_lay(body, self.u, true);
             if !showing { return; } // primeiro toque só mostra os controles
-            if pl.back.inset(-8.0 * self.u).contains(x, y) { self.vids_leave_player(); return; }
+            // C28: em tela cheia, voltar sai da tela cheia (e fica no vídeo)
+            if pl.back.inset(-8.0 * self.u).contains(x, y) { if self.vids.fs.target >= 1.0 { self.vids_fs_set(false); } else { self.vids_leave_player(); } return; }
+            if pl.full.inset(-6.0 * self.u).contains(x, y) { let on = self.vids.fs.target < 1.0; self.vids_fs_set(on); return; }
             // C3.187: com a biblioteca separada, anterior/próximo e a estrela são decididos por ela
             let ev = |code: u8, arg: i8| crate::webproto::ToApp::Event { code, arg };
             if pl.prev.inset(-6.0 * self.u).contains(x, y) { if self.vids_remote() { self.vids.remote.push(ev(crate::webproto::EV_VIDS_STEP, -1)); } else { self.vids_step(-1); } return; }
@@ -611,10 +769,13 @@ impl Shell {
             if pl.play.inset(-8.0 * self.u).contains(x, y) || pl.area.contains(x, y) { self.video_toggle(); }
             return;
         }
+        if self.vids_sel_bar_tap(x, y) { return; }
         let hit = self.vids.hits.borrow().iter().rev().find(|(r, _)| r.contains(x, y)).map(|h| h.1);
         match hit {
+            // com os quadradinhos à vista, a estrela também é parte da capa
+            Some(VHit::Star(i)) if self.vids.pick.multi => { let p = self.vids.items[i].m.path.clone(); self.vids_card_tap(&p); }
             Some(VHit::Star(i)) => { let p = self.vids.items[i].m.path.clone(); self.vids_toggle_fav(&p); }
-            Some(VHit::Card(i)) => { let p = self.vids.items[i].m.path.clone(); self.vids_play(&p); }
+            Some(VHit::Card(i)) => { let p = self.vids.items[i].m.path.clone(); self.vids_card_tap(&p); }
             Some(VHit::Tab(t)) => { self.vids.tab = t; self.vids.chip = 0; self.vids.scroll = 0.0; }
             Some(VHit::Chip(c)) => { self.vids.chip = if self.vids.chip == c { 0 } else { c }; self.vids.scroll = 0.0; }
             Some(VHit::Prev) => self.vids_step(-1),
@@ -629,7 +790,7 @@ impl Shell {
             }
             Some(VHit::Vol) => self.vids_mute_toggle(),
             Some(VHit::Rescan) => { self.vids.scan_req = true; self.say("Procurando vídeos de novo…".into()); }
-            None => {}
+            None => self.vids.pick.sel = None,
         }
     }
 }
@@ -651,6 +812,89 @@ mod tests {
     }
     fn hit_rect(s: &Shell, h: VHit) -> Rect { s.vids.hits.borrow().iter().find(|x| x.1 == h).unwrap_or_else(|| panic!("{h:?}")).0 }
     fn tap(s: &mut Shell, r: Rect) { s.pointer_down(r.cx(), r.cy()); s.pointer_up(r.cx(), r.cy()); s.render(); }
+
+    /// C28: tela cheia pelo botão (anima e cobre até a barra de status), sozinha depois de 1 minuto tocando sem
+    /// ninguém mexer, e quem sai à mão não é puxado de volta.
+    #[test]
+    fn c28_tela_cheia_pelo_botao_e_sozinha_depois_de_um_minuto() {
+        let mut s = open();
+        s.vids_add(meta("/videos/a.mp4", 900.0, 1280, 720));
+        s.vids_scan_done();
+        s.render();
+        { let r = hit_rect(&s, VHit::Card(0)); tap(&mut s, r); tap(&mut s, r); }
+        assert!(s.vids.player);
+        while s.take_video_cmd().is_some() {}
+        s.video_opened("/videos/a.mp4", Ok(super::super::video::VideoInfo { width: 1280, height: 720, secs: 900.0, has_audio: false, codec: "H.264" }));
+        assert!(s.video.playing);
+        let status_row = |s: &mut Shell| { let cv = s.render(); (0..cv.w).all(|x| cv.px[5 * cv.w + x] & 0xFF_FFFF == 0) };
+        // 59 s tocando: ainda na janela (a barra de status aparece)
+        for _ in 0..59 * 60 { s.update(1.0 / 60.0); }
+        assert_eq!(s.vids.fs.target, 0.0);
+        assert!(!status_row(&mut s), "na janela a barra de status aparece");
+        // passou de 1 minuto: abre sozinha, com animação (~0,4 s), e o vídeo cobre até a barra de status
+        for _ in 0..2 * 60 { s.update(1.0 / 60.0); }
+        assert_eq!(s.vids.fs.target, 1.0);
+        let mut quadros = 0;
+        let comeco = s.time;
+        s.vids.fs.reset(); // de novo, contando os quadros da animação inteira
+        s.vids_fs_set(true);
+        while s.vids.fs.moving() { assert!(s.is_animating(), "anima pedindo quadros"); s.update(1.0 / 60.0); quadros += 1; s.render(); assert!(quadros < 60); }
+        assert!((20..=30).contains(&quadros), "{quadros} quadros");
+        let _ = comeco;
+        assert!(s.vids.fs.full());
+        assert_eq!(s.video.area, Some(Rect::new(0.0, 0.0, 1280.0, 800.0)), "o quadro vem no tamanho da tela");
+        assert!(status_row(&mut s), "em tela cheia nem a barra de status aparece");
+        // toque mostra os controles por cima do vídeo; o botão sai da tela cheia
+        s.pointer_down(640.0, 400.0); s.pointer_up(640.0, 400.0);
+        s.render();
+        let pl = player_lay(Rect::new(0.0, 0.0, 1280.0, 800.0), s.u, true);
+        s.pointer_down(pl.full.cx(), pl.full.cy()); s.pointer_up(pl.full.cx(), pl.full.cy());
+        assert_eq!(s.vids.fs.target, 0.0, "o botão sai da tela cheia");
+        for _ in 0..40 { s.update(1.0 / 60.0); }
+        assert!(!s.vids.fs.on() && s.vids.player, "voltou para a janela, ainda no vídeo");
+        // saiu à mão: não volta sozinha
+        for _ in 0..70 * 60 { s.update(1.0 / 60.0); }
+        assert_eq!(s.vids.fs.target, 0.0, "quem saiu à mão não é puxado de volta");
+        // o botão da janela entra; Esc sai; Esc de novo fecha o player
+        s.vids.controls_t = s.time;
+        s.render();
+        let pw = player_lay(win::body_rect(1280.0, 800.0, s.u), s.u, true);
+        s.pointer_down(pw.full.cx(), pw.full.cy()); s.pointer_up(pw.full.cx(), pw.full.cy());
+        assert_eq!(s.vids.fs.target, 1.0, "o botão da janela entra");
+        s.key(Key::Escape);
+        assert_eq!(s.vids.fs.target, 0.0);
+        assert!(s.vids.player);
+        s.key(Key::Escape);
+        assert!(!s.vids.player && !s.vids.fs.on());
+    }
+
+    /// C28: quadros da animação em `/tmp/fs_*.ppm` (para olhar).
+    #[test]
+    #[ignore]
+    fn c28_quadros_da_animacao() {
+        let mut s = open();
+        s.vids_add(meta("/videos/Filme_Teste.mp4", 900.0, 1280, 720));
+        s.vids_scan_done();
+        s.render();
+        { let r = hit_rect(&s, VHit::Card(0)); tap(&mut s, r); tap(&mut s, r); }
+        while s.take_video_cmd().is_some() {}
+        s.video_opened("/videos/Filme_Teste.mp4", Ok(super::super::video::VideoInfo { width: 1280, height: 720, secs: 900.0, has_audio: false, codec: "H.264" }));
+        let save = |s: &mut Shell, n: &str| {
+            // quadro de teste no tamanho pedido agora: faixas coloridas
+            if let Some((p, w, h)) = s.video_view() { let px: Vec<u32> = (0..w * h).map(|i| { let x = i % w; [0xFFE0_4040u32, 0xFF40_C060, 0xFF40_60E0, 0xFFE0_C040][x * 4 / w.max(1)] }).collect(); s.video_frame(&p, s.video.shown, w, h, px); }
+            let cv = s.render();
+            let mut out = alloc::format!("P6\n{} {}\n255\n", cv.w, cv.h).into_bytes();
+            for p in &cv.px { out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]); }
+            std::fs::write(alloc::format!("/tmp/fs_{n}.ppm"), out).unwrap();
+        };
+        s.vids.controls_t = s.time;
+        save(&mut s, "0_janela");
+        s.vids_fs_set(true);
+        for (i, k) in [(1, 5), (2, 5), (3, 5), (4, 12)] { for _ in 0..k { s.update(1.0 / 60.0); } save(&mut s, &alloc::format!("{i}")); }
+        s.pointer_down(640.0, 400.0); s.pointer_up(640.0, 400.0);
+        s.update(1.0 / 60.0);
+        save(&mut s, "5_controles");
+    }
 
     #[test]
     fn labels_titles_and_order() {
@@ -701,7 +945,7 @@ mod tests {
         assert_eq!(s.vids.visible().len(), 1);
         { let r = hit_rect(&s, VHit::Chip(1)); tap(&mut s, r); }
         // tocar numa capa abre o player com o vídeo
-        { let r = hit_rect(&s, VHit::Card(2)); tap(&mut s, r); }
+        { let r = hit_rect(&s, VHit::Card(2)); tap(&mut s, r); assert!(!s.vids.player); tap(&mut s, r); } // C27.5: o segundo toque abre
         assert!(s.vids.player);
         assert_eq!(s.take_video_cmd(), Some(VideoCmd::Open("/videos/As Estacoes.mkv".into())));
         assert_eq!(s.vids.recent.first().map(String::as_str), Some("/videos/As Estacoes.mkv"));
@@ -726,13 +970,45 @@ mod tests {
         assert_eq!(s2.vids.recent, s.vids.recent);
     }
 
+    /// C22.9: com o plano tocando, a virada do segundo não redesenha a tela inteira: com os controles à mostra só a faixa
+    /// da barra (parcial, fora do vídeo); com eles escondidos, nada. Os controles somem sozinhos com um redesenho só.
+    #[test]
+    fn c229_playing_on_the_plane_redraws_only_the_bar_and_nothing_with_controls_hidden() {
+        let mut s = open();
+        s.vids_wants_scan();
+        s.vids_add(meta("/videos/filme.mp4", 120.0, 1920, 1080));
+        s.render();
+        { let r = hit_rect(&s, VHit::Card(0)); tap(&mut s, r); assert!(!s.vids.player); tap(&mut s, r); } // C27.5: o segundo toque abre
+        s.video_opened("/videos/filme.mp4", Ok(VideoInfo { width: 1920, height: 1080, secs: 120.0, has_audio: false, codec: "H.264" }));
+        s.set_video_overlay(true);
+        for _ in 0..30 { s.update(1.0 / 60.0); s.render(); }
+        while s.take_video_cmd().is_some() {}
+        let pr = s.video_plane().unwrap_or_else(|| panic!("plano ativo (want_rgb {}, hidden {})", s.take_video_wants_rgb(), s.video_hidden()));
+        assert!(s.video.pos_rect.get().is_some(), "controles à mostra: a barra depende do segundo");
+        // controles à mostra: só a faixa da barra
+        s.dirty = false;
+        s.video_plane_frame("/videos/filme.mp4", 1.0);
+        assert!(!s.dirty && s.needs_redraw());
+        s.render();
+        let (_, y0, _, y1) = s.last_damage().expect("parcial");
+        assert!(y0 as usize >= pr.1 + pr.3 && y1 - y0 < 60, "só a barra, abaixo do vídeo: {y0}..{y1}");
+        assert_eq!(s.video_plane(), Some(pr));
+        // 4 s sem tocar: os controles somem com UM redesenho inteiro (o vídeo ocupa a área toda)
+        let mut full = 0;
+        for _ in 0..(5 * 60) { s.update(1.0 / 60.0); if s.dirty { full += 1; s.render(); } }
+        assert_eq!(full, 1, "um redesenho para esconder os controles");
+        assert!(s.video.pos_rect.get().is_none() && s.video_plane().is_some());
+        // escondidos: a virada dos segundos não pede nada
+        for k in 2..8 { s.video_plane_frame("/videos/filme.mp4", k as f32); s.update(1.0 / 60.0); assert!(!s.needs_redraw(), "segundo {k}"); }
+    }
+
     #[test]
     fn c3181_the_player_bar_drags_the_video_and_the_buttons_and_keys_skip() {
         let mut s = open();
         s.vids_wants_scan();
         s.vids_add(meta("/videos/filme.mp4", 120.0, 1920, 1080));
         s.render();
-        { let r = hit_rect(&s, VHit::Card(0)); tap(&mut s, r); }
+        { let r = hit_rect(&s, VHit::Card(0)); tap(&mut s, r); assert!(!s.vids.player); tap(&mut s, r); } // C27.5: o segundo toque abre
         s.video_opened("/videos/filme.mp4", Ok(VideoInfo { width: 1920, height: 1080, secs: 120.0, has_audio: false, codec: "H.264" }));
         for _ in 0..30 { s.update(1.0 / 60.0); }
         while s.take_video_cmd().is_some() {}
@@ -788,3 +1064,4 @@ mod tests {
         assert!((s.volume - v0.max(0.05)).abs() < 1e-4);
     }
 }
+

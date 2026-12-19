@@ -27,10 +27,12 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod arena;
 pub mod bits;
 pub mod caps;
 pub mod gen9;
 pub mod h264;
+pub mod h265;
 pub mod probe;
 pub mod proto;
 pub mod surface;

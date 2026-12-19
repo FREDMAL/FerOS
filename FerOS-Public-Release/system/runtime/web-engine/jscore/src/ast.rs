@@ -48,6 +48,18 @@ pub struct Func {
     pub uses_args: bool,
     /// Construtor de classe derivada (`super(...)` precisa rodar antes de `this`).
     pub derived: bool,
+    /// C28 (N3a): o bytecode desta função, traduzido na primeira chamada (`Some(None)` = roda na árvore).
+    pub bc: core::cell::OnceCell<Option<Rc<crate::vm::Code>>>,
+    /// Escopos de fora vistos pela função que a criou no bytecode (para a tradução, na primeira chamada).
+    pub lazy: core::cell::RefCell<Option<(Vec<crate::vm::compile::Outer>, bool)>>,
+    /// Nomes livres (calculados uma vez, para a tradução das funções de fora).
+    pub fv: core::cell::OnceCell<Rc<alloc::collections::BTreeSet<Name>>>,
+    /// Chamadas no interpretador de árvore até agora (a tradução espera a segunda, se a função é grande e sem laço).
+    pub calls: core::cell::Cell<u32>,
+    /// O interpretador de árvore já criou closures desta função: o bytecode dela não pode supor os escopos da de fora.
+    pub tree_made: core::cell::Cell<bool>,
+    /// C31: código de módulo (modo estrito): `this` de uma chamada solta fica `undefined`.
+    pub strict: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +80,11 @@ pub enum Prop { KV(PropName, Expr), Get(PropName, Rc<Func>), Set(PropName, Rc<Fu
 #[derive(Debug, Clone)]
 pub enum Expr {
     Num(f64),
+    /// C31: `123n` (dígitos decimais).
+    BigInt(Rc<str>),
+    /// C31: `import(especificador)` e `import.meta`.
+    ImportCall(Box<Expr>),
+    ImportMeta,
     Str(Name),
     Template(Vec<Name>, Vec<Expr>),
     Tagged(Box<Expr>, Vec<Name>, Vec<Expr>),
@@ -128,11 +145,41 @@ pub enum Stmt {
     /// `with (obj) corpo` (modo antigo; modelos do lodash/underscore usam).
     With(Expr, Box<Stmt>),
     Empty,
+    /// C31: `import … from 'm'` (só no topo de um módulo).
+    Import(Vec<ImportSpec>, Rc<str>),
+    /// C31: `export …` (só no topo de um módulo).
+    Export(ExportDecl),
+}
+
+/// C31: uma ligação de `import`.
+#[derive(Clone, Debug)]
+pub enum ImportSpec {
+    /// `import x from` (o `default`)
+    Default(Name),
+    /// `import { a as b }`: (nome exportado, nome local)
+    Named(Name, Name),
+    /// `import * as ns`
+    Namespace(Name),
+}
+
+/// C31: as formas de `export`.
+#[derive(Clone, Debug)]
+pub enum ExportDecl {
+    /// `export var/let/const/function/class …`
+    Decl(Box<Stmt>),
+    /// `export default <expressão>;`
+    Default(Expr),
+    /// `export default function/class …` (com o nome local: o próprio, ou `*default*`)
+    DefaultDecl(Box<Stmt>),
+    /// `export { a, b as c } [from 'm']`: (nome local ou importado, nome exportado)
+    Named(Vec<(Name, Name)>, Option<Rc<str>>),
+    /// `export * [as ns] from 'm'`
+    All(Option<Name>, Rc<str>),
 }
 
 impl Clone for Func {
     fn clone(&self) -> Func {
         Func { name: self.name.clone(), params: self.params.clone(), rest: self.rest.clone(), body: self.body.clone(), expr_body: self.expr_body.clone(),
-            arrow: self.arrow, is_async: self.is_async, generator: self.generator, uses_args: self.uses_args, derived: self.derived }
+            arrow: self.arrow, is_async: self.is_async, generator: self.generator, uses_args: self.uses_args, derived: self.derived, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: self.strict }
     }
 }

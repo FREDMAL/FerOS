@@ -1,0 +1,58 @@
+3fe101828784418cf1e3c2e5f23a6ba0ab90f4ff
+:methodGET:schemehttps:path/:authoritywww.example.com
+828784be5886a8eb10649cbf
+:methodGET:schemehttps:path/:authoritywww.example.comcache-controlno-cache
+828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf
+:methodGET:schemehttps:path/index.html:authoritywww.example.comcustom-keycustom-value
+885f92497ca589d34d1f6a1271d882a60b532acf7f1f288f1c01fb5358d33c0c7da9b8a4b6c2ff408df2b0ffff8ffff7bfff8ffffb678b3d1fffc7fffbaa536d521f
+:status200content-typetext/html; charset=utf-8set-cookiea=1; Path=/; Securex-açãoolá mundo
+897b9e90af4de6291ca8928405ae57c322d39fefee29168bdc8723e6403a3d3ac95ca9fe689a25bee9f333fffd2ad231537fcbc1b59899f29ae8fe2b9564badf712202cee03af7e8d808a15f5ca9b7bff1e206e264b2d8d7f0a164fe13716fe448ffefa53c46cf8eac4edc9520d5fbf6dcbd45edfb0c1f589db3ffa0f1fcfa3f4968e8750e36e2a3b207d00f79616b4dfc38c5cfe64f7baefe5ff7efdfb99afbf72525a85d67ef04930d6e8f4de588cb531eba7df6f10796a79db65a6932f49bbf66bf8eaec761b077cf4fe1e8dd4dc97f8ecef9ebe0ef3ce77fb3b14d7ecf4badf88e3b1aed4ff1078178f329e63b54f7a9a6181b573c5c
+:status204varyde8gx_d6ncf10epf91d-ho;;_d-_zdoc9is0j8h-tcontent-length"lg_-;mxg9~e-d/n5"81u3_3xtpl!pf-t75v2s=eh60kvj50c e9content-lengthuv!w=5_3efr4! ed!t:-"2s~y wb3wk/h5dnsipzz5fk2z9ri1cache-controlr~0w"yojfljo oa5_lqsaj08x/-ui!6/:"dvary"9zzzzg4;zdmen2khv=dga-j8gx/ben/yj;qw=x4hh5344tfjgvq4!k7bdate7xj!8b7t:f!q7xkwo886v;o/mpzom75wbbr4qm!=w2wxfogo4mvn4//a4:w:
+887ba8ffed2d501fbef2fb67dcbd7a9a3e913373a31034a78e8fbe68c772674c1a6a8fb54872b8adecf03f588693c32a44e81c
+:status200vary~m4l1;vfz3zfkkibj_3:j/=4 wj99iba:g7i1mnbqns6p_uq80cache-controldw3 _706
+895c998c54403e94746989df92dfe5d75f6a67e4ae9b0933827e32ff7b9061c81ca7f8b04e3cd395ff0ef67e911b7b85f62b4aa561
+:status204content-lengthb2l=ajlj4/h9du"7794g9dpmrcg629bevary/6=6m!r26846p!7q9m2ivaryz2ue p1
+894086f2b507aa6581919fa7ff6e29e7a7633279bdb7d543f5ffef7b99f7dc14f8b65f31f77d917ff63f5ddd610e1673cd2f6b094586
+:status204x-long-0hj~: xjqi3ogz5k ok~varyzv0mwufxbv932~byv7/s6ehogfqrclri
+8b7b8879c59bfe2d96c93f58a3a025b23fb97b4b01cbda7647ddf058c188efff6b9faf6928a53f6976a409cfe68b3c7f5881ed6281f362a571fa5c6ab14ca5c0a8dbdedc4ff151fbd3ffdfb37bf121865fbec1eb24aa7a7144415ff08f6296a3ad821f6f3ddfb6b226af140fbfa95ab1cb94d6e0e576ad97a7b889ee34a7ecf2c4ef453ffb07ab5be8862e7427ff5cfb0ff0e19d7168ff98bffbfcff170f2c6437df99bf
+:status304vary86-5!ufrdcache-controll1erb;fqf=oeqh3av90r/ic7~phkqdlmt;t7ns26"lrwcache-controlqetagxetag69m64p2g :1 58z6t!novm~;izwdiae;q1kdf y6 s=p!setaglkr2aqxv9upctnwlavyf4r6:mp6afserverfjz_czbtt;of_7j ~=yu5js/:jc~6;1!6i76-b"_~"!:ofbci;xg
+8d5c83fb8fef5ca2adbec364ae3d2a8e95aec5ed5d47b8cb7e8ad7f28231f77292c1d3bf6b9fc25858df629991bb3f99bf8abf96d1ffd750cb2ccefd2995a8d0c95c159ebf61afa8b14bd1dede4d07db964fffdf276dbf71f51b7fc8bda7a03c7ab67ee3b7bfb9e9ffe8d1dbc97dfa88be4364964d2758a047df4aec0b96d3e431fdfb7dfaa5900260d710dc8f9bab40ee84f6b9dbddcad37b9af73f5b9d4b538dbe7177104cfd35cb4777e5b6bf3d96a6307a074086f2b507aa659c9babd59de46ec5bc9bf971dfbaa5b2bf5eee08298cc40fff5a89b1ff
+:status404content-length;b;content-lengthp5qa3e68f 7e4qeqpno:35ye4"sc/;:me=jvq:!t/-ietagd5r"g!n"5s~7s333h9mtf4bs3e62rydatene_fj7qxi=;6rh~xo55zbka5"2ztj0wyuhvauvzhm~asqxezy_ex1rdrgdcache-controls;jpr16umx1b;z99nfd02/i:s5d9ik40vstq:qz:ptvaryzhk:ken659o2v21i9mpflv9fupxq-mb0y0x-long-6nyrvd5r-xi"67;nfrpyz:21tbic1~4_5a
+8d589b6455cc7e9d1dfe66fe2e332be4198eb12e7ff526fbecefd87f89e6628f762a7d763c031bc966cb6e56d3b5ff
+:status404cache-control32pgojj7"g!:3f9caio-c:~ti;q7;1!hgetag7_myqo=aa8t3ru:p47p
+887ba4b89923a5bfe6e025ec7503e4ed93f8efffd079fe7dd234385a9ba5349d93f644cc36c51f619a029241d3dc9547074049ffd928f62ffedb3cbd7bd345c759227f4086f2b507aa6585a4f5e7b8bacc396c97c0277eaf5e121964ffeb54f97854dbe5a8fec15fdfb27a232593b5255c92f3677609dbffbfc5b624707d9633ccd7ff59
+:status200vary:tdbm5":0fqo 1xo5c!v~0x"zmas6en5mtmo3oqsg/5/ldate0 d=jzdnb=j0d~dlz2~uhfkvml:73ctx-long-2yxv2kgafrfw0h9nywt1fd~4mx82mux4b;0p;zcyc3edqmecontent-lengthxrv/cq~!urta=;ebog4~3
+8b7ba86ccdd034ff1d20aedb59f304ae53efad602dc234fbd6f50cc5ecc4b54c06fffa2a0e6032c7f35bdf5886422c5acf3dbf4086f2b507aa65858ca455d15d7d11153697df6adc5c8ab935c64930da38bc91076283a608bf61ae2f9728141d941cdf707ff58f1513cf7e84abb120b950ed07f3e686125a88dbed14137b51fe9f6f4b73afbfe2c0237694912b780023f3729f7eea187a86797dade59ea61f
+:status304vary5i5lat!j=puu3x=f6mzkp0e:c498uk1geq/fng05~2loi03/"p8cache-controlssr-rxqx-long-2m2plppjs_muezqp6content-length:g:3cga4o2xcsoetagm=_dateex6l2=q ag;=~/wncxvjcnqc=:nau0"xl/tenc594e0gz 9j;8f:kz!r0sserverdt-w00bx:mzzna1k1hfz-x3kia
+894086f2b507aa6581aaf72acc7973af4f08eaef52cde9ba5262356c907dfa97ffac7f1d7ecec7b6296a85aa27b77afaf13f4aff
+:status204x-long-0zf-/x6kjwsk7kegy5mtic4ud=;yf~/!k;o/z/m4l-ncz7kywhjp
+885ca8fe48a5b3fa8197fed370098ab0fa53c89c15118d86d9ac4c33435ee629bc07cca271c5084fb34b6f58a572591cf570d1958fe27a4cda3aff272f863b75b58b19e9d9c6aa8bb30e576f925347bebf7f76a3b7d75ed3bb27df913eec5fc4dd9efbf7e7b7af2b74f3de511e862443bd93f712968c9f6187431f61039e6437
+:status200content-length"c uhy=39;t:0t_p1y x262lba/53p2/3l4zgeiw1xf266 cc;ifucache-control6fd6y:ibe/!hmi5sk"oew/qku/r3jq64n_q/6puxcmlzk;serveruykqh7d;x297_!gq8;zxqyx-jxvf2ol/ds7qt;_ uacdates/;106xdi
+895ca024720d6f0999df0f1c11262355e586ba9875fff7a0a62fdf452cf7d8725c7fc75c9f88503add7d46491e8fdd15f59261b0fa94f4052ec171cb9700c50e24a9fb934086f2b507aa6585aa6bffaf0fd05996e0a83cdd8f7093f7fe3b7ff64b3edffe43fcbbd9172a95c1f5ed5d3d6da7d7782bf5f74086f2b507aa6599a279a69dfe07184eb26af6c4455baf42473ccc75f1d3f88e321bf8b9f64fe0a42c5e7f61aa7942fff7d4d5d554e427dcbf7f686a634d72a45bdc3da3f1d9127ff7cdb038d2188c1185d9bc35ffd91e5c8bffecab23a846ed28907e3f7b866ff8a1b8bc7f589aecb75455fc1dbeb3fdcadff0fcdf76f89bdfb943723f3527b05e
+:status204content-lengthcbda-wtg7w8o0_t_inx/4kiap~j2ge;j rzqad:9wcontent-length_2=75pkacd8bzlpkdga/9 mj0m7=:6::0/l6tet;dx-long-24~8ay13f:2logqo:chv!q~dr;9"1"7qs:nf6akqpmkumyv=py;x-long-38447!ab1o-tnz/_e-kjcbhg/kwj!bbci!:;c!ece_xdate8 e~ygpnnhcc;f;;s4gig:nsuv1qbwqsd~xu=64s/b0b17gw4~d8content-length~f-sk1a7msdawvary5!l5_wcache-controlq-ksn!o5kh;f5!9g;uwgzzf1:bxntq18
+8d4086f2b507aa65818b64cf41fc41709e22b5de824086f2b507aa65839db7ab22fe3b44737766e7f15b94d89ffeb1d3a576c0ef8eb5db4f69baff628af5d3a2521b299bee6b3f
+:status404x-long-03i8=!=:cw_u7j2x-long-1uk32!q_oiv3:!p6mrt~/jjpu=7wkpumqgketagyjjtt1rmg;gr
+8d7b821fbf58ab0ff0773ed0cc7d3b41ec7587f85a2b803a972e7f111ff9a2e4ec86dedf7fc4c0afdfff7ffbf7d7b05a663f5cad03bfca945cb47e9b989d9eabafff6977c4cb32f55ffd69c8fefcbbdc0cd5fcd1edc9d8f1f7276b3d7b9065003f4086f2b507aa6599a4fe7c45da63a7dba7f6cd5d4c5fba5ab8f9fa7853ec0ca1fb866bc1ecffefafe7b07f9a1a
+:status404varyazcache-control1!o6;s3bjq=zap1!-_:0o ::!_o"l:h31uq;!g0pz~~;kq143bcontent-length07" l:uay5gcq8nk~m7wg-38n~46b;x7v03n"lz6h/w;dqryzdae00x-long-3"w_qgotz7oz3nkie;m4:9ojw ;03s9:i4wor~y"q1"l4
+8b768cb89b5a6c2c7dcaa79e89f527
+:status304server:tu451/;f xjtyd
+8b58af33be3ee21a83a8b711da09a2e87a05e3a55edeeac7f104aa3ff69a5bfe2a7651293bf3f601ccd36fc8d33d3f86eb6f619c807d6d67f859b510cf9083f92d1f7e7eee471b04fe7bcce34df4255f
+:status304cache-controli7w;_a ane:sq=g_jol2wjnz8k/!=f 9;tm5!n7f2 h9hq0oi459d43j!5p5date=aku3!-5 s3x10"el;x;:bb/c"vg645jcn
+897684f3dda75f58afa901ee1ecfc884786fdf772c73c5571b9fbd36fff5268bee527b7fdbcb49ed330c94b5029238f31e98e9f7fcff1fc75cacfe65a88a7db3f744ca50404d707e4c97fffbd9340096c615ae45236b3a49c0b7f1ec451ff3ea0894e8d01f9b62a36aae9f6308c7fca93cb54e66a3b16ac5449e7ffbfc74951f6ffff5b654ed27ff48393f62aeb9fcb12fa4a60eadc125be56135fcf5e93f9b9d7ec0d7a158b7745923173ffb077807d204c41afd7afe7d407123f4086f2b507aa659b81f3768db03d62223a2dd2c7ff96fc3d2f
+:status204serverxv479cache-controlns1v1q9dssw5zv6r6wn:5hvmu~ti_;fcz9z8-dztgacm4= d68/y/j;"!!content-length"fnc ;3;lg lc0g:axit9~qtl0cub1-:_d5-7ch0-!z2ea"y=_ j409getag4nj;a1aa" hfnhi4br-p2ldx~!jfs;9~53 qd~cadetag:"/fytt=k5=dux-24"kjhx:k;04y2r-vsrd/:~=v=aj=t_1pyy"y=o2sx-long-5xserverr1k_csj-jr9"5w8f
+8d61a83a6093f9f6cfff6aed10fd32f4af7829fdc4ef676d69c8a9a6aa65a3f8479596f1edde9591bf33794086f2b507aa65839697a5b047e2c7608e6254b3712d576b0330a280dd89df618af52c7211ff3ffd65b2ff58a0fbf73fff65ed6ac7b92a8e7ba05d7cd67a09dbc48fc727673ffb71a926e968ff61a24c510ae4cd5be7b7a9fcb5eba8abe9fc8d9ffed24ea72b1e4c29bd47f65177b4ed4f4086f2b507aa659b93e9dcf251ffd13fd05d2c002be91d8b23bf5edf7b85b596a7e8e7629da9f6913f6a7c87b575cde900eb223a7dc6273bb8610dd451e42405562d
+:status404dateot=d"z3~nq_ay38f8weoz_7q7u46_mmnmfl!sx--wz7jpc5xgxx-long-1fju=bwr7=bgcn-5_-nqr1g2_=iqcvdateyfbdc9x~35ecache-control;zh~fqu-o:f 6zl2kxpolcqwd9bdq6~:4dgjuadatet__2:g4uxqyhx4yk2pj"a3~mckoe/xi2gyb;e2vuo4hx-long-5jvodl~29j2jr00pjbr-svkqvaryu34hj6etagn94shqmx1qppgys0kdsj;b26v6i2a7slx1c0nr-
+89588974fffda298259606ec618b330a7ff7ee989348cbfc3b7baa91df1dd1f6dca3034652cae85bc93aff1e56807e1d13a59fc7ff6bb7ffbe96911336272375e3475ca763
+:status204cache-control7o~lm=ff=5rdatei/ ~;m_tmae!7varyd7wvs;5fa04i rpl-xck!x-=aw727ehw~pu~y-dsg526b78ibpfo/
+896290ecfc71cdfc53da383ed665daff814de35886ffed04b2767f7b9e72c9e79fd99e88e7e8a2ccfbeb1fdfafe01040e93dc9e7bfbafbfff42b5b
+:status204etagq9bbg!mqb=;-37p!2gwcache-control~lcrh3vary6rhhhzi8_ooj -3zkb;y!0==7czdxvzpv~1-u
+88769ae9fcf8ac2a7d8fccced05b434b8a467303db3f64212e3167f2c7769e788c4dda77461ac889d3e2e759e481cb256627ba0a770c802c8b2b95e47f589863f858f73d52ffff7cb2fa5869a4c75f73d2e3dea2f63f1f61acaed7ed6ec4548923eaf960f0252477d0bc4ce9ff9e80eea7837f34b0c58eccd59f7ffdfbffe98130c0fc53b77b9ce80b18827f42fe19478478f6ebf07ab968dbf424d0f27a056f511e5f58aeef6c15db50471c9d966d2f25e602ebbfc87d33e0907f3e043fe4ae9e607973ddc7d6e9481bf62622effc3b2f5f3f76922a5ca27b88fe3bb80fbeaea1ca9ca41449f7
+:status200serverj"wp1 ;axg7leu1m6 boi0z3;ccc:/r"/server8c/gqh7a1pcshtw:khd=6rf3_8j2h6is0-srpf8scache-control/!-o:ym9~x39t/44tbpvom68y_zawdatepu9u5rsnsdbk9e=w2 d7y2wg7o"j0v wi"m//r7g4r;~;~i0ga09_h5varyj0r/=hy2!3swswz79=y:ua5y2tl8tj1-y_ofcache-controlvu=pun1abdq-5t8t8/177"1y3wc="w2a"e7og0x6z:9-jm05z2/_v!7fkxserveret6lh:s!v60;k7s6n6m0ld;
+8b5ca0fb27f0018d3ffdfe1f1a7dcd10d48e9a1b7d6b2e3ce745a90413f4eaeb934737628875b6580c9707fcc5
+:status304content-length;c!0aat~!9atzg_a bml59-r:86j-m0=hjk76gbgetag753/1d:a"_
+894086f2b507aa65818cf1675259f73445f14898f51f628bf711052315d672758a8b7f62ae652083b365aff9f5fcfff623813efffadc75cb475f1ea81a3dbfe67eef7aefeee1670f87ebf54b28f158496291f75888afffa6969b1e33ff7b98afaf9f157bf5f7154969ca8e2fe4dffded00a2f2f57ee07361879ff97257acf51f
+:status204x-long-0wrkcr;g_ewm2/ybetagz_c2d/ppock_luetag3t0=q5ep"y"~_o0tz~5bpflkwylasz9xhv8yvz:eh1w9pym3swp1cr bvcache-controlp~ifmr8i9varypkxwnzy;_nt46no2"i~q=2_x8pz=6dateh"6f8ryb
+8b6295ffecbfc507b695262bfe5c4d25ffea653a0dffdf7f7694f6cfdfd9aca23f3fca9fc78046a7ff7f866bf7e34086f2b507aa658585a113d901ff
+:status304etag~f!loum ge9x6tme~tfosi~zserverz3;;irlbx" !w0b ~!3pzwx-long-2lshr=o
+8d629fea1a53d3d11f4fdfdd0b1d66fffaef60a9fcade073dc412283f892bfe6725b
+:status404etagk1mtjyc9t;;l-o-5~7q1 "-wah:sc_=!dp"hcu

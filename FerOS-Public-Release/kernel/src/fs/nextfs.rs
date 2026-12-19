@@ -177,6 +177,7 @@ impl<D: BlockDevice> NextFs2<D> {
     }
 
     pub fn into_device(self) -> D { self.disk }
+    pub fn device_mut(&mut self) -> &mut D { &mut self.disk }
     pub fn free_sectors(&self) -> u32 { (DATA_LBA..self.total).filter(|&l| !self.is_used(l)).count() as u32 }
 
     // ------------------------------------------------------------- bitmap
@@ -545,6 +546,34 @@ impl<D: BlockDevice> NextFs<D> {
     pub fn format(disk: D) -> Result<Self, StorageError> { super::nextfs3::NextFs3::format(disk).map(NextFs::V3) }
     pub fn version(&self) -> u32 { match self { NextFs::V2(_) => 2, NextFs::V3(_) => 3 } }
     pub fn into_device(self) -> D { match self { NextFs::V2(f) => f.into_device(), NextFs::V3(f) => f.into_device() } }
+    pub fn device_mut(&mut self) -> &mut D { match self { NextFs::V2(f) => f.device_mut(), NextFs::V3(f) => f.device_mut() } }
+}
+
+/// C22.8: como o NextFS do disco foi montado (para o log).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JournalInfo { pub region: Option<(u32, u32)>, pub replayed: u32, pub created: bool, pub why_off: &'static str }
+
+impl<D: BlockDevice> NextFs<crate::io::journal::JDisk<D>> {
+    /// C22.8: monta com o journal: reaplica a transação pendente (se houver) ANTES de montar, monta, e num v3 sem
+    /// journal reserva um (1 MiB). `journal = false` (`fer.disk.journal=0`) monta como na C22.7.
+    pub fn mount_journaled(mut disk: crate::io::journal::JDisk<D>, journal: bool) -> Result<(Self, JournalInfo), StorageError> {
+        let mut info = JournalInfo::default();
+        if !journal { info.why_off = "desligado (fer.disk.journal=0)"; return Self::mount(disk).map(|f| (f, info)); }
+        if let Some(r) = super::nextfs3::NextFs3::read_journal_region(&mut disk) {
+            match disk.enable(r) { Ok(n) => { info.region = Some(r); info.replayed = n; } Err(_) => info.why_off = "regiao do journal invalida" }
+        }
+        let mut fs = Self::mount(disk)?;
+        if info.region.is_none() && info.why_off.is_empty() {
+            match &mut fs {
+                NextFs::V2(_) => info.why_off = "NextFS v2 (sem journal)",
+                NextFs::V3(f) => match f.reserve_journal(crate::io::journal::JOURNAL_BLOCKS) {
+                    Ok(r) => match f.device_mut().enable(r) { Ok(_) => { info.region = Some(r); info.created = true; } Err(_) => info.why_off = "regiao do journal invalida" },
+                    Err(_) => info.why_off = "volume pequeno demais para o journal",
+                },
+            }
+        }
+        Ok((fs, info))
+    }
 }
 
 macro_rules! both { ($s:expr, $f:ident => $e:expr) => { match $s { NextFs::V2($f) => $e, NextFs::V3($f) => $e } }; }

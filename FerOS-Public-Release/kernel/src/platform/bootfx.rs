@@ -236,6 +236,7 @@ mod hw {
         if active {
             paint(&fb, &Poster::new(fb.width, fb.height));
             (*ST.get()).as_mut().unwrap().shown = true;
+            crate::platform::tela::attach(fb); // C27.4: daqui em diante a tela diz a etapa e o motivo de uma parada
             kprintln!("[BOOTFX] 1o quadro da animacao de boot na tela ({}x{}); a interface continua dele", fb.width, fb.height);
         } else {
             kprintln!("[BOOTFX] sem animacao: framebuffer ausente, nao-32bpp ou pequeno demais");

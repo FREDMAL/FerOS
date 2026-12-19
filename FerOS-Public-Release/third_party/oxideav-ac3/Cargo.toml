@@ -1,0 +1,27 @@
+# Cópia adaptada para o Fer (sem std, um fio só, só o decodificador) do crate oxideav-ac3 0.0.13 (AC-3 e E-AC-3, ATSC
+# A/52:2018), licença MIT. Veja LICENSE e NOTICE.md.
+# Mudanças (C27.6): codificador, demuxer, mistura, objetos JOC/Atmos e testes retirados (o som 5.1/7.1 do fluxo é o mesmo
+# sem eles); #![no_std] + alloc; `oxideav-core` trocado por src/nucleo.rs; `std` por src/padrao.rs; matemática pela libm.
+# A decodificação não mudou.
+[package]
+name = "oxideav-ac3"
+version = "0.0.13"
+edition = "2024"
+license = "MIT"
+publish = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+name = "oxideav_ac3"
+path = "src/lib.rs"
+
+[features]
+std = []
+
+[dependencies]
+libm = "0.2"
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }

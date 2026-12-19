@@ -59,6 +59,9 @@ pub(super) struct QsState {
     pub rot_anim: bool,
     pub rot_snap: Option<(Canvas, u8)>,
     pub auto_changed: bool,
+    /// C27.6: a tela de baixo (sem escurecer) guardada enquanto o painel anda, e onde ele estava no último quadro.
+    pub fundo: Option<Canvas>,
+    pub fundo_p: f32,
 }
 
 impl QsState {
@@ -67,6 +70,7 @@ impl QsState {
             p: Spring::new(0.0, 260.0, 27.0), hits: QsHits::default(), power_p: Spring::new(0.0, 230.0, 24.0), power_hits: Vec::new(),
             power_card: None, power_focus: 2, pending: None, action: None, brightness: 1.0, rot: 0, open0: false,
             sensor: false, auto_rot: true, sensor_rot: None, rot_anim: false, rot_snap: None, auto_changed: false,
+            fundo: None, fundo_p: 0.0,
         }
     }
 }
@@ -91,6 +95,25 @@ impl Shell {
         if self.qs.p.target > 0.5 { self.sound(Sound::Whoosh); }
         self.qs.p.animate_motion(0.0, fluent::ACTION_CENTER);
         self.dirty = true;
+    }
+    /// C27.6: com o painel andando (dedo ou animação) nada muda por baixo dele além do escurecimento: o primeiro quadro
+    /// desenha a tela e a guarda, os seguintes só copiam escurecendo. Cada quadro do gesto redesenhava papel de parede,
+    /// ícones e janelas inteiros. `true` = o fundo já está no canvas. Não vale com vídeo no plano, app externo, janela ou
+    /// página ainda se mexendo, teclado na tela, nem no redesenho de um pedaço.
+    pub(super) fn qs_fundo_pronto(&mut self, inteiro: bool) -> bool {
+        let anda = inteiro && self.qs.p.x > 0.001 && self.qs.p.x != self.qs.fundo_p && self.screen == Screen::Home && self.lock.settled()
+            && !self.win_busy() && !self.osk_visible() && self.external_app_surfaces.is_empty() && self.video_plane().is_none();
+        self.qs.fundo_p = self.qs.p.x;
+        if !anda { self.qs.fundo = None; return false; }
+        match &self.qs.fundo {
+            Some(f) if (f.w, f.h) == (self.cv.w, self.cv.h) => { self.cv.copy_darkened_from(f, 0.65 * self.qs.p.x.clamp(0.0, 1.0)); true }
+            _ => { self.qs.fundo = Some(Canvas::from_px(0, 0, Vec::new())); false }
+        }
+    }
+    /// C27.6: a tela de baixo acabou de ser desenhada: guarda (só se `qs_fundo_pronto` pediu) e escurece.
+    pub(super) fn qs_fundo_guarda(&mut self, w: f32, h: f32) {
+        if let Some(f) = &mut self.qs.fundo { *f = self.cv.clone(); }
+        if self.qs.p.x > 0.001 { self.cv.darken(Rect::new(0.0, 0.0, w, h), 0.65 * self.qs.p.x.clamp(0.0, 1.0)); }
     }
     /// Soltou o painel no meio do gesto: termina abrindo (367 ms) ou fechando (217 ms) com a curva Fluent, proporcional ao que falta.
     fn qs_release(&mut self, open: bool) {
@@ -154,7 +177,7 @@ impl Shell {
         if self.qs.auto_rot != on { self.qs.auto_rot = on; self.qs.auto_changed = true; self.dirty = true; }
         if on && self.qs.sensor { if let Some(r) = self.qs.sensor_rot { if r != self.qs.rot { self.set_rotation(r); } } }
     }
-    /// A rotação automática mudou pelo painel (a GUI grava em `/downloads/rotacao.cfg`).
+    /// A rotação automática mudou pelo painel (a GUI grava em `/config/rotacao.cfg`).
     pub fn take_auto_rotation_change(&mut self) -> Option<bool> { if core::mem::take(&mut self.qs.auto_changed) { Some(self.qs.auto_rot) } else { None } }
 
     /// Troca a resolucao INTERNA (a tela fisica continua a mesma; o laco principal escalona ao copiar). Recria o canvas.
@@ -185,7 +208,7 @@ impl Shell {
     }
 
     // ───────────── layout ─────────────
-    fn qs_height(&self) -> f32 { 506.0 * self.u }
+    fn qs_height(&self) -> f32 { 514.0 * self.u }
     fn qs_margin(&self) -> f32 { self.status_h() + 10.0 * self.u }
     /// Curso total do painel ao abrir (margem + altura + sombra): é a distância que o dedo percorre.
     pub(super) fn panel_h(&self) -> f32 { (self.qs_height() + self.qs_margin() + 26.0 * self.u).min(self.h as f32 * 0.92) }
@@ -199,7 +222,7 @@ impl Shell {
     // ───────────── entrada ─────────────
     /// Toque/pressão com o painel ou o menu de energia abertos. Devolve `true` se consumiu o evento.
     pub(super) fn qs_pointer_down(&mut self, x: f32, y: f32) -> bool {
-        if self.power_menu_open() {
+        if self.power_menu_open() || self.volume_warning_open() {
             self.drag = Some(Drag::PowerTap);
             return true;
         }
@@ -207,9 +230,10 @@ impl Shell {
             if let Some(sl) = self.qs.hits.slider.filter(|r| r.inset(-16.0 * self.u).contains(x, y)) {
                 self.set_brightness((x - sl.x) / sl.w);
                 self.drag = Some(Drag::Slider);
+            } else if self.som_ui.chips.iter().any(|r| r.w > 0.0 && r.contains(x, y)) {
+                self.drag = Some(Drag::Qs { y0: y, moved: false }); // C27.5: botões colados na barra de volume
             } else if let Some(sl) = self.qs.hits.volume.filter(|r| r.inset(-16.0 * self.u).contains(x, y)) {
-                self.set_volume((x - sl.x) / sl.w);
-                self.volume_tick(self.volume);
+                self.set_vol_frac((x - sl.x) / sl.w);
                 self.drag = Some(Drag::VolSlider);
             } else {
                 self.drag = Some(Drag::Qs { y0: y, moved: false });
@@ -225,7 +249,7 @@ impl Shell {
                 if let Some(sl) = self.qs.hits.slider { self.set_brightness((x - sl.x) / sl.w); }
             }
             Some(Drag::VolSlider) => {
-                if let Some(sl) = self.qs.hits.volume { self.set_volume((x - sl.x) / sl.w); self.volume_tick(self.volume); }
+                if let Some(sl) = self.qs.hits.volume { self.set_vol_frac((x - sl.x) / sl.w); }
             }
             Some(Drag::Qs { y0, moved }) => {
                 let moved = moved || (y - y0).abs() > TAP_SLOP * self.u;
@@ -271,6 +295,7 @@ impl Shell {
     }
 
     fn qs_tap(&mut self, x: f32, y: f32) {
+        if self.som_chip_tap(x, y) { return; }
         if self.qs.hits.power.is_some_and(|r| r.contains(x, y)) { self.power_menu_show(); return; }
         if self.qs.hits.lock.is_some_and(|r| r.contains(x, y)) { self.lock_now(); return; }
         if let Some(i) = self.qs.hits.tiles.iter().position(|r| r.contains(x, y)) {
@@ -297,6 +322,7 @@ impl Shell {
     }
 
     fn power_tap(&mut self, x: f32, y: f32) {
+        if self.volume_warning_open() { self.vol_warn_tap(x, y); return; }
         let hit = self.qs.power_hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a);
         self.power_choose(hit, x, y);
     }
@@ -314,6 +340,8 @@ impl Shell {
     /// Teclas com painel/menu abertos. Devolve `true` se consumiu a tecla.
     pub(super) fn qs_key(&mut self, k: Key) -> bool {
         if self.qs.pending.is_some() { return true; }
+        // C27.5: o aviso do volume só libera com o toque no botão (Enter sozinho não)
+        if self.volume_warning_open() { if matches!(k, Key::Escape) { self.vol_warn_answer(false); } return true; }
         if self.power_menu_open() {
             // C17: teclado: setas escolhem, Enter confirma (abre em Cancelar: Enter sozinho nunca desliga)
             match k {
@@ -438,27 +466,40 @@ impl Shell {
             let (cx, cy) = (px0 + m + 14.0 * u, sl.cy());
             cv.line(cx + a.cos() * 8.0 * u, cy + a.sin() * 8.0 * u, cx + a.cos() * 11.0 * u, cy + a.sin() * 11.0 * u, 1.6 * u, DIM);
         }
+        let kx = sl.x + sl.w * b;
+        if crate::theme::ferstyle() {
+            super::stylekit::ferstyle_track(cv, sl, b, crate::theme::fs::BLUE);
+            super::stylekit::glow_knob(cv, kx, sl.cy(), 13.0 * u, crate::theme::fs::BLUE, u);
+        } else {
         cv.rrect(sl, 5.0 * u, Paint::Solid(rgb(0x30, 0x30, 0x38)), 1.0);
         cv.rrect(Rect::new(sl.x, sl.y, sl.w * b, sl.h), 5.0 * u, Paint::VGrad(ACCENT, ACCENT2), 1.0);
-        let kx = sl.x + sl.w * b;
         cv.circle(kx, sl.cy() + 1.0, 14.0 * u, Paint::Solid(argb(90, 0, 0, 0)), 1.0);
         cv.circle(kx, sl.cy(), 13.0 * u, Paint::Solid(WHITE), 1.0);
-        // volume (mesmo desenho do brilho; o Fer ainda nao tem driver de som)
-        let vy = sy + 62.0 * u;
+        }
+        // volume (mesmo desenho do brilho)
+        let vy = sy + 70.0 * u; // C27.5: espaço para os botões do som
         let vs = Rect::new(px0 + m + 42.0 * u, vy, w - m * 2.0 - 52.0 * u, 10.0 * u);
         self.qs.hits.volume = Some(vs);
-        let vol = self.volume;
-        cv.text(&mut self.fonts, Weight::Regular, 12.0 * u, &format!("Volume {}%", (vol * 100.0 + 0.5) as u32), px0 + m, vs.y - 28.0 * u, Align::Left, DIM);
+        let (vol, alto) = (self.vol_frac(), self.volume > 1.0);
+        let cv = &mut self.cv;
+        cv.text(&mut self.fonts, Weight::Regular, 12.0 * u, &format!("Volume {}%{}", (self.volume * 100.0 + 0.5) as u32, if alto { " · cuidado com a audição" } else { "" }), px0 + m, vs.y - 28.0 * u, Align::Left, if alto { super::somui::ALERTA } else { DIM });
         let (sx, sy2) = (px0 + m + 14.0 * u, vs.cy());
         cv.rrect(Rect::new(sx - 9.0 * u, sy2 - 3.5 * u, 5.0 * u, 7.0 * u), 1.0 * u, Paint::Solid(DIM), 1.0);
         cv.tri((sx - 5.0 * u, sy2 - 3.5 * u), (sx + 1.0 * u, sy2 - 8.0 * u, ), (sx + 1.0 * u, sy2 + 8.0 * u), DIM);
         cv.tri((sx - 5.0 * u, sy2 + 3.5 * u), (sx + 1.0 * u, sy2 - 8.0 * u), (sx + 1.0 * u, sy2 + 8.0 * u), DIM);
         cv.arc(sx + 1.0 * u, sy2, 6.0 * u, -0.9, 0.9, 1.6 * u, DIM);
+        if crate::theme::ferstyle() { super::stylekit::ferstyle_track(cv, vs, vol, super::stylekit::FS_VOLUME); } else {
         cv.rrect(vs, 5.0 * u, Paint::Solid(rgb(0x30, 0x30, 0x38)), 1.0);
         cv.rrect(Rect::new(vs.x, vs.y, (vs.w * vol).max(1.0), vs.h), 5.0 * u, Paint::VGrad(ACCENT, ACCENT2), 1.0);
+        }
+        self.draw_vol_mark(vs);
+        self.draw_som_chips(px0 + w - m, vs.y - 24.0 * u);
+        let cv = &mut self.cv;
         let vk = vs.x + vs.w * vol;
+        if crate::theme::ferstyle() { super::stylekit::glow_knob(cv, vk, vs.cy(), 13.0 * u, super::stylekit::FS_VOLUME, u); } else {
         cv.circle(vk, vs.cy() + 1.0, 14.0 * u, Paint::Solid(argb(90, 0, 0, 0)), 1.0);
         cv.circle(vk, vs.cy(), 13.0 * u, Paint::Solid(WHITE), 1.0);
+        }
         // alça
         cv.rrect(Rect::new(px0 + w * 0.5 - 22.0 * u, ptop + qh - 16.0 * u, 44.0 * u, 5.0 * u), 2.5 * u, Paint::Solid(argb(110, 255, 255, 255)), 1.0);
     }
@@ -582,6 +623,36 @@ mod tests {
         t.pointer_up(100.0, 4.0);
         settle(&mut t);
         assert!(t.qs_is_open());
+    }
+
+    #[test]
+    fn c276_painel_andando_com_o_fundo_guardado_desenha_os_mesmos_pixels() {
+        for app in [None, Some(AppId::Settings)] {
+            let mut s = home();
+            if let Some(a) = app { s.open_app(a); settle(&mut s); }
+            s.render();
+            s.open_qs();
+            let mut usados = 0;
+            for k in 1..=12 {
+                s.update(1.0 / 60.0);
+                let com = s.render().px.clone();
+                usados += s.qs.fundo.is_some() as u32;
+                // o mesmo quadro, desenhando tudo
+                s.qs.fundo = None;
+                let p = core::mem::replace(&mut s.qs.fundo_p, s.qs.p.x);
+                s.dirty = true;
+                let sem = s.render().px.clone();
+                assert!(com == sem, "app {app:?}, passo {k}: {} pixels diferentes", com.iter().zip(&sem).filter(|(a, b)| a != b).count());
+                // volta ao estado do gesto, com o fundo de antes
+                s.qs.fundo_p = p - 1.0;
+                s.dirty = true;
+                s.render();
+            }
+            assert!(usados > 8, "app {app:?}: o fundo guardado foi usado ({usados})");
+            settle(&mut s);
+            for _ in 0..2 { s.dirty = true; s.render(); }
+            assert!(s.qs.fundo.is_none(), "parado não guarda a tela de baixo");
+        }
     }
 
     #[test]

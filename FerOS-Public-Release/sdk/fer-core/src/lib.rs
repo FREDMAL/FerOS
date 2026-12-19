@@ -5,6 +5,9 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod vpace;
+/// C22.10: o relógio de quadros único da interface (prazo, alvo da animação, cadência, regra do feixe, dano).
+pub mod compasso;
 pub mod pacer;
 pub mod anim;
 pub mod bootanim;
@@ -16,6 +19,7 @@ pub mod fsjobs;
 pub mod supervisor;
 pub mod fmath;
 pub mod gfx;
+pub mod theme;
 pub mod icons;
 pub mod keymap;
 pub mod present;

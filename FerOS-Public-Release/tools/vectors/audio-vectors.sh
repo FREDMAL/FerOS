@@ -24,6 +24,8 @@ $F -f lavfi -i "aevalsrc=0.5*sin(2*PI*660*t)*sin(2*PI*0.5*t)|0.3*sin(2*PI*880*t)
 $F -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t)|0.3*sin(2*PI*50*t)|0.3*sin(2*PI*900*t)|0.3*sin(2*PI*1100*t):s=48000:d=1:c=5.1" -c:a libvorbis -q:a 4 vorbis51.ogg
 for n in tone vorbis_q6 vorbis_mono vorbis_48k_q0; do $F -i $n.ogg -f s16le -acodec pcm_s16le ${n}_ogg.s16; done
 $F -i vorbis51.ogg -ac 2 -f s16le -acodec pcm_s16le vorbis51_stereo.s16
+PAN='pan=stereo|c0=0.5*FL+0.5*FC+0.353553*BL|c1=0.5*FR+0.5*FC+0.353553*BR'  # C27.7: mistura de cinema (fala inteira), a meia escala
+$F -i vorbis51.ogg -af "$PAN" -f s16le -acodec pcm_s16le vorbis51_cinema.s16
 # Opus (libopus): CELT, SILK banda estreita/larga, hibrido, baixa latencia e 5.1 (familia 1); referencia = libopus via ffmpeg
 SPEECH="aevalsrc=0.35*sin(2*PI*(180+40*sin(2*PI*3*t))*t)*(0.6+0.4*sin(2*PI*2*t))+0.15*sin(2*PI*900*t)*sin(2*PI*1.3*t)+0.01*(random(3)-0.5):s=48000:d=3"
 $F -f lavfi -i "$SPEECH" -ar 8000 -c:a libopus -b:a 10k -application voip opus_silk_nb.opus
@@ -33,6 +35,7 @@ $F -f lavfi -i "$SRC" -ar 48000 -c:a libopus -b:a 96k -application lowdelay -fra
 $F -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t)|0.3*sin(2*PI*50*t)|0.3*sin(2*PI*900*t)|0.3*sin(2*PI*1100*t):s=48000:d=1:c=5.1" -c:a libopus -b:a 192k -mapping_family 1 opus51.opus
 for n in tone opus_silk_nb opus_silk_wb opus_hybrid opus_celt_lowdelay; do $F -c:a libopus -i $n.opus -ar 48000 -f s16le -acodec pcm_s16le ${n}_opus.s16; done
 $F -c:a libopus -i opus51.opus -ac 2 -f s16le -acodec pcm_s16le opus51_stereo.s16
+$F -c:a libopus -i opus51.opus -af "$PAN" -f s16le -acodec pcm_s16le opus51_cinema.s16
 # AAC-LC (codificador nativo do ffmpeg); referencia = decodificador AAC do ffmpeg. Cliques forcam janelas curtas.
 CLK="aevalsrc='0.35*sin(2*PI*440*t)+0.15*sin(2*PI*3100*t)*sin(2*PI*0.7*t)+0.5*lt(mod(t,0.37),0.0015)+0.003*(random(4)-0.5)|0.3*sin(2*PI*330*t)+0.2*sin(2*PI*5200*t+t*t)+0.5*lt(mod(t+0.1,0.53),0.0015)+0.003*(random(5)-0.5)':s=44100:d=3"
 $F -f lavfi -i "$CLK" -c:a aac -b:a 128k -aac_pns 0 -metadata title="Faixa AAC" -metadata artist="Fer" -metadata album="Testes" aac_stereo.m4a
@@ -44,5 +47,8 @@ $F -f lavfi -i "anoisesrc=color=pink:amplitude=0.3:d=3:r=44100" -ac 2 -c:a aac -
 $F -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t)|0.3*sin(2*PI*50*t)|0.3*sin(2*PI*900*t)|0.3*sin(2*PI*1100*t):s=48000:d=1:c=5.1" -c:a aac -b:a 256k -aac_pns 0 aac51.m4a
 for n in aac_stereo.m4a aac_mono22.m4a aac_adts.aac aac_frag.m4a aac_48k_96.m4a aac_pns.m4a; do $F -i $n -f s16le -acodec pcm_s16le $n.s16; done
 $F -i aac51.m4a -ac 2 -f s16le -acodec pcm_s16le aac51.m4a.s16
+$F -i aac51.m4a -af "$PAN" -f s16le -acodec pcm_s16le aac51_cinema.s16
+# C27.7: filme 5.1 com a fala só no central a -31 dBFS
+$F -f lavfi -i "aevalsrc=0.01*sin(2*PI*220*t)|0.01*sin(2*PI*330*t)|0.0632*(0.6+0.4*sin(2*PI*4*t))*(sin(2*PI*180*t)+0.6*sin(2*PI*360*t)+0.4*sin(2*PI*900*t)+0.2*sin(2*PI*2400*t))/1.33|0.02*sin(2*PI*40*t)|0.006*sin(2*PI*500*t)|0.006*sin(2*PI*700*t):s=48000:d=6:c=5.1" -c:a aac -b:a 128k filme51_fala.m4a
 for n in stereo16 mono16 stereo24; do $F -i $n.flac -f s16le -acodec pcm_s16le $n.s16; done
 ls -l

@@ -101,6 +101,13 @@ pub struct Effects { pub woken: Slots, pub pi_dirty: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KitStats { pub sem_acquires: u64, pub sem_blocks: u64, pub sem_timeouts: u64, pub port_writes: u64, pub port_reads: u64, pub port_blocks: u64, pub port_timeouts: u64 }
 
+/// C22.8: caminho que um processo em sandbox (`CAP_SANDBOX` sem `CAP_FS`) pode usar: dentro de `/cache/`, sem `.`/`..`
+/// nem partes vazias (não dá para sair de lá).
+pub fn sandbox_path_ok(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/cache/") else { return path == "/cache" };
+    !rest.is_empty() && rest.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
 pub struct KernelKit {
     pub sems: SemTable,
     pub ports: PortTable,
@@ -113,6 +120,19 @@ pub struct KernelKit {
 impl Default for KernelKit { fn default() -> Self { Self::new() } }
 
 impl KernelKit {
+    /// C22.8: um processo em sandbox só mexe nos objetos do Kit do próprio team (`a` = argumentos da syscall).
+    /// Objeto inexistente passa (a própria syscall devolve o erro). `SYS_FIND_PORT` é filtrado no resultado.
+    pub fn sandbox_allows(&self, team: u32, nr: u64, a: &[u64; 6]) -> bool {
+        use crate::syscall::*;
+        let mine = |t: Result<u32, KitError>| t.map_or(true, |t| t == team);
+        match nr {
+            SYS_WRITE_PORT | SYS_READ_PORT | SYS_PORT_INFO | SYS_CLOSE_PORT | SYS_DELETE_PORT => mine(self.ports.get(a[0] as i32).map(|p| p.team)),
+            SYS_ACQUIRE_SEM | SYS_RELEASE_SEM | SYS_GET_SEM_COUNT | SYS_DELETE_SEM => mine(self.sems.get(a[0] as i32).map(|s| s.team)),
+            SYS_CLONE_AREA => mine(self.areas.get(a[2] as i32).map(|x| x.team)),
+            _ => true,
+        }
+    }
+
     pub const fn new() -> Self {
         KernelKit { sems: SemTable::new(), ports: PortTable::new(), areas: area::AreaTable::new(), tsrc: timesrc::TimeSources::new(), waits: [None; MAX_SLOTS], stats: KitStats { sem_acquires: 0, sem_blocks: 0, sem_timeouts: 0, port_writes: 0, port_reads: 0, port_blocks: 0, port_timeouts: 0 } }
     }
@@ -321,6 +341,21 @@ mod tests {
     fn kit() -> std::boxed::Box<KernelKit> {
         let mut b: std::boxed::Box<core::mem::MaybeUninit<KernelKit>> = std::boxed::Box::new_uninit();
         unsafe { b.as_mut_ptr().write(KernelKit::new()); b.assume_init() }
+    }
+
+    #[test]
+    fn c228_sandbox_so_mexe_no_que_e_seu() {
+        use crate::syscall::*;
+        let mut k = kit();
+        let gui = k.create_port(1, 8, name("gui-acorda")) as u64;
+        let mine = k.create_port(30, 8, name("meu")) as u64;
+        let s = k.create_sem(1, 0, name("s"), 0) as u64;
+        assert!(!k.sandbox_allows(30, SYS_WRITE_PORT, &[gui, 0, 0, 0, 0, 0]), "nao escreve na porta da interface");
+        assert!(k.sandbox_allows(30, SYS_WRITE_PORT, &[mine, 0, 0, 0, 0, 0]));
+        assert!(!k.sandbox_allows(30, SYS_RELEASE_SEM, &[s, 1, 0, 0, 0, 0]));
+        assert!(k.sandbox_allows(1, SYS_RELEASE_SEM, &[s, 1, 0, 0, 0, 0]));
+        assert!(k.sandbox_allows(30, SYS_WRITE_PORT, &[9999, 0, 0, 0, 0, 0]), "inexistente: a syscall devolve o erro");
+        assert!(k.sandbox_allows(30, SYS_CREATE_PORT, &[0; 6]));
     }
 
     #[test]

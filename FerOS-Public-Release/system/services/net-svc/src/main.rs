@@ -17,7 +17,7 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 use netcore::proto::*;
-use netcore::{build_request_ex, is_redirect, parse_head, resolve, FetchSpec, Url, MAX_BODY, MAX_HTML, MAX_FETCH_BODY, MAX_IMG_BODY, MAX_REDIRECTS, MAX_SCRIPT_BODY};
+use netcore::{build_request_h, is_redirect, parse_head, resolve, FetchSpec, Url, MAX_BODY, MAX_HTML, MAX_FETCH_BODY, MAX_IMG_BODY, MAX_REDIRECTS, MAX_SCRIPT_BODY};
 use fer_rt::{println, sys};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
@@ -246,7 +246,14 @@ struct Stack {
     dns_cache: Vec<(String, Ipv4Address, u64)>,
     /// Sockets abortados: saem do conjunto depois da próxima rodada (para o RST sair).
     closing: Vec<SocketHandle>,
+    /// C22.9: rodadas seguidas da pilha em que nada mudou (com pedidos andando, o laço passa a dormir 1 ms depois de
+    /// algumas: antes girava sem parar, ~98% de um núcleo durante a atualização, disputando a trava global com o som)
+    idle_polls: u32,
+    /// C24: número desta pilha (uma nova a cada troca de rede): conexões guardadas de outra pilha não valem mais.
+    gen: u32,
 }
+
+static STACK_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 fn now() -> Instant { Instant::from_millis(sys::time_ms() as i64) }
 
@@ -259,14 +266,16 @@ impl Stack {
         let mut sockets = SocketSet::new(Vec::new());
         let dhcp = sockets.add(dhcpv4::Socket::new());
         let dns = sockets.add(dns::Socket::new(&[], Vec::new()));
-        Stack { nic, iface, sockets, dhcp, dns, ip: None, next_port: 49152, tls_cfg: None, dns_cache: Vec::new(), closing: Vec::new() }
+        Stack { nic, iface, sockets, dhcp, dns, ip: None, next_port: 49152, tls_cfg: None, dns_cache: Vec::new(), closing: Vec::new(), idle_polls: 0,
+            gen: STACK_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed) }
     }
 
     /// Uma rodada: move quadros, avanca timers e aplica eventos do DHCP.
     fn pump(&mut self) {
         if let Net::Wifi(d) = &mut self.nic { d.poll(); }
         let t = now();
-        self.iface.poll(t, &mut self.nic, &mut self.sockets);
+        let moved = matches!(self.iface.poll(t, &mut self.nic, &mut self.sockets), smoltcp::iface::PollResult::SocketStateChanged);
+        self.idle_polls = if moved { 0 } else { self.idle_polls.saturating_add(1) };
         for h in core::mem::take(&mut self.closing) { self.sockets.remove(h); }
         // Copia o evento antes de mexer em outros sockets (o original empresta o SocketSet).
         enum Ev { None, Cfg(Ipv4Cidr, Option<Ipv4Address>, Vec<IpAddress>), Lost }
@@ -335,6 +344,141 @@ fn unique_download(name: &str) -> String {
     alloc::format!("/downloads/{name}")
 }
 
+// ------------------------------------------------------------------ C24 (N2): estado comum dos pedidos
+/// Conexão parada esperando o próximo pedido ao mesmo servidor (HTTP/1.1 *keep-alive*).
+struct Pooled { host: String, port: u16, tls: bool, sock: SocketHandle, t: Option<tls::Tls>, since: u64, gen: u32 }
+/// No máximo tantas conexões paradas, e por quanto tempo (os servidores costumam fechar em 5–60 s).
+const POOL_MAX: usize = 8;
+const POOL_IDLE_MS: u64 = 15_000;
+
+/// Cookies, conexões paradas e o índice do cache: vivem nos `Jobs` (sobrevivem à troca da pilha de rede).
+struct Shared { jar: netcore::cookie::Jar, jar_dirty: bool, jar_saved: u64, pool: Vec<Pooled>, cache: netcore::cache::Index,
+    reused: u32, fresh_conns: u32, cache_hits: u32, revalidated: u32 }
+
+/// O índice do cache mora na memória: ao (re)nascer — boot ou auto-recuperação — o `net-svc` relê o que já está em
+/// `/cache/http`. Corpo sem `.meta` (ou `.meta` estragado, ou tamanhos que não batem) é apagado; o que passar do teto
+/// sai do mais antigo para o mais novo. Sem isso, cada reinício deixava arquivos órfãos crescendo no disco.
+fn rebuild_cache_index() -> netcore::cache::Index {
+    let dir = netcore::cache::DIR;
+    let mut names: Vec<String> = Vec::new();
+    let mut raw = [[0u8; 64]; 32];
+    let mut start = 0u64;
+    loop {
+        let n = sys::readdir(dir, &mut raw, start);
+        if n <= 0 { break; }
+        for b in &raw[..n as usize] {
+            let len = (b[5] as usize).min(56);
+            if let Ok(name) = core::str::from_utf8(&b[8..8 + len]) { if name != "." && name != ".." && b[4] != 2 { names.push(String::from(name)); } }
+        }
+        start += n as u64;
+        if names.len() > 20_000 { break; }
+    }
+    let mut ok: Vec<(String, u64, u64)> = Vec::new();
+    for nm in &names {
+        let Some(k) = nm.strip_suffix(".meta") else { continue };
+        let m = read_all(&netcore::cache::meta_path(k), 64 * 1024).and_then(|t| netcore::cache::Meta::from_text(&String::from_utf8_lossy(&t)));
+        let body = sys::stat(&netcore::cache::body_path(k)).ok().map(|(_, sz)| sz);
+        match (m, body) {
+            (Some(m), Some(sz)) if sz == m.size && sz <= netcore::cache::MAX_ENTRY => ok.push((String::from(k), sz, m.stored)),
+            _ => { let _ = sys::unlink(&netcore::cache::meta_path(k)); let _ = sys::unlink(&netcore::cache::body_path(k)); }
+        }
+    }
+    // corpos sem `.meta` (gravação interrompida)
+    for nm in &names {
+        if let Some(k) = nm.strip_suffix(".bin") { if !ok.iter().any(|e| e.0 == k) { let _ = sys::unlink(&netcore::cache::body_path(k)); } }
+    }
+    ok.sort_by_key(|e| e.2);
+    let mut idx = netcore::cache::Index::new();
+    for (k, sz, t) in &ok {
+        for gone in idx.put(k, *sz, *t) { let _ = sys::unlink(&netcore::cache::body_path(&gone)); let _ = sys::unlink(&netcore::cache::meta_path(&gone)); }
+    }
+    if !ok.is_empty() { println!("[net] cache http: {} entradas, {} KiB relidas de {}", idx.len(), idx.total / 1024, dir); }
+    idx
+}
+
+impl Shared {
+    fn new() -> Shared {
+        let mut jar = netcore::cookie::Jar::new();
+        if let Some(t) = read_all(fer_rt::paths::COOKIES, 4 << 20) {
+            let n = jar.load_text(&String::from_utf8_lossy(&t), sys::wall_time().unwrap_or(0));
+            println!("[net] cookies: {} lidas de {}", n, fer_rt::paths::COOKIES);
+        }
+        let _ = sys::mkdir(netcore::cache::DIR);
+        let cache = rebuild_cache_index();
+        Shared { jar, jar_dirty: false, jar_saved: 0, pool: Vec::new(), cache, reused: 0, fresh_conns: 0, cache_hits: 0, revalidated: 0 }
+    }
+    /// Grava as cookies persistentes (no máximo a cada 5 s, e só se mudaram).
+    fn save_jar(&mut self, force: bool) {
+        let now = sys::time_ms();
+        if !self.jar_dirty || (!force && now.saturating_sub(self.jar_saved) < 5_000) { return; }
+        self.jar_dirty = false;
+        self.jar_saved = now;
+        let t = self.jar.to_text(sys::wall_time().unwrap_or(0));
+        if !write_all(fer_rt::paths::COOKIES, t.as_bytes()) { println!("[net] cookies: nao consegui gravar {}", fer_rt::paths::COOKIES); }
+    }
+    /// Pega uma conexão parada com o mesmo servidor (viva, da pilha atual).
+    fn take_conn(&mut self, st: &mut Stack, u: &Url) -> Option<(SocketHandle, Option<tls::Tls>)> {
+        while let Some(i) = self.pool.iter().position(|c| c.host == u.host && c.port == u.port && c.tls == u.tls) {
+            let c = self.pool.swap_remove(i);
+            if c.gen != st.gen { continue; }
+            let s = st.sockets.get::<tcp::Socket>(c.sock);
+            if s.is_active() && s.may_send() && s.may_recv() && !s.can_recv() { return Some((c.sock, c.t)); }
+            st.sockets.get_mut::<tcp::Socket>(c.sock).abort(); st.closing.push(c.sock);
+        }
+        None
+    }
+    /// Solta as paradas há muito tempo, as fechadas pelo servidor e as de outra pilha.
+    fn prune(&mut self, st: Option<&mut Stack>) {
+        let now = sys::time_ms();
+        let Some(st) = st else { self.pool.clear(); return };
+        let gen = st.gen;
+        let mut keep = Vec::new();
+        for c in core::mem::take(&mut self.pool) {
+            if c.gen != gen { continue; }
+            let s = st.sockets.get::<tcp::Socket>(c.sock);
+            if now.saturating_sub(c.since) > POOL_IDLE_MS || !s.is_active() || !s.may_recv() || s.can_recv() {
+                st.sockets.get_mut::<tcp::Socket>(c.sock).abort(); st.closing.push(c.sock);
+            } else { keep.push(c); }
+        }
+        self.pool = keep;
+    }
+}
+
+fn read_all(path: &str, max: usize) -> Option<Vec<u8>> {
+    let fd = sys::open(path, fer_rt::abi::O_READ);
+    if fd < 0 { return None; }
+    let (mut out, mut b) = (Vec::new(), [0u8; 4096]);
+    loop { let n = sys::read(fd as u64, &mut b); if n <= 0 || out.len() > max { break; } out.extend_from_slice(&b[..n as usize]); }
+    sys::close(fd as u64);
+    Some(out)
+}
+fn write_all(path: &str, data: &[u8]) -> bool {
+    let fd = sys::open(path, fer_rt::abi::O_WRITE | fer_rt::abi::O_CREATE | fer_rt::abi::O_TRUNC);
+    if fd < 0 { return false; }
+    let mut off = 0;
+    while off < data.len() { let n = sys::write(fd as u64, &data[off..(off + 64 * 1024).min(data.len())]); if n <= 0 { break; } off += n as usize; }
+    sys::close(fd as u64);
+    off == data.len()
+}
+/// Copia um arquivo (cache → resposta, resposta → cache). Devolve os bytes copiados.
+fn copy_file(from: &str, to: &str, max: u64) -> Option<u64> {
+    let fi = sys::open(from, fer_rt::abi::O_READ);
+    if fi < 0 { return None; }
+    let fo = sys::open(to, fer_rt::abi::O_WRITE | fer_rt::abi::O_CREATE | fer_rt::abi::O_TRUNC);
+    if fo < 0 { sys::close(fi as u64); return None; }
+    let mut b = vec![0u8; 64 * 1024];
+    let mut n_total = 0u64;
+    let ok = loop {
+        let n = sys::read(fi as u64, &mut b);
+        if n < 0 { break false; }
+        if n == 0 { break true; }
+        n_total += n as u64;
+        if n_total > max || sys::write(fo as u64, &b[..n as usize]) != n { break false; }
+    };
+    sys::close(fi as u64); sys::close(fo as u64);
+    if ok { Some(n_total) } else { let _ = sys::unlink(to); None }
+}
+
 // C3.107: VÁRIOS pedidos andam ao mesmo tempo. Cada pedido é uma máquina de estados (`Job`) que avança um pouco a
 // cada volta do laço principal, sem esperar: página, imagens, scripts e os `fetch`/XHR das páginas não fazem mais fila
 // um atrás do outro, e o Wi-Fi continua sendo atendido durante downloads longos.
@@ -348,10 +492,14 @@ const SLICE: usize = 64 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase { Resolve, Connect, Handshake, Send, Head, Body }
 enum Rd { Data(usize), Pending, Eof }
-enum Adv { Pending, Done(Outcome), Redirect(String, u16) }
+enum Adv { Pending, Done(Outcome), Redirect(String, u16), Retry }
 
 /// Destino do corpo da resposta.
-struct BodyOut { fd: u64, path: String, name: String, status: u16, total: usize, raw: usize, cap: usize, want: Option<usize>, truncated: bool, slim: Option<netcore::slim::Slim>, slim_out: Vec<u8>, keep_on_error: bool }
+/// C23: `wire` = bytes do fio (o `Content-Length` conta estes); `raw` = bytes do conteúdo já sem `chunked`/`gzip` (o teto
+/// do modo conta estes); `dec` tira os pedaços e descomprime.
+struct BodyOut { fd: u64, path: String, name: String, status: u16, total: usize, raw: usize, wire: usize, cap: usize, want: Option<usize>, truncated: bool, slim: Option<netcore::slim::Slim>, slim_out: Vec<u8>, keep_on_error: bool, dec: netcore::http::Body, dbuf: Vec<u8>,
+    /// C24: próximo aviso de progresso (`K_PROG`, modos de fluxo e download) e o total anunciado.
+    prog_next: usize, prog_total: u64 }
 
 struct Job {
     id: u32, from: u32, mode: u8,
@@ -359,13 +507,20 @@ struct Job {
     url: Url, hop: u8, phase: Phase,
     query: Option<dns::QueryHandle>, sock: Option<SocketHandle>, tls: Option<tls::Tls>,
     t_phase: u64, last: u64, sent: usize, req: Vec<u8>, head: Vec<u8>, out: Option<BodyOut>,
+    /// C24: a conexão veio do *pool* (se cair antes da resposta, tenta uma vez numa nova); a resposta deixa a conexão
+    /// ser guardada de novo (tamanho conhecido e sem `Connection: close`).
+    reused: bool, retried: bool, keep: bool,
+    /// C24: entrada recém-gravada no cache, para o índice (chave, tamanho, quando).
+    evicted: Option<(String, u64, u64)>,
+    /// C24: cache: a chave do endereço, a entrada velha sendo revalidada, e se esta resposta pode ser guardada.
+    ckey: Option<String>, reval: Option<netcore::cache::Meta>, store: Option<netcore::cache::Meta>,
 }
 
 fn fail(error: i16, status: u16) -> Outcome { Outcome { status, error, size: 0, name: String::new() } }
 
 impl Job {
-    fn new(req: Request, from: u32) -> Result<Job, Outcome> {
-        let (spec, body) = if req.mode == MODE_FETCH {
+    fn new(req: Request, from: u32, sh: &mut Shared) -> Result<Job, Outcome> {
+        let (spec, body) = if req.mode == MODE_FETCH || req.mode == netcore::proto::MODE_STREAM {
             let spec = FetchSpec::decode(&req.url).ok_or(fail(E_PROTOCOL, 0))?;
             // corpo do pedido: a GUI grava em body_path(id) antes de pedir
             let p = body_path(req.id);
@@ -378,10 +533,49 @@ impl Job {
                 let _ = sys::unlink(&p);
             }
             (spec, body)
-        } else { (FetchSpec { method: String::from("GET"), content_type: String::new(), url: req.url.clone() }, Vec::new()) };
+        } else { (FetchSpec::get(&req.url), Vec::new()) };
         let url = Url::parse(&spec.url).map_err(|e| fail(e.code(), 0))?;
         let t = sys::time_ms();
-        Ok(Job { id: req.id, from, mode: req.mode, spec, body, url, hop: 0, phase: Phase::Resolve, query: None, sock: None, tls: None, t_phase: t, last: t, sent: 0, req: Vec::new(), head: Vec::new(), out: None })
+        // C24: cache HTTP: só GET sem cabeçalhos da página (um `Range` é outro pedido), nos modos que vão para /cache
+        let cacheable = spec.method == "GET" && spec.headers.is_empty() && matches!(req.mode, MODE_PAGE | MODE_IMAGE | MODE_SCRIPT | MODE_FETCH);
+        let ckey = cacheable.then(|| netcore::cache::key(&url.to_string()));
+        let mut reval = None;
+        if let Some(k) = ckey.as_deref().filter(|k| sh.cache.has(k)) {
+            let meta = read_all(&netcore::cache::meta_path(k), 64 * 1024).and_then(|t| netcore::cache::Meta::from_text(&String::from_utf8_lossy(&t))).filter(|m| m.url == url.to_string());
+            match meta {
+                Some(m) if m.fresh(sys::wall_time().unwrap_or(0)) => {
+                    if let Some(n) = copy_file(&netcore::cache::body_path(k), &cache_path(req.id), netcore::cache::MAX_ENTRY) {
+                        sh.cache.touch(k, sys::wall_time().unwrap_or(0));
+                        sh.cache_hits += 1;
+                        println!("[net] #{} do cache ({} KiB)", req.id, n / 1024);
+                        return Err(Outcome { status: 200, error: 0, size: n as u32, name: if req.mode == MODE_FETCH { String::from(&m.content_type[..m.content_type.len().min(48)]) } else { String::new() } });
+                    }
+                    sh.cache.remove(k);
+                }
+                Some(m) if m.validatable() => reval = Some(m),
+                _ => { sh.cache.remove(k); }
+            }
+        }
+        Ok(Job { id: req.id, from, mode: req.mode, spec, body, url, hop: 0, phase: Phase::Resolve, query: None, sock: None, tls: None, t_phase: t, last: t, sent: 0, req: Vec::new(), head: Vec::new(), out: None,
+            reused: false, retried: false, keep: false, evicted: None, ckey, reval, store: None })
+    }
+
+    /// C24: monta o pedido (conexão mantida, cookies, cabeçalhos da página e, revalidando, os condicionais).
+    fn build(&mut self, sh: &Shared) {
+        let ck = sh.jar.header(&self.url, sys::wall_time().unwrap_or(0));
+        let mut extra = self.spec.headers.clone();
+        if self.hop == 0 { if let Some(m) = &self.reval { extra.extend(m.conditional()); } }
+        self.req = build_request_h(&self.url, &self.spec.method, &self.spec.content_type, &self.body, ck.as_deref(), &extra, true);
+    }
+
+    /// C24: terminou bem e a conexão pode servir o próximo pedido ao mesmo servidor: vai para o *pool*.
+    fn park(&mut self, st: &mut Stack, sh: &mut Shared) -> bool {
+        if !self.keep { return false; }
+        let Some(h) = self.sock.take() else { return false };
+        let s = st.sockets.get::<tcp::Socket>(h);
+        if !(s.is_active() && s.may_send() && s.may_recv()) || sh.pool.len() >= POOL_MAX { self.sock = Some(h); return false; }
+        sh.pool.push(Pooled { host: self.url.host.clone(), port: self.url.port, tls: self.url.tls, sock: h, t: self.tls.take(), since: sys::time_ms(), gen: st.gen });
+        true
     }
 
     fn go(&mut self, p: Phase) { self.phase = p; self.t_phase = sys::time_ms(); self.last = self.t_phase; }
@@ -406,6 +600,7 @@ impl Job {
         self.spec = spec;
         println!("[net] #{} redirecionando para {}", self.id, self.url.to_string());
         self.sent = 0; self.head.clear(); self.req.clear();
+        self.reval = None; self.reused = false; self.keep = false;
         self.go(Phase::Resolve);
         Ok(())
     }
@@ -426,13 +621,24 @@ impl Job {
         }
     }
 
-    /// Avança o que der sem esperar.
-    fn step(&mut self, st: &mut Stack, tmp: &mut [u8]) -> Result<Adv, i16> {
+    /// Avança o que der sem esperar. C23: `jar` = as cookies (vivem nos `Jobs`, sobrevivem à troca da pilha de rede).
+    fn step(&mut self, st: &mut Stack, tmp: &mut [u8], sh: &mut Shared) -> Result<Adv, i16> {
         loop {
             let now = sys::time_ms();
             match self.phase {
                 Phase::Resolve => {
                     if st.ip.is_none() { return Err(E_NO_LINK); }
+                    // C24: conexão mantida com o mesmo servidor: sem DNS, sem TCP, sem handshake TLS
+                    if !self.retried {
+                        if let Some((h, t)) = sh.take_conn(st, &self.url) {
+                            self.sock = Some(h); self.tls = t; self.reused = true;
+                            sh.reused += 1;
+                            self.build(sh);
+                            self.go(Phase::Send);
+                            continue;
+                        }
+                    }
+                    sh.fresh_conns += 1;
                     let ip = if let Some(o) = self.url.ipv4() { Ipv4Address::new(o[0], o[1], o[2], o[3]) }
                     else if let Some(ip) = st.dns_cached(&self.url.host) { ip }
                     else {
@@ -469,7 +675,7 @@ impl Job {
                     let cx = st.iface.context();
                     st.sockets.get_mut::<tcp::Socket>(h).connect(cx, IpEndpoint::new(IpAddress::Ipv4(ip), self.url.port), port).map_err(|_| E_CONNECT)?;
                     st.sockets.get_mut::<tcp::Socket>(h).set_timeout(Some(Duration::from_secs(20)));
-                    self.req = build_request_ex(&self.url, &self.spec.method, &self.spec.content_type, &self.body);
+                    self.build(sh);
                     self.go(Phase::Connect);
                     return Ok(Adv::Pending); // a conexão só anda depois de uma rodada da pilha
                 }
@@ -504,53 +710,95 @@ impl Job {
                 Phase::Head => {
                     match self.read(st, tmp)? {
                         Rd::Data(n) => { self.head.extend_from_slice(&tmp[..n]); self.last = now; }
-                        Rd::Eof => if parse_head(&self.head).is_none() { return Err(E_PROTOCOL); },
+                        Rd::Eof => if parse_head(&self.head).is_none() {
+                            // C24: conexão guardada que o servidor fechou enquanto parada: tenta uma vez numa nova
+                            if self.reused && self.head.is_empty() && !self.retried && matches!(self.spec.method.as_str(), "GET" | "HEAD") { return Ok(Adv::Retry); }
+                            return Err(E_PROTOCOL);
+                        },
                         Rd::Pending => { if now - self.last > IDLE_MS { return Err(E_TIMEOUT); } }
                     }
-                    let head = match parse_head(&self.head) {
+                    let mut head = match parse_head(&self.head) {
                         Some(Ok(hd)) => hd,
                         Some(Err(())) => return Err(E_PROTOCOL),
                         None => { if self.head.len() > 64 * 1024 { return Err(E_PROTOCOL); } return Ok(Adv::Pending); }
                     };
                     let leftover = self.head.split_off(head.len);
+                    // C23: as cookies valem já (inclusive no pedido do redirecionamento)
+                    let wall = sys::wall_time().unwrap_or(0);
+                    for c in &head.set_cookies { if sh.jar.store(&self.url, c, wall) { sh.jar_dirty = true; } }
+                    // C24: a conexão pode ser guardada depois (corpo com tamanho conhecido, sem `Connection: close`)
+                    self.keep = !head.conn_close && (head.chunked || head.content_length.is_some() || head.status == 304 || head.status == 204);
+                    // C24: revalidação: "não mudou" serve o corpo guardado
+                    if head.status == 304 {
+                        if let (Some(mut m), Some(k)) = (self.reval.take(), self.ckey.clone()) {
+                            if let Some(n) = copy_file(&netcore::cache::body_path(&k), &cache_path(self.id), netcore::cache::MAX_ENTRY) {
+                                m.refresh(&head, wall);
+                                let _ = write_all(&netcore::cache::meta_path(&k), m.to_text().as_bytes());
+                                sh.cache.touch(&k, wall);
+                                sh.revalidated += 1;
+                                println!("[net] #{} nao mudou (304): do cache, {} KiB", self.id, n / 1024);
+                                return Ok(Adv::Done(Outcome { status: 200, error: 0, size: n as u32, name: if self.mode == MODE_FETCH { String::from(&m.content_type[..m.content_type.len().min(48)]) } else { String::new() } }));
+                            }
+                        }
+                    }
                     if is_redirect(head.status) { if let Some(l) = head.location.clone() { return Ok(Adv::Redirect(l, head.status)); } }
+                    let coding = netcore::http::Coding::from_header(&head.encoding).ok_or(E_PROTOCOL)?;
                     // destino do corpo: download explícito, ou página cujo conteúdo não é texto (zip, imagem, pdf...)
                     let is_text = head.content_type.is_empty() || head.content_type.starts_with("text/");
                     let ok = (200..300).contains(&head.status);
                     let wants_file = self.mode == MODE_DOWNLOAD || (self.mode == MODE_PAGE && ok && !is_text);
                     if wants_file && !ok { return Ok(Adv::Done(Outcome { status: head.status, error: 0, size: 0, name: String::new() })); }
                     mkdir_p();
+                    let streaming = self.mode == netcore::proto::MODE_STREAM;
                     let (path, name) = if wants_file {
                         let n = netcore::download_name(&self.url, head.disposition_name.as_deref(), &head.content_type);
                         let p = unique_download(&n);
                         let shown = String::from(&p["/downloads/".len()..]);
                         (p, shown)
-                    } else if self.mode == MODE_FETCH {
+                    } else if self.mode == MODE_FETCH || streaming {
                         (cache_path(self.id), String::from(&head.content_type[..head.content_type.len().min(48)]))
                     } else { (cache_path(self.id), String::new()) };
                     let fd = sys::open(&path, fer_rt::abi::O_WRITE | fer_rt::abi::O_CREATE | fer_rt::abi::O_TRUNC);
-                    if fd < 0 { println!("[net] open {} falhou: {}", path, fd); return Err(E_FS); }
+                    // C25.1: sem arquivo livre (ou sem espaço) no /cache: o cache HTTP é esvaziado para a próxima tentativa
+                    if fd < 0 { println!("[net] open {} falhou: {}", path, fd); if path.starts_with("/cache/") { PURGE.store(true, Ordering::Relaxed); } return Err(E_FS); }
+                    // C23: depois de redirecionamentos, o endereço final (os links relativos da página partem dele)
+                    if self.hop > 0 {
+                        let up = netcore::proto::url_path(self.id);
+                        let uf = sys::open(&up, fer_rt::abi::O_WRITE | fer_rt::abi::O_CREATE | fer_rt::abi::O_TRUNC);
+                        if uf >= 0 { let _ = sys::write(uf as u64, self.url.to_string().as_bytes()); sys::close(uf as u64); }
+                    }
                     // Página HTML: passa pelo enxugador (tira svg/comentários; mantém o JavaScript clássico com teto)
                     let slim = (self.mode == MODE_PAGE && !wants_file && head.content_type.contains("html")).then(netcore::slim::Slim::new);
                     let cap = match self.mode { MODE_IMAGE => MAX_IMG_BODY, MODE_SCRIPT => MAX_SCRIPT_BODY, MODE_FETCH => MAX_FETCH_BODY, MODE_PAGE if !wants_file => MAX_HTML, _ => MAX_BODY };
-                    self.out = Some(BodyOut { fd: fd as u64, path, name, status: head.status, total: 0, raw: 0, cap, want: head.content_length.map(|n| n as usize), truncated: false, slim, slim_out: Vec::new(), keep_on_error: false });
+                    // C24: guardar no cache depois (só o que vai para /cache, inteiro e pequeno)
+                    self.store = (self.ckey.is_some() && !wants_file && netcore::cache::storable(&self.spec.method, &head) && self.hop == 0)
+                        .then(|| netcore::cache::Meta::from_head(&self.url.to_string(), &head, wall, 0));
+                    // C24: respostas sem corpo (HEAD, 204, 304, 1xx): com a conexão mantida o servidor não fecha para dizer
+                    // que acabou; sem isto o pedido esperaria o fim por 15 s
+                    let no_body = self.spec.method == "HEAD" || matches!(head.status, 100..=199 | 204 | 304);
+                    if no_body { head.content_length = Some(0); head.chunked = false; }
+                    let dec = netcore::http::Body::new(head.chunked, coding);
+                    let prog = streaming || self.mode == MODE_DOWNLOAD;
+                    // o total do conteúdo: Content-Length (se não comprimido) ou o fim do Content-Range
+                    let total = if head.encoding.is_empty() || head.encoding == "identity" { head.content_length.unwrap_or(0) } else { 0 };
+                    let total = head.content_range.as_deref().and_then(|r| r.rsplit('/').next()).and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(total);
+                    self.out = Some(BodyOut { fd: fd as u64, path, name, status: head.status, total: 0, raw: 0, wire: 0, cap, want: head.content_length.map(|n| n as usize), truncated: false, slim, slim_out: Vec::new(), keep_on_error: false, dec, dbuf: Vec::new(),
+                        prog_next: if prog { netcore::proto::PROG_STEP } else { usize::MAX }, prog_total: total });
                     self.go(Phase::Body);
-                    if !leftover.is_empty() { self.write(&leftover, false)?; }
+                    if !leftover.is_empty() { self.wire_in(&leftover)?; }
                     continue;
                 }
                 Phase::Body => {
                     let mut got = 0;
                     loop {
                         let o = self.out.as_ref().ok_or(E_FS)?;
-                        if o.truncated || o.want.is_some_and(|w| o.raw >= w) { return self.finish(); }
+                        if o.truncated || o.dec.wire_done() || (!o.dec.chunked() && o.want.is_some_and(|w| o.wire >= w)) { return self.finish(); }
                         if got >= SLICE { return Ok(Adv::Pending); }
                         match self.read(st, tmp)? {
                             Rd::Data(n) => {
                                 self.last = now;
                                 got += n;
-                                let o = self.out.as_ref().ok_or(E_FS)?;
-                                let fim = o.want.is_some_and(|w| o.raw + n >= w);
-                                self.write(&tmp[..n], fim)?;
+                                self.wire_in(&tmp[..n])?;
                             }
                             Rd::Eof => return self.finish(),
                             Rd::Pending => { if now - self.last > IDLE_MS { return Err(E_TIMEOUT); } return Ok(Adv::Pending); }
@@ -561,7 +809,23 @@ impl Job {
         }
     }
 
-    /// Grava um pedaço do corpo (pelo enxugador, se for página), respeitando o teto do modo.
+    /// C23: bytes do fio: tira os pedaços e descomprime (até o teto do modo) e grava o conteúdo.
+    fn wire_in(&mut self, w: &[u8]) -> Result<(), i16> {
+        let o = self.out.as_mut().ok_or(E_FS)?;
+        // além do Content-Length, o resto é lixo da conexão (o fim já chegou)
+        let w = match o.want.filter(|_| !o.dec.chunked()) { Some(want) => &w[..w.len().min(want.saturating_sub(o.wire))], None => w };
+        o.wire += w.len();
+        let room = o.cap.saturating_sub(o.raw).saturating_add(1); // 1 a mais: saber que passou do teto
+        let mut buf = core::mem::take(&mut o.dbuf);
+        buf.clear();
+        let r = o.dec.feed(w, &mut buf, room);
+        let fim = o.dec.wire_done() || (!o.dec.chunked() && o.want.is_some_and(|want| o.wire >= want));
+        let res = match r { Ok(()) => self.write(&buf, fim), Err(_) => Err(E_PROTOCOL) };
+        if let Some(o) = self.out.as_mut() { o.dbuf = buf; }
+        res
+    }
+
+    /// Grava um pedaço do conteúdo (pelo enxugador, se for página), respeitando o teto do modo.
     fn write(&mut self, d: &[u8], last: bool) -> Result<(), i16> {
         let o = self.out.as_mut().ok_or(E_FS)?;
         let take = d.len().min(o.cap.saturating_sub(o.raw));
@@ -573,10 +837,21 @@ impl Job {
         };
         if !data.is_empty() {
             let w = sys::write(o.fd, data);
-            if w == -27 || w == -28 { o.truncated = true; return Ok(()); } // EFBIG/ENOSPC: salva o que coube
+            if w == -27 || w == -28 {
+                // EFBIG/ENOSPC: salva o que coube; C25.1: se foi o /cache que encheu, o cache HTTP sai para abrir espaço
+                if o.path.starts_with("/cache/") { PURGE.store(true, Ordering::Relaxed); }
+                o.truncated = true;
+                return Ok(());
+            }
             if w != data.len() as i64 { return Err(E_FS); }
         }
         o.total += data.len();
+        // C24: resposta em fluxo: avisa quem pediu a cada PROG_STEP bytes gravados
+        if o.total >= o.prog_next {
+            o.prog_next = o.total + netcore::proto::PROG_STEP;
+            // C27: pela volta de quem pediu (evento: o progresso não espera lugar; um perdido, o próximo atualiza)
+            let _ = fer_rt::rodovia::avisar(self.from, netcore::proto::K_PROG, &netcore::proto::encode_prog(self.id, o.total as u64, o.prog_total));
+        }
         Ok(())
     }
 
@@ -585,38 +860,84 @@ impl Job {
         let o = self.out.take().ok_or(E_FS)?;
         sys::close(o.fd);
         if o.raw != o.total { println!("[net] #{}: {} KiB recebidos, {} KiB gravados (enxugado)", self.id, o.raw / 1024, o.total / 1024); }
-        Ok(Adv::Done(Outcome { status: o.status, error: if o.truncated { E_TRUNCATED } else { 0 }, size: o.total as u32, name: o.name }))
+        // C22.8: a conexão fechou antes do Content-Length: a resposta está incompleta (antes saía como completa e um bloco
+        // de atualização curto derrubava a instalação)
+        // C23: com `chunked`, incompleto = a conexão fechou antes do pedaço zero
+        let short = if o.dec.chunked() { !o.dec.wire_done() && !o.truncated } else { o.want.is_some_and(|w| o.wire < w) };
+        if short { println!("[net] #{}: conexao fechada com {} de {} KiB: resposta incompleta", self.id, o.wire / 1024, o.want.unwrap_or(0) / 1024); }
+        if o.truncated || short { self.keep = false; self.store = None; }
+        // C24: o corpo inteiro vai para o cache (cópia do arquivo da resposta)
+        if let (Some(mut m), Some(k)) = (self.store.take(), self.ckey.clone()) {
+            if (o.total as u64) <= netcore::cache::MAX_ENTRY {
+                if let Some(n) = copy_file(&o.path, &netcore::cache::body_path(&k), netcore::cache::MAX_ENTRY) {
+                    m.size = n;
+                    if write_all(&netcore::cache::meta_path(&k), m.to_text().as_bytes()) { self.evicted = Some((k, n, m.stored)); }
+                }
+            }
+        }
+        Ok(Adv::Done(Outcome { status: o.status, error: if o.truncated || short { E_TRUNCATED } else { 0 }, size: o.total as u32, name: o.name }))
     }
 }
 
+/// C25.1: pedido para esvaziar o cache HTTP (o /cache encheu ou acabou o número de arquivos).
+static PURGE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Pedidos em andamento e na fila (até `MAX_PARALLEL` ao mesmo tempo).
-struct Jobs { run: Vec<Job>, queue: Vec<(Request, u32)>, tmp: Vec<u8> }
+struct Jobs { run: Vec<Job>, queue: Vec<(Request, u32)>, tmp: Vec<u8>, sh: Shared }
 impl Jobs {
-    fn new() -> Jobs { Jobs { run: Vec::new(), queue: Vec::new(), tmp: vec![0u8; 16 * 1024] } }
+    fn new() -> Jobs { Jobs { run: Vec::new(), queue: Vec::new(), tmp: vec![0u8; 16 * 1024], sh: Shared::new() } }
     fn busy(&self) -> bool { !self.run.is_empty() || !self.queue.is_empty() }
     /// Começa o que couber da fila e avança todos.
     fn tick(&mut self, st: &mut Option<Stack>) {
+        // C25.1: o /cache encheu (espaço ou número de arquivos): o cache HTTP sai inteiro, e o pedido que falhou dá certo
+        // na próxima tentativa (o atualizador e as páginas tentam de novo sozinhos)
+        if PURGE.swap(false, Ordering::Relaxed) {
+            let ks = self.sh.cache.clear();
+            for k in &ks { let _ = sys::unlink(&netcore::cache::body_path(k)); let _ = sys::unlink(&netcore::cache::meta_path(k)); }
+            println!("[net] /cache cheio: cache HTTP esvaziado ({} entradas) para abrir espaço", ks.len());
+        }
         while self.run.len() < MAX_PARALLEL && !self.queue.is_empty() {
             let (req, from) = self.queue.remove(0);
             println!("[net] #{} {} (modo {})", req.id, if req.mode == MODE_FETCH { req.url.replace('\x1f', " ") } else { req.url.clone() }, req.mode);
             if st.is_none() { reply(from, req.id, fail(E_NO_NIC, 0)); continue; }
             let id = req.id;
-            match Job::new(req, from) { Ok(j) => self.run.push(j), Err(o) => reply(from, id, o) }
+            match Job::new(req, from, &mut self.sh) { Ok(j) => self.run.push(j), Err(o) => reply(from, id, o) }
         }
+        self.sh.save_jar(false);
+        self.sh.prune(st.as_mut());
         let Some(s) = st.as_mut() else { return };
         let mut i = 0;
         while i < self.run.len() {
-            let r = self.run[i].step(s, &mut self.tmp);
+            let r = self.run[i].step(s, &mut self.tmp, &mut self.sh);
+            // C24: a conexão guardada caiu antes da resposta (ou deu erro nela): uma tentativa numa conexão nova
+            let r = match r {
+                Err(_) | Ok(Adv::Retry) if self.run[i].reused && !self.run[i].retried && self.run[i].head.is_empty() && matches!(self.run[i].spec.method.as_str(), "GET" | "HEAD") => {
+                    let j = &mut self.run[i];
+                    println!("[net] #{} conexao guardada estava fechada; tentando numa nova", j.id);
+                    j.cleanup(s, false);
+                    j.retried = true; j.reused = false; j.sent = 0; j.req.clear();
+                    j.go(Phase::Resolve);
+                    Ok(Adv::Pending)
+                }
+                Ok(Adv::Retry) => Err(E_PROTOCOL),
+                r => r,
+            };
             let end = match r {
                 Ok(Adv::Pending) => None,
                 Ok(Adv::Redirect(loc, status)) => match self.run[i].redirect(s, &loc, status) { Ok(()) => None, Err(e) => Some(fail(e, 0)) },
                 Ok(Adv::Done(o)) => Some(o),
+                Ok(Adv::Retry) => Some(fail(E_PROTOCOL, 0)),
                 Err(e) => Some(fail(e, 0)),
             };
             match end {
                 None => i += 1,
                 Some(o) => {
                     let mut j = self.run.remove(i);
+                    if let Some((k, n, t)) = j.evicted.take() {
+                        for gone in self.sh.cache.put(&k, n, t) { let _ = sys::unlink(&netcore::cache::body_path(&gone)); let _ = sys::unlink(&netcore::cache::meta_path(&gone)); }
+                    }
+                    // C24: a conexão volta para o pool se a resposta terminou inteira e o servidor deixou
+                    if !(o.error == 0 && j.park(s, &mut self.sh)) { j.keep = false; }
                     j.cleanup(s, o.error == 0 || o.error == E_TRUNCATED);
                     println!("[net] #{} resultado: status {} erro {} tamanho {}", j.id, o.status, o.error, o.size);
                     reply(j.from, j.id, o);
@@ -633,7 +954,36 @@ impl Jobs {
 
 fn reply(to: u32, id: u32, o: Outcome) {
     let d = Done { id, status: o.status, error: o.error, size: o.size, name: o.name };
-    let _ = sys::send(to, K_DONE, &encode_done(&d));
+    // C27: o fim de um pedido vai pela VOLTA de quem pediu (a ida dele fica para os comandos). Recusado (volta cheia),
+    // guarda e tenta nas próximas voltas deste serviço, sem parar
+    send_volta(to, K_DONE, &encode_done(&d));
+}
+
+/// C27: eventos para a volta dos clientes que esperam lugar (`(destino, tipo, dados)`).
+struct Held(core::cell::UnsafeCell<Vec<(u32, u16, Vec<u8>)>>);
+// SEGURANCA: o net-svc tem uma thread so
+unsafe impl Sync for Held {}
+static HELD: Held = Held(core::cell::UnsafeCell::new(Vec::new()));
+fn held() -> &'static mut Vec<(u32, u16, Vec<u8>)> { unsafe { &mut *HELD.0.get() } }
+/// Evento pela volta de `to`; recusado, guardado (até 256) para `flush_volta`. Nunca espera.
+fn send_volta(to: u32, kind: u16, p: &[u8]) {
+    flush_volta();
+    if !held().iter().any(|h| h.0 == to) && fer_rt::rodovia::avisar(to, kind, p) >= 0 { return; }
+    let h = held();
+    if h.len() < 256 { h.push((to, kind, p.to_vec())); } else { println!("[net] volta de {} cheia: aviso {:#x} perdido", to, kind); }
+}
+/// Manda o que estava guardado, na ordem de cada destino (um destino cheio não segura os outros).
+fn flush_volta() {
+    let h = held();
+    let mut blocked: u32 = 0; // bit = destino cheio nesta passada
+    h.retain(|(to, k, p)| {
+        let bit = if *to < 32 { 1u32 << to } else { 0 };
+        if blocked & bit != 0 { return true; }
+        if fer_rt::rodovia::avisar(*to, *k, p) >= 0 { return false; }
+        if fer_rt::rodovia::avisar(*to, *k, p) == -3 { return false; } // destino sumiu (o app fechou)
+        blocked |= bit;
+        true
+    });
 }
 
 // ------------------------------------------------------------------ servico
@@ -710,7 +1060,7 @@ fn main() -> u8 {
             let len = (buf[6] as usize).min(64);
             let payload = &buf[8..8 + len];
             match kind {
-                K_HELLO => { let _ = sys::send(from, K_STATE, &state_msg(&st)); }
+                K_HELLO => send_volta(from, K_STATE, &state_msg(&st)),
                 K_REQ => {
                     // não espera: o pedido entra na fila e anda junto com os outros
                     let k = match asms.iter().position(|a| a.0 == from) { Some(k) => k, None => { if asms.len() >= 8 { asms.remove(0); } asms.push((from, Assembler::default())); asms.len() - 1 } };
@@ -726,7 +1076,22 @@ fn main() -> u8 {
             continue;
         }
         // com pedidos andando, só cede a CPU; parado, dorme um pouco
-        sys::sleep_ms(if jobs.busy() { 0 } else if st.as_ref().is_some_and(|s| matches!(s.nic, Net::Wifi(_))) { 2 } else { 5 });
+        // C22.9: com pedidos andando mas a rede quieta há algumas rodadas (esperando o servidor), 1 ms em vez de girar
+        let quiet = st.as_ref().is_some_and(|s| s.idle_polls >= 8);
+        // C22.9: parada (sem pedidos e nada mudando há ~100 rodadas), 20 ms: a 2 ms o Wi-Fi acordava o processador 500
+        // vezes por segundo à toa (ele não descia aos estados fundos e o tablet esquentava). Um pedido novo espera no
+        // máximo isso; qualquer mudança na pilha volta ao ritmo rápido.
+        let resting = st.as_ref().is_some_and(|s| s.idle_polls >= 100);
+        // C25: parada com a tela apagada, 200 ms (o chip guarda os pacotes que chegarem; nada espera resposta rápida). Com a
+        // tela acesa e parada, 40 ms em vez de 20: um pedido novo espera no máximo isso, metade de um quadro de piscar
+        // C26: no sono profundo (o rádio Wi-Fi já está desligado pela interface), 1 s
+        let rest_ms = sys::pace(40, 200, 1000);
+        let ms = if jobs.busy() { if quiet { 1 } else { 0 } } else if resting { rest_ms } else if st.as_ref().is_some_and(|s| matches!(s.nic, Net::Wifi(_))) { 2 } else { 5 };
+        flush_volta();
+        // C27: dorme na própria ida: um pedido (uma página, o Wi-Fi) acorda o serviço na hora; antes, parado, esperava
+        // até 40 ms (1 s no sono profundo) para ser visto
+        if ms == 0 { sys::sleep_ms(0); }
+        else if fer_rt::rodovia::esperar_ms(&mut buf, ms) >= 0 { inbox().push_front(buf); }
     }
 }
 
@@ -735,10 +1100,8 @@ fn wifi_flush(ctl: &mut wifi::Ctl, st: &Option<Stack>, gui: Option<u32>) {
     let (d, ip) = match st { Some(Stack { nic: Net::Wifi(d), ip, .. }) => (Some(&**d), ip.map(|c| c.address().octets())), _ => (None, None) };
     ctl.push_state(d, ip, false);
     let Some(g) = gui else { ctl.out.clear(); return };
-    while let Some((k, p)) = ctl.out.pop_front() {
-        let mut tries = 0;
-        while sys::send(g, k, &p) < 0 && tries < 20 { tries += 1; sys::sleep_ms(1); }
-    }
+    // C27: pela volta da interface; recusado, guardado para as próximas voltas (antes: até 20 tentativas paradas)
+    while let Some((k, p)) = ctl.out.pop_front() { send_volta(g, k, &p); }
 }
 
 /// Um comando da GUI para o Wi-Fi.

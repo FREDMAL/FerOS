@@ -1083,3 +1083,56 @@ pub fn parse(bytes: &[u8]) -> Doc {
 
 #[cfg(test)]
 mod tests;
+
+/// C23: `<meta http-equiv="refresh" content="N; url=...">` do documento: `(segundos, endereço como está escrito)`.
+/// O que está dentro de `<noscript>` é ignorado: o Fer roda JavaScript, e páginas como a do Google põem ali o desvio
+/// para quem não roda ("ative o JavaScript"). Só olha os primeiros 256 KiB (o `<head>`). Sem endereço = recarregar a
+/// própria página (`""`).
+pub fn meta_refresh(b: &[u8]) -> Option<(u32, String)> {
+    let b = &b[..b.len().min(256 * 1024)];
+    let lower: Vec<u8> = b.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let (mut i, mut noscript) = (0usize, 0u32);
+    while let Some(p) = lower[i..].iter().position(|&c| c == b'<') {
+        let at = i + p;
+        let rest = &lower[at..];
+        let end = rest.iter().position(|&c| c == b'>').map_or(lower.len(), |e| at + e);
+        if rest.starts_with(b"<noscript") { noscript += 1; }
+        else if rest.starts_with(b"</noscript") { noscript = noscript.saturating_sub(1); }
+        else if rest.starts_with(b"<body") { break; }
+        else if noscript == 0 && rest.starts_with(b"<meta") {
+            let tag = core::str::from_utf8(&b[at..end]).unwrap_or("");
+            let tl = core::str::from_utf8(&lower[at..end]).unwrap_or("");
+            if tl.contains("http-equiv") && tl.contains("refresh") {
+                let val = attr(tag, "content")?;
+                let (n, url) = match val.split_once(|c| c == ';' || c == ',') { Some((n, u)) => (n, u.trim()), None => (val.as_str(), "") };
+                let secs = n.trim().split('.').next().unwrap_or("").parse::<u32>().ok()?;
+                let url = url.strip_prefix("url").or_else(|| url.strip_prefix("URL")).or_else(|| url.strip_prefix("Url")).map(|r| r.trim_start().trim_start_matches('=').trim()).unwrap_or(url);
+                return Some((secs, String::from(url.trim_matches(|c| c == '\'' || c == '"'))));
+            }
+        }
+        i = end.max(at + 1);
+        if i >= lower.len() { break; }
+    }
+    None
+}
+
+/// Valor de um atributo dentro de uma tag (aspas simples, duplas ou nenhuma).
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let low = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(p) = low[from..].find(name) {
+        let k = from + p;
+        let before = low.as_bytes().get(k.wrapping_sub(1)).copied().unwrap_or(b' ');
+        let after = &tag[k + name.len()..];
+        let after_t = after.trim_start();
+        if (before == b' ' || before == b'\t' || before == b'\n') && after_t.starts_with('=') {
+            let v = after_t[1..].trim_start();
+            return Some(match v.chars().next() {
+                Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or("").into(),
+                _ => v.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or("").into(),
+            });
+        }
+        from = k + name.len();
+    }
+    None
+}

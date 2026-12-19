@@ -20,6 +20,7 @@ pub mod driver;
 pub mod hw;
 pub mod mix;
 pub mod player;
+pub mod realce;
 pub mod wav;
 #[cfg(test)]
 mod sim;

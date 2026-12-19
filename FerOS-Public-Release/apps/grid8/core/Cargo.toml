@@ -1,0 +1,12 @@
+[package]
+name = "grid8core"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "GRID8 (sinuca 8-ball em pixel art) portado do Godot para o FerOS: fisica, regras, IA, telas, desenho por software e sons sintetizados"
+
+[dependencies]
+libm = "0.2"
+
+[lib]
+path = "src/lib.rs"

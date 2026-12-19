@@ -132,11 +132,19 @@ fn golden_frames() {
         s.pointer_move(px, py);
         settle(&mut s);
     }
-    // C16: menu reorganizado — Rede (0), Tela (1), Papel de parede (2), Som, Notificações, Privacidade (5), ...
+    // C16: menu reorganizado — Rede (0), Tela (1), Bateria (2, C25), Papel de parede (3), Som, Notificações, Privacidade (6), ...
     s.key(Key::Down);
     settle(&mut s);
     grab("13_settings_tela", &mut s);
-    for _ in 0..4 { s.key(Key::Down); }
+    // C25: Bateria (2), com uma leitura como a do Surface Go
+    s.set_battery_detail(Some(fer_core::shell::BatteryDetail { pct: 64, state: 0, ac: Some(false), critical: false, count: 1, minutes: Some(185), volt_mv: 7_912,
+        power_mw: Some(5_240), remaining_mwh: 16_200, full_mwh: 25_300, design_mwh: 27_500, design_mv: 7_660, cycles: Some(142) }));
+    s.set_battery_names("DYNH01\tSurface\tLION");
+    s.key(Key::Down);
+    settle(&mut s);
+    grab("13b_settings_bateria", &mut s);
+    // C32: "Estilo" (4) entrou depois de "Papel de parede": Privacidade é a 7
+    for _ in 0..5 { s.key(Key::Down); }
     settle(&mut s);
     grab("14_settings_privacidade", &mut s);
     // Privacidade e segurança → Tela de bloqueio, com o menu do atraso para apagar a tela aberto
@@ -147,11 +155,15 @@ fn golden_frames() {
     s.pointer_down(400.0, 740.0);
     s.pointer_up(400.0, 740.0);
     settle(&mut s);
-    for _ in 0..3 { s.key(Key::Up); }
+    for _ in 0..4 { s.key(Key::Up); }
     settle(&mut s);
     s.set_wallpaper(3);
     settle(&mut s);
     grab("14b_settings_papel_de_parede", &mut s);
+    // C32: a página Estilo com as duas prévias (o Fer em uso)
+    s.key(Key::Down);
+    settle(&mut s);
+    grab("14e_settings_estilo", &mut s);
     // C16: as duas páginas novas do menu reorganizado
     for _ in 0..4 { s.key(Key::Down); }
     settle(&mut s);
@@ -160,6 +172,23 @@ fn golden_frames() {
     settle(&mut s);
     grab("14d_settings_sobre", &mut s);
 
+    // C25: Monitor com o testador da bateria medindo há 3 min (energia do processador e acordadas como o kernel daria)
+    s.key(Key::Escape);
+    s.key(Key::Escape);
+    settle(&mut s);
+    for c in "monit".chars() { s.key(Key::Char(c)); }
+    s.update(0.3);
+    s.key(Key::Enter);
+    settle(&mut s);
+    s.set_perf(fer_core::shell::PerfData { uptime_s: 1834, loops_per_s: 31.0, fps: 4.0, cycle_ms: 2.1, cycle_max_ms: 9.0, render_ms: 6.5, present_ms: 2.2, sleep_ms: 30.0,
+        heap_kib: 41_000, heap_peak_kib: 52_000, heap_limit_kib: 98_304, cpu_mhz: 800, cpu_base_mhz: 1600, cpu_busy_pct: 6.0, cpu_cores: vec![8.0, 4.0, 7.0, 5.0], cpu_mode: "HWP".into(),
+        pkg_mw: 1_840, cores_mw: 620, gfx_mw: 310, wakes_per_s: 132.0, epp: 0x80, hist: (0..120).map(|i| 2.0 + (i % 7) as f32).collect(), ..Default::default() });
+    s.set_energy(fer_core::shell::EnergySample { rapl: true, pkg_mw: 1_840, cores_mw: 620, gfx_mw: 310, wakes_per_s: 132.0, epp: 0x80 });
+    s.battery_test_toggle();
+    for _ in 0..1800 { s.update(0.1); }
+    settle(&mut s);
+    grab("29_monitor_testador_bateria", &mut s);
+    s.battery_test_toggle();
     // Arquivos: listagem falsa entregue como o laco principal faria
     s.key(Key::Escape);
     s.key(Key::Escape);

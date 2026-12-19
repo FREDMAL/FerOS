@@ -20,6 +20,9 @@ pub struct Sim {
     pub sd: usize,
     pub gcap: u32,
     pub unsolicited: bool,
+    /// Realtek: registradores proprios ("coef") do widget 0x20 e o indice escolhido.
+    pub coef: [u32; 256],
+    coef_at: usize,
 }
 
 const SPEAKER: u16 = 5;
@@ -27,7 +30,8 @@ const HP: u16 = 6;
 
 impl Sim {
     pub fn new() -> Sim {
-        let mut s = Sim { regs: vec![0; 0x1000], dma: vec![0; DMA_TOTAL], phys: 0x0010_0000, clock: 0, codecs: 1, dead: false, codec_mute: false, hp_plugged: false, corb_rp: 0, rirb_wp: 0, sets: Vec::new(), played: Vec::new(), hw_pos: 0, sd: 1, gcap: 0x1101, unsolicited: false };
+        let mut s = Sim { regs: vec![0; 0x1000], dma: vec![0; DMA_TOTAL], phys: 0x0010_0000, clock: 0, codecs: 1, dead: false, codec_mute: false, hp_plugged: false, corb_rp: 0, rirb_wp: 0, sets: Vec::new(), played: Vec::new(), hw_pos: 0, sd: 1, gcap: 0x1101, unsolicited: false, coef: [0; 256], coef_at: 0 };
+        s.coef[0x10] = 0x0220; // como sai do reset: EAPD automatico ligado (bit 9)
         s.put(reg::GCAP, 2, 0x1101);
         s.put(reg::CORBSIZE, 1, 0x40);
         s.put(reg::RIRBSIZE, 1, 0x40);
@@ -47,7 +51,7 @@ impl Sim {
             (0, 2) => 0x0010_0003,
             (0, 4) => 0x0001_0001,
             (1, 5) => 1,
-            (1, 4) => (2 << 16) | 8,
+            (1, 4) => (2 << 16) | 31,
             (1, 0x11) => 3,
             (1, 0x12) | (1, 0x0D) => AMP,
             (_, 9) => match nid {
@@ -56,6 +60,7 @@ impl Sim {
                 SPEAKER | HP | 9 => 4 << 20 | 1 | 4 | 0x100,
                 7 => 4 << 20 | 1 | 0x100,
                 8 => 1 << 20 | 1 | 0x100,
+                0x20 => 0xF << 20 | 0x40,
                 _ => 0,
             },
             (_, 0x0E) => match nid { 4 => 2, SPEAKER => 1, HP => 2, 9 => 1, 8 => 1, _ => 0 },
@@ -69,6 +74,14 @@ impl Sim {
         let (cad, nid) = ((cmd >> 28) as u8, ((cmd >> 20) & 0xFF) as u16);
         if cad != 0 { return None; }
         let top = (cmd >> 16) & 0xF;
+        if nid == 0x20 && top == 5 { self.coef_at = (cmd & 0xFF) as usize; return Some(0); }
+        if nid == 0x20 && (top == 4 || top == 0xC) {
+            let v = self.coef[self.coef_at];
+            if top == 4 { self.coef[self.coef_at] = cmd & 0xFFFF; }
+            self.coef_at = (self.coef_at + 1) & 255; // o indice anda sozinho
+            return Some(if top == 4 { 0 } else { v });
+        }
+        if top == 0xB { let s = self.sets_of(nid, 3); return Some(s.iter().rev().find(|&&p| p & (cmd & 0x8000) != 0).map_or(0, |p| p & 0xFF)); }
         if top == 2 || top == 3 { self.sets.push((nid, top, cmd & 0xFFFF)); return Some(0); }
         let (verb, pay) = ((cmd >> 8) & 0xFFF, cmd & 0xFF);
         if verb >> 8 == 7 { self.sets.push((nid, verb, pay)); return Some(0); }

@@ -111,6 +111,38 @@ foram preservados em `docs/legacy/kernel/`.
 
 ## Userland, drivers, serviços e aplicativos
 
+- C22.9 (vídeo): o quadro troca só logo depois do vblank (contador 0x70040; sem ele, grade de 60 Hz), escolhido no
+  começo da volta pelo relógio do áudio extrapolado (`H_CLOCK_AT`/`H_CLOCK_SEQ` no cabeçalho do audio-svc) e filtrado,
+  com a fase centrada (`fer_core::vpace`); `video_vsync=0` / `fer.video_vsync=0` volta ao modo antigo. Monitor: linhas
+  "Vídeo" e "Processos" (`SYS_PROC_CPU`, 91); `/downloads/video-ritmo.txt`.
+  Rodada 3: a virada do segundo do vídeo no plano não redesenha mais a tela inteira (só a barra, via
+  `VideoState::pos_rect`, ou nada com os controles escondidos); parcial permitido fora do plano
+  (`video_plane_finish(partial)`); `RowPresenter::set_damage`; `Shell::needs_full_redraw`; desenho adiado se não
+  cabe antes da borda (`VPace::ui_would_cross`); pendrive em pedaços de 32 KiB até um prazo
+  (`VideoPlay::set_io_deadline`).
+  Rodada 4: `VPace::ui_gate` / `UiGate` / `MAX_UI_DEFERS` (o desenho nunca fica sem acontecer);
+  `SYS_PCI_HDA_SNOOP` (92, `SYS_MAX` 92; `sys::pci_hda_snoop`): TCSEL 2:0 e "no snoop" do HD Audio Intel;
+  `hdacore::driver::AHEAD` 120 ms e `Driver::take_low_ahead`; cabeçalho do som `H_STARVE`/`H_LATE_MAX`/`H_LOW_AHEAD`;
+  `PerfData::audio_line` (linha "Som" do Monitor).
+  Rodada 5 (kernel): despertares com afinidade (`Sched::runnable_cpus`/`next_wake_cpus`/`endpoint_cpus`,
+  `smp_hw::wake_for_mask`/`kick_mask`/`idle_mask`, `NEXT_WAKE_CPUS`, `EP_CPUS`); net-svc dorme 1 ms com a rede
+  quieta (`Stack::idle_polls`).
+  Rodada 6: `Mix::cut_now` (parar/pausar cortam na hora); `Som::post` devolve `bool` e OP_STOP/OP_CTL/OP_EOF são
+  repetidos até entrar; `runtime::cidle` + `sched::cstate::pick_hint` (MWAIT C6, `fer.cstate=`), `SYS_CPU_IDLE` (93,
+  `SYS_MAX` 93; `sys::cpu_idle`), `PerfData::idle_line`; input-svc reabre o painel mudo depois do boot; home não
+  engole toque de janela já encolhida (`HOME_TAP_SHRINK`); `BG_BUDGET` 16 KiB; net-svc parado dorme 20 ms.
+
+- C22.9 (desempenho): app em tela cheia não desenha a home por baixo; redesenho parcial (`request_redraw_rect`,
+  `Canvas::set_limit`) para a bateria e o Wi-Fi da barra de status; degradê com 4 cores por linha; o Instalador só pede
+  quadro quando visível e mudou; o laço mede a "Atualização" por parte e quem pede quadros e espera até o prazo da
+  volta; o Monitor mostra o processador (`SYS_CPU_STATS`, 90) e grava `/downloads/desempenho-agora.txt`. Kernel:
+  `runtime/cpufreq.rs` (HWP ou EIST; `fer.cpufreq=0`/`max`) e tempo ocioso por processador. Ver `docs/STATUS-C22.9.md`.
+
+- C22.8 (atualização): o repositório publica os blocos de `BOOTX64.EFI` e `grubx64.efi` e falha se faltar algum;
+  o instalador tenta de novo cada bloco (2/5/15/30/60 s), aproveita pedaços já baixados de uma tentativa interrompida,
+  trata resposta cortada como erro (o net-svc agora acusa conexão fechada antes do `Content-Length`), confere tamanho e SHA de cada bloco e grava o registro em `/downloads/atualizacao.txt`; `make atualizacao` usa
+  `tools/update/serve.py`.
+
 | Legado (C3.201) | Nova árvore (C14) |
 |---|---|
 | `userland/nxrt` | `system/runtime/fer-rt` |
@@ -530,3 +562,28 @@ intervalo de 8/20 ms (`touch::poll_interval_ms` ficou só como referência). Ví
 `Source::Fs` para arquivos do disco do sistema (`Data::File`) e `Proxy` para o pendrive. `video-diag.txt` só é gravado
 com o vídeo parado; `toque-eventos.txt` espera o vídeo acabar. Contratos C3.80, C3.130 e C3.201 atualizados. Teste
 `make test-video-disco-vp8` (`--codec vp8`, `fer.test.video.arq=`).
+
+## C22.8
+
+Configurações: `fer_rt::paths` (todas as `.cfg` em `/config`; `migrate()` move as de `/downloads` na 1ª partida, com
+cópia conferida antes de apagar); interface, serviços (`audio-svc`, `media-svc`, `input-svc`) e apps usam as constantes.
+Disco: `MAX_BATCH` 16 → 128 (kernel e `disk-svc`); `blkcore::nvme` com `read_run`/`write_run` (um comando por até
+64 KiB, PRP2/lista de PRPs, MDTS), buffer de DMA de 22 páginas; `disk-svc` manda o lote do NVMe inteiro e o flush de
+`OP_WRITE` uma vez. `io::journal::JDisk` substitui `CachedDisk` na raiz (cache 4-vias de 1024 setores, write-back,
+journal de 1 MiB reservado no fim do volume e gravado no superbloco em `"JRNL" @64`); `BlockDevice::durable` e
+`note_free`; `NextFs::mount_journaled`; `SYS_BLK_IO` flush grava a transação antes; o trabalhador de E/S grava a cada
+1 s (`fer.disk.journal=0` desliga). Navegador: `CAP_SANDBOX` (1 << 13): sem `CAP_FS`, caminhos só em `/cache/`; Kernel
+Kit só os objetos do próprio processo; `WEB_CAPS` = IPC | superfície | sandbox; opções e console do JS em `/cache`.
+IOMMU: `platform::vtd` (tabelas, domínios, registradores) e `runtime::iommu` (ligado com `fer.iommu=1`), ganchos em
+`dma_alloc`, `pci_busmaster` e no fim do processo; `drv_kill` agora desliga o bus-master do disco antes de devolver
+os frames. `kernel_space::map_kernel_mmio_rw`. Contratos C3.152, C3.184, C3.185, C3.187 atualizados. Testes
+`make test-iommu-isolamento`; `test-persist` confere a migração de `/downloads` para `/config`.
+
+C22.8 (2ª etapa): `boot/uefi-loader` (fora do workspace; `tools/build/build-uefi-loader.sh` -> `build/FERLOAD.EFI`),
+`_start64` + marca `FER64ENT` em `boot/x86_64/src/boot.S`; a ISO grava o carregador como `efiboot.img` (o arquivo
+`boot` do manifesto, instalado como `BOOTX64.EFI`) e o GRUB como módulo de slot `grubefi` (`grubx64.efi`, fora do
+`boot.cfg`); `Env::commit` apaga `fer_uefi_fail`; kernel loga `[BOOT] carregador: ...; linha do kernel: ...`.
+Compositor: módulo de boot `display` (PROG 28), `screenmap::F_DIRECT`, `ToServer::DesktopDamageRect`,
+`RowPresenter::track_cols`/`last_rect`; a interface inicia o display-svc. SDHCI: `read_run`/`write_run` (CMD18/25,
+`multi_ok`). Kernel: `CAP_SANDBOX` em `CAP_MASK`; Root Manager delega 12223 (com o bit 13). Testes:
+`make test-uefi-loader`, `make test-compositor`; contratos C3.163 e C3.176 e `test-gui` atualizados.

@@ -6,8 +6,12 @@ use alloc::vec::Vec;
 
 fn ev(rt: &mut Rt, src: &str) -> String { let v = rt.run_script(src).unwrap(); rt.to_string_lossy(&v) }
 
-fn run(src: &str) -> String {
+fn run(src: &str) -> String { run_with(src, true) }
+/// C28: o mesmo programa no bytecode (`vm`) ou só no interpretador de árvore.
+fn run_with(src: &str, vm: bool) -> String {
     let mut rt = Rt::new();
+    rt.vm = vm;
+    rt.vm_eager = vm;
     match rt.run_script(src) {
         Ok(v) => { let v = if let Value::Str(s) = &v { s.to_string() } else { rt.to_string_lossy(&v) }; v }
         Err(e) => alloc::format!("ERRO {e}"),
@@ -16,8 +20,11 @@ fn run(src: &str) -> String {
 fn check(cases: &[(&str, &str)]) {
     let mut fails = Vec::new();
     for (src, want) in cases {
+        // C28: os dois motores, lado a lado
         let got = run(src);
-        if got != *want { fails.push(alloc::format!("{src}\n   esperado: {want}\n   obtido:   {got}")); }
+        if got != *want { fails.push(alloc::format!("{src}\n   esperado: {want}\n   obtido:   {got} (bytecode)")); }
+        let tree = run_with(src, false);
+        if tree != *want { fails.push(alloc::format!("{src}\n   esperado: {want}\n   obtido:   {tree} (árvore)")); }
     }
     assert!(fails.is_empty(), "{} falhas:\n{}", fails.len(), fails.join("\n"));
 }
@@ -355,7 +362,7 @@ fn deep_recursion_fits_in_a_small_stack() {
             const p = new Proxy(t, { get(o, k, r) { if (typeof k === 'string') log.push('get ' + k); return Reflect.get(o, k, r); },
               set(o, k, v, r) { log.push('set ' + k); return Reflect.set(o, k, v, r); }, has(o, k) { return k === 'x' || k in o; },
               deleteProperty(o, k) { log.push('del ' + k); return Reflect.deleteProperty(o, k); }, ownKeys(o) { return Reflect.ownKeys(o).concat(['extra']); } });
-            p.a = p.a + 1; delete p.list; const r = [t.a, 'x' in p, 'z' in p, Object.keys(p).join('|'), log.join(',')]; r.join(';')"#), "2;true;false;a|extra;get a,set a,del list");
+            p.a = p.a + 1; delete p.list; const r = [t.a, 'x' in p, 'z' in p, Object.keys(p).join('|'), log.join(',')]; r.join(';')"#), "2;true;false;a;get a,set a,del list"); // C29: `extra` não existe no alvo: Object.keys não lista (como no V8)
         assert_eq!(run("const ap = new Proxy([1, 2, 3], {}); Array.isArray(ap) + ',' + ap.length + ',' + ap.map(x => x * 2).join() + ',' + (typeof new Proxy(function () { return 7; }, { apply: (f, t, a) => f() * 2 }))"), "true,3,2,4,6,function");
         assert_eq!(run("const f = new Proxy(function () { return 7; }, { apply: (f, t, a) => f() + a.length }); f(1, 2)"), "9");
         // chaves-símbolo (Vue registra seus auxiliares assim)
@@ -444,7 +451,7 @@ fn lex_probe() {
         match lx.next(!prev_expr) {
             Ok(t) => {
                 if matches!(t.tok, crate::lexer::Tok::Eof) { std::println!("ok até o fim"); break; }
-                prev_expr = matches!(&t.tok, crate::lexer::Tok::Num(_) | crate::lexer::Tok::Str(_) | crate::lexer::Tok::Template(..) | crate::lexer::Tok::Regex(..) | crate::lexer::Tok::Ident(_)) || matches!(&t.tok, crate::lexer::Tok::P(p) if [")", "]", "}", "this", "null", "true", "false", "super"].contains(p));
+                prev_expr = matches!(&t.tok, crate::lexer::Tok::Num(_) | crate::lexer::Tok::BigInt(_) | crate::lexer::Tok::Str(_) | crate::lexer::Tok::Template(..) | crate::lexer::Tok::Regex(..) | crate::lexer::Tok::Ident(_)) || matches!(&t.tok, crate::lexer::Tok::P(p) if [")", "]", "}", "this", "null", "true", "false", "super"].contains(p));
                 last.push_back((t.pos, format!("{:?}", t.tok).chars().take(60).collect()));
                 if last.len() > 12 { last.pop_front(); }
             }
@@ -499,4 +506,91 @@ fn c3183_a_heavy_load_yields_between_scripts_and_still_runs_every_script() {
     let mut q = Page::new(&format!("<body>{}</body>", busy.repeat(6)), "https://site.test/", 0, 0, (1024, 700));
     assert_eq!(q.run(), Step::Done);
     assert_eq!(q.title().as_deref(), Some("n6"));
+}
+
+// ───────── C24 (N2½): requestAnimationFrame preso ao Compasso e um DOM só ─────────
+
+#[test]
+fn c24_raf_roda_no_quadro_com_a_hora_dele_e_o_seguinte_fica_para_o_proximo() {
+    let mut p = page(r#"<body><p id=o></p><script>
+        var log = [];
+        function passo(t) { log.push(Math.round(t)); if (log.length < 3) requestAnimationFrame(passo); document.getElementById('o').textContent = log.join(','); }
+        requestAnimationFrame(passo);
+        var morto = requestAnimationFrame(function () { log.push('nao'); });
+        requestAnimationFrame(function () { cancelAnimationFrame(depois); });
+        var depois = requestAnimationFrame(function () { log.push('cancelado no mesmo quadro'); });
+        cancelAnimationFrame(morto);
+    </script></body>"#);
+    // timers não rodam rAF (antes era um setTimeout de 16 ms)
+    p.tick(1000);
+    assert!(p.wants_frame());
+    assert!(p.frame(1016.7));
+    assert!(p.wants_frame(), "o pedido feito dentro do quadro fica para o próximo");
+    p.frame(1033.4);
+    p.frame(1050.0);
+    assert!(!p.wants_frame());
+    let v = p.rt.run_script("log.join(',')").unwrap();
+    assert_eq!(p.rt.to_string_lossy(&v), "1017,1033,1050");
+    let v = p.rt.run_script("performance.now() >= 1050").unwrap();
+    assert_eq!(p.rt.to_string_lossy(&v), "true");
+}
+
+#[test]
+fn c24_innerhtml_usa_o_analisador_html5_no_contexto_do_pai() {
+    let mut p = page(r#"<body><table><tbody id=tb></tbody></table><div id=d></div><template id=t><p>x</p></template><script>
+        document.getElementById('tb').innerHTML = '<tr><td>1<td>2</tr>';
+        document.getElementById('d').innerHTML = '<p>um<p>dois<b><i>x</b>y</i>';
+        var r = [document.querySelectorAll('#tb td').length, document.querySelectorAll('#d p').length,
+                 document.querySelectorAll('#t p').length, document.getElementById('t').content.querySelectorAll('p').length];
+    </script></body>"#);
+    let v = p.rt.run_script("r.join(',')").unwrap();
+    // td dentro de tbody, <p> fecha <p>, o conteúdo do template não aparece no documento
+    assert_eq!(p.rt.to_string_lossy(&v), "2,2,0,1");
+    let html = p.html();
+    assert!(html.contains("<p>dois<b><i>x</i></b><i>y</i></p>"), "{html}");
+}
+
+#[test]
+fn c24_arvore_direta_igual_a_do_html_para_o_desenho() {
+    let mut p = page(r#"<body><div id=a onclick="1"><p>oi</p></div><input name=q value=x><svg><circle r=1></circle></svg></body>"#);
+    let clicks = p.clickable();
+    let t = p.rt.dom.to_tree(&clicks);
+    let via_html = html5::parse_document(&p.html(), html5::Options { scripting: true });
+    // o que a árvore direta tem é o que o HTML reanalisado tem (sem o caminho de ida e volta)
+    let d = t.dump(0);
+    let h = via_html.dump(0);
+    let corpo = |s: &str| s[s.find("<body>").unwrap()..].to_string();
+    assert_eq!(corpo(&d), corpo(&h));
+    assert!(d.contains("<svg circle>"));
+}
+
+#[test]
+fn c28_setas_com_pre_varredura() {
+    check(&[
+        ("((a, b) => a + b)(2, 3)", "5"),
+        ("(a = ')') => a; ((a = ')') => a)()", ")"),
+        ("((a = '(', [b] = [7]) => a + b)()", "(7"),
+        ("((a = /\\)/.source) => a)()", "\\)"),
+        ("((x /* ) */) => x * 2)(4)", "8"),
+        ("((a = `)${1}`) => a)()", ")1"),
+        ("((a) /* c */ => a)(9)", "9"),
+        ("var f = (1, 2); f", "2"),
+        ("var o = {a: 1}; (o.a) + (o.a)", "2"),
+        ("(({a, b}) => a * b)({a: 3, b: 4})", "12"),
+        ("(async (x) => x, 5)", "5"),
+        ("var g = (x) =>\n x + 1; g(1)", "2"),
+    ]);
+}
+
+#[test]
+fn c28_lexico_rapido_igual_ao_antigo() {
+    check(&[
+        ("'a' + \"b\" + 'c\\'d' + \"e\\nf\".length", "abc'd3"),
+        ("var a = 'x', b = 'x'; a === b && a + b", "xx"),
+        ("[0, 7, 10, 123456789012345, 12345678901234, 08, 010, 1e3, 1.5, 1_000, 0x1f].join()", "0,7,10,123456789012345,12345678901234,8,8,1000,1.5,1000,31"),
+        ("1..toString() + 2 .toString()", "12"),
+        ("var nome_$1 = 3, $ = 4, _ = 5; nome_$1 + $ + _", "12"),
+        ("'\\u0041' + 'é' + 'ã😀'.length", "Aé3"),
+        ("var s = 'um texto um pouco mais longo que trinta e dois bytes'; s.length", "52"),
+    ]);
 }

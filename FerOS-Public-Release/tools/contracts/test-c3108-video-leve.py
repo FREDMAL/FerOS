@@ -20,7 +20,7 @@ check("pub fn set_late(&mut self, secs: f64)" in mv and "fn disposable(&mut self
       "decodificador pula quadros descartáveis atrasados")
 check("1 => { if ref_idc != 0 { return false; } slice = true; }" in mv and "5 => return false," in mv and "if smp.key" in mv,
       "descartável = só fatias com nal_ref_idc 0 (nunca IDR nem quadro-chave)")
-check("pub fn catch_up(&mut self, secs: f64) -> bool" in mv and "self.skip_before = self.samples[k].pts;" in mv, "salto ao quadro-chave quando muito atrasado")
+check("pub fn catch_up(&mut self, secs: f64) -> bool" in mv and "self.skip_before = self.am.v[k].pts;" in mv, "salto ao quadro-chave quando muito atrasado")
 check("_mm_madd_epi16" in mv and "_mm_packus_epi16" in mv and "fn to_rgb_matches_the_formula" in mv, "cores com SSE2, iguais à fórmula (teste)")
 check("pub struct RgbWorkspace" in mv and "to_rgb_with_workspace" in mv and "work.ry.resize(dw, 0)" in mv,
       "conversão reutiliza índices e linhas entre quadros, sem alocações temporárias por quadro")

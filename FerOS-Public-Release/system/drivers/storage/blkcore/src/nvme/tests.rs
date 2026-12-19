@@ -72,3 +72,51 @@ fn no_write_cache_means_flush_is_free_and_doorbell_stride_is_honoured() {
     n.read512(&mut hw, 1, &mut b).unwrap();
     assert_eq!(b, pattern(1));
 }
+
+/// C22.8: um lote de 128 setores (64 KiB) é UM comando (lista de PRPs), com blocos de 512 B e de 4 KiB, alinhado ou não.
+#[test]
+fn c228_lote_de_64k_e_um_comando_so() {
+    for lbads in [9u32, 12] {
+        let mut hw = SimNvme::new(if lbads == 9 { 8192 } else { 1024 }, lbads);
+        hw.mdts = 0;
+        let mut n = Nvme::init(&mut hw).unwrap();
+        for start in [0u64, 8, 3, 1001] {
+            let data: std::vec::Vec<u8> = (0..128 * 512).map(|i| (i as u64 * 31 + start) as u8).collect();
+            let c0 = n.cmds;
+            n.write_run(&mut hw, start, &data, true).unwrap();
+            let aligned = lbads == 9 || start % 8 == 0;
+            assert_eq!(n.cmds - c0, if aligned { 1 } else { 2 }, "lbads {lbads} inicio {start}: um comando (+1 leitura se desalinhado)");
+            assert_eq!(hw.flushes as u64 >= 1, true);
+            let mut back = std::vec![0u8; data.len()];
+            let c1 = n.cmds;
+            n.read_run(&mut hw, start, &mut back).unwrap();
+            assert_eq!(n.cmds - c1, 1, "leitura de 64 KiB num comando");
+            assert!(back == data, "lbads {lbads} inicio {start}: dados iguais");
+            assert_eq!(&hw.disk[start as usize * 512..start as usize * 512 + data.len()], &data[..]);
+        }
+        // vizinhos de um lote desalinhado continuam intactos
+        let mut b = [0u8; 512];
+        n.write512(&mut hw, 2000, &pattern(2000), false).unwrap();
+        n.write_run(&mut hw, 2001, &[0xEE; 512 * 5], false).unwrap();
+        n.read512(&mut hw, 2000, &mut b).unwrap();
+        assert_eq!(b, pattern(2000));
+        assert!(hw.max_seen >= 64 * 1024);
+    }
+}
+
+/// C22.8: o MDTS do controlador corta o lote em comandos menores (aqui 2^1 * 4 KiB = 8 KiB).
+#[test]
+fn c228_mdts_pequeno_divide_o_lote() {
+    let mut hw = SimNvme::new(4096, 9);
+    hw.mdts = 1;
+    let mut n = Nvme::init(&mut hw).unwrap();
+    assert_eq!(n.max_xfer, 8192);
+    let data: std::vec::Vec<u8> = (0..64 * 512).map(|i| i as u8).collect();
+    let c0 = n.cmds;
+    n.write_run(&mut hw, 100, &data, false).unwrap();
+    assert_eq!(n.cmds - c0, 4, "32 KiB em comandos de 8 KiB");
+    let mut back = std::vec![0u8; data.len()];
+    n.read_run(&mut hw, 100, &mut back).unwrap();
+    assert!(back == data);
+    assert!(hw.max_seen <= 8192);
+}

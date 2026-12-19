@@ -41,6 +41,7 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, r: Rect, ctx: &Ci
     cv.text(fonts, Weight::Light, 34.0 * u, "06:30", card.x + 20.0 * u, card.y + 10.0 * u, Align::Left, if alarm_on { TEXT } else { DIM });
     cv.text(fonts, Weight::Regular, 13.0 * u, "Alarme · dias úteis", card.x + 22.0 * u, card.y + 49.0 * u, Align::Left, DIM);
     let sw = Rect::new(card.x + card.w - 74.0 * u, card.cy() - 16.0 * u, 54.0 * u, 32.0 * u);
+    if crate::theme::ferstyle() { return super::ferstyle_toggle(cv, sw.cx(), sw.cy(), alarm_on, false, u * 1.18); }
     let k = if alarm_on { 1.0 } else { 0.0 };
     cv.rrect(sw, sw.h * 0.5, Paint::Solid(lerp_color(rgb(0x3a, 0x3a, 0x42), ACCENT, k)), 1.0);
     let kr = sw.h * 0.5 - 3.0;

@@ -20,8 +20,8 @@ kern = (K / "runtime/mod.rs").read_text()
 
 checks = {
     "crate fermedia e servico media-svc no workspace": all(m in rd("Cargo.toml") for m in ('"system/runtime/media/fermedia"', '"system/services/media-svc"')),
-    "tabela de rotas: H.264 GPU, VP8/VP9 GPU quando programado, HEVC so GPU, AV1 CPU": "BACKEND_C3126: Backend = Backend { h264: true, vp8: false, vp9: false, vp9_10bit: false, hevc: false }" in caps
-        and "a HD 615 não tem decodificação dedicada de AV1" in caps and "HEVC só toca pela GPU Intel" in caps and "(0x591E, \"HD Graphics 615\")" in caps,
+    "tabela de rotas: H.264 GPU, VP8/VP9 GPU quando programado, HEVC GPU com reserva em software (C27.6), AV1 CPU": "BACKEND_C3126: Backend = Backend { h264: true, vp8: false, vp9: false, vp9_10bit: false, hevc: false }" in caps
+        and "a HD 615 não tem decodificação dedicada de AV1" in caps and "Codec::Hevc | Codec::Av1" in caps and "(0x591E, \"HD Graphics 615\")" in caps,
     "VP9 so com perfil compativel (0 8-bit, 2 10-bit)": "(0, 8) if c.vp9_8bit" in caps and "(2, 10) if c.vp9_10bit" in caps,
     "comandos MFX com os opcodes da Intel": "MFX_PIPE_MODE_SELECT, 0x7000_0000" in cmd and "MFD_AVC_BSD_OBJECT, 0x7128_0000" in cmd,
     "anel legado do VCS com autoteste e cerca na pagina de status": "pub fn start<P: Platform + ?Sized>(p: &mut P, ring_gpu: u64" in g9 and "5. autoteste" in g9 and "HWS_SEQNO_INDEX" in cmd,

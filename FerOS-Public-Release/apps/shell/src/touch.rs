@@ -168,7 +168,7 @@ fn call(op: u16, a: u64, timeout_ms: u64) -> Option<(i64, Vec<String>)> {
     let mut cli = s.cli.take()?;
     let r = cli.call(op, a, 0, &[], timeout_ms,
         &mut || { if let Some(r) = svc().rsps.pop_front() { return Some(r); } crate::ipc::pump(); while let Some(m) = crate::ipc::next_input() { if let Some(r) = absorb(&m) { return Some(r); } } None },
-        &mut || sys::sleep_ms(1));
+        &mut || crate::jobs::pause_reply());
     let lines = match &r { Ok((_, n)) => String::from_utf8_lossy(&cli.data()[..*n]).lines().map(String::from).collect(), Err(_) => Vec::new() };
     svc().cli = Some(cli);
     match r { Ok((res, _)) => Some((res, lines)), Err(e) => { println!("[toque] input-svc sem resposta ({:?})", e); None } }

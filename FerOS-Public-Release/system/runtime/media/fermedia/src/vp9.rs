@@ -280,7 +280,8 @@ fn q(t: &[u16; 256], i: i32) -> u16 { t[i.clamp(0, 255) as usize] }
 
 /// Calcula os parâmetros de cada segmento (1 sem segmentação, 8 com). Só 8 bits (perfil 0).
 pub fn segment_params(h: &FrameHeader, st: &State) -> Vec<SegParams> {
-    use crate::vp9_tables::{QUANT_AC_8, QUANT_DC_8};
+    use crate::vp9_tables::{QUANT_AC_10, QUANT_AC_8, QUANT_DC_10, QUANT_DC_8};
+    let (dc, ac) = if h.bit_depth == 10 { (&QUANT_DC_10, &QUANT_AC_10) } else { (&QUANT_DC_8, &QUANT_AC_8) };
     let n = if st.seg.enabled { 8 } else { 1 };
     (0..n).map(|s| {
         let f = if st.seg.enabled { st.seg.features[s] } else { SegFeature::default() };
@@ -298,8 +299,8 @@ pub fn segment_params(h: &FrameHeader, st: &State) -> Vec<SegParams> {
         SegParams {
             ref_enabled: f.ref_frame.is_some(), ref_frame: if h.intra() { 0 } else { f.ref_frame.unwrap_or(0) }, skip: f.skip,
             filter_level: if h.filter_level == 0 { [[0; 2]; 4] } else { fl },
-            luma_dc: q(&QUANT_DC_8, qidx + h.delta_q_y_dc as i32), luma_ac: q(&QUANT_AC_8, qidx),
-            chroma_dc: q(&QUANT_DC_8, qidx + h.delta_q_uv_dc as i32), chroma_ac: q(&QUANT_AC_8, qidx + h.delta_q_uv_ac as i32),
+            luma_dc: q(dc, qidx + h.delta_q_y_dc as i32), luma_ac: q(ac, qidx),
+            chroma_dc: q(dc, qidx + h.delta_q_uv_dc as i32), chroma_ac: q(ac, qidx + h.delta_q_uv_ac as i32),
         }
     }).collect()
 }

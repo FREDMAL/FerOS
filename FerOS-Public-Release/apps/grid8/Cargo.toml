@@ -1,0 +1,14 @@
+[package]
+name = "grid8"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "GRID8 como aplicativo nativo .fer: janela/tela cheia, toque, teclado, som e salvamento"
+
+[dependencies]
+fer-rt = { path = "../../system/runtime/fer-rt", features = ["rt"] }
+grid8core = { path = "core" }
+
+[[bin]]
+name = "grid8"
+path = "src/main.rs"

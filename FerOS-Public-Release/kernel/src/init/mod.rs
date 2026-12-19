@@ -10,7 +10,7 @@ use crate::boot::{bootmap, mbinfo};
 use crate::diag::{benchmark, selftest};
 use crate::ipc::messages as ipc;
 use crate::mem::{kernel_space, paging};
-use crate::platform::{bootfx, devices, serial};
+use crate::platform::{bootfx, devices, serial, tela};
 use crate::proc::image;
 use crate::ring0;
 use crate::runtime;
@@ -104,14 +104,25 @@ pub fn kernel_main(multiboot_info: u32) -> ! {
     // Animacao de boot do kernel: a partir daqui o framebuffer esta mapeado no kernel.
     if let Some(f) = fb { if f.addr >= 1 << 30 && !bootfx::fb_mappable(f.addr, f.size_bytes()) { kprintln!("[BOOTFX] framebuffer fora do alcance mapeavel"); } else { unsafe { bootfx::start(f); } } }
     bootfx::progress(8);
+    if let Some(info) = mb {
+        let n = unsafe { kernel_space::map_modules(info) };
+        if n > 0 { kprintln!("[MM] modulos acima de 1 GiB: {} MiB mapeados (so leitura)", n >> 20); }
+    }
+    tela::stage(1, "ACPI");
     unsafe { runtime::init_acpi(mb); }
     kprintln!("[PAGING] CR3={:#x}: kernel remapeado em 4 KiB com W^X; NXE={} SMEP={}", kroot, nxe, smep);
+    tela::stage(2, "PROCESSADOR");
     unsafe { cpu::init_gdt_tss(); }
     kprintln!("[GDT] GDT + TSS carregados (RSP0 e IST1 configurados).");
     bootfx::progress(14);
     unsafe { cpu::init_idt(); }
     kprintln!("[IDT] IDT carregada: excecoes 0..31 tratadas (IST1 para #DF/NMI/#MC).");
     bootfx::progress(20);
+    // C27.4 (teste): uma espuria do PIC (0x27), um vetor sem dono do firmware (0x91) e uma NMI nao podem derrubar o boot
+    if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.test.stray=1")) {
+        unsafe { core::arch::asm!("int 0x27", "int 0x91", "int 2"); }
+        kprintln!("[IRQ] teste: 0x27, 0x91 e NMI sem dono atendidas; o boot segue");
+    }
     unsafe { cpu::init_syscall(); }
     kprintln!("[SYSCALL] STAR/LSTAR/FMASK configurados.");
     bootfx::progress(26);
@@ -121,6 +132,13 @@ pub fn kernel_main(multiboot_info: u32) -> ! {
     if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.preempt=0")) { engine::PREEMPT_ENABLED.store(false, core::sync::atomic::Ordering::Relaxed); }
     kprintln!("[SCHED] preempcao por timer: {} (quantum {} ms)", if engine::PREEMPT_ENABLED.load(core::sync::atomic::Ordering::Relaxed) { "LIGADA" } else { "desligada (fer.preempt=0)" },
         engine::DEFAULT_QUANTUM_TICKS as u32 * 1000 / runtime::TIMER_HZ);
+    // C22.9: pede desempenho ao processador (antes: a frequencia que o firmware deixou); os auxiliares repetem ao ligar
+    runtime::cpufreq::init_bsp(mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.cpufreq=0")), mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.cpufreq=max")));
+    // C22.9: repouso fundo (MWAIT C6) em vez de `hlt` (o tablet esquentava parado); `fer.cstate=1` volta ao `hlt`
+    let cstate = [(1u32, "fer.cstate=1"), (2, "fer.cstate=2"), (3, "fer.cstate=3"), (6, "fer.cstate=6"), (7, "fer.cstate=7"), (8, "fer.cstate=8"), (10, "fer.cstate=10")]
+        .into_iter().find(|(_, w)| mb.is_some_and(|m| mbinfo::cmdline_has(m, w))).map_or(6, |(d, _)| d);
+    runtime::cidle::init(cstate);
+    tela::stage(3, "NUCLEOS E RELOGIO");
     // C3.129: os outros processadores (o PIT ja conta: calibra o timer da APIC e mede os atrasos do INIT/SIPI)
     let cpus = unsafe { runtime::init_smp(mb, multiboot_info as u64) };
     kprintln!("[SMP] kernel em {} processador(es); trava global do kernel, processos em paralelo", cpus);
@@ -130,8 +148,12 @@ pub fn kernel_main(multiboot_info: u32) -> ! {
     devices::vga_clear();
     devices::vga_write_at(0, 0, "FerOS v0.25.0 - Ring 3 / VFS / NextFS v2 / IPC / GUI", 0x0f);
     runtime::record_boot(mb);
+    // C27.4 (teste): a tela de parada, sem serial
+    if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.test.panic=1")) { panic!("teste da tela de parada (fer.test.panic=1)"); }
+    tela::stage(4, "DISCO");
     start_disk_driver(mb);
     bootfx::progress(44);
+    tela::stage(5, "ARQUIVOS");
     let kind = runtime::init_filesystems();
     ring0::init();
     bootfx::progress(56);
@@ -143,7 +165,11 @@ pub fn kernel_main(multiboot_info: u32) -> ! {
     if !skip_tests { kprintln!("[FER] SELFTEST COMPLETE: {}/{}", ok, total); }
     // H1: baseline somente leitura, depois dos autotestes e antes de iniciar a GUI.
     if !skip_tests { benchmark::run_boot_baseline(); } else { kprintln!("[H1] SKIPPED fer.selftest=0"); }
-    if ok == total && !skip_tests {
+    let critical = selftest::critical_failures();
+    let strict = mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.selftest.strict=1"));
+    if skip_tests {
+        devices::vga_write_at(2, 0, "SELFTEST: PULADO", 0x0f);
+    } else if ok == total {
         kprintln!("[FER] TODOS OS TESTES PASSARAM");
         devices::vga_write_at(2, 0, "SELFTEST: TODOS OS TESTES PASSARAM", 0x0a);
     } else {
@@ -151,13 +177,21 @@ pub fn kernel_main(multiboot_info: u32) -> ! {
         devices::vga_write_at(2, 0, "SELFTEST: HA FALHAS (ver serial)", 0x0c);
     }
     bootfx::finish();
-    if ok == total || force_gui {
+    // C27.4: so uma falha critica (protecao de memoria do kernel) segura a interface. Antes qualquer uma segurava, ate um
+    // teste de tempo, e o aviso so saia no serial: no Surface Go a tela ficava em 0% para sempre.
+    if ok == total || force_gui || (critical == 0 && !strict) {
         if force_gui && ok != total {
             kprintln!("[FER] AVISO: iniciando a interface por fer.gui.force=1 apesar de {}/{} autotestes aprovados.", ok, total);
+        } else if ok != total {
+            kprintln!("[FER] AVISO: {} de {} autotestes falharam, nenhum critico: a interface inicia assim mesmo (fer.selftest.strict=1 volta a bloquear).", total - ok, total);
         }
+        tela::stage(7, "INTERFACE");
         start_gui(mb);
+        let has_gui = mb.is_some_and(|m| mbinfo::module(m, "gui", u32::MAX).is_some());
+        tela::fatal(if has_gui { "A INTERFACE NAO ESTA RODANDO" } else { "FIM DOS AUTOTESTES (SEM INTERFACE)" });
     } else {
         kprintln!("[FER] Interface bloqueada porque houve falha nos autotestes. Para diagnostico, use fer.gui.force=1 no cmdline.");
+        tela::fatal("AUTOTESTE CRITICO FALHOU");
     }
     cpu::halt_forever()
 }
@@ -168,12 +202,14 @@ fn alloc_free_word(n: u32) -> &'static str { match n { 40 => "fer.test.disk_cras
 /// O driver ATA roda em Ring 3: o GRUB o entrega como modulo `disk` (NXIMG1). Sem ele (ou sem disco) a raiz vira RamFs.
 #[inline(never)]
 fn start_disk_driver(mb: Option<&'static [u8]>) {
+    // C22.8: IOMMU antes dos drivers com DMA (o disk-svc é o primeiro a ligar bus-master)
+    if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.iommu=1")) { runtime::iommu_init(); }
     const MAX_MODULE: u32 = 256 << 10;
     let Some(m) = mb.and_then(|m| mbinfo::module(m, "disk", MAX_MODULE)) else {
         kprintln!("[DISK] modulo 'disk' ausente: sem driver de disco (o kernel nao tem ATA proprio); raiz sera RamFs.");
         return;
     };
-    if m.end as u64 > (1 << 30) { kprintln!("[DISK] modulo fora da identidade de 1 GiB; ignorado."); return; }
+    if !kernel_space::reachable(m.start as u64, m.end as u64) { kprintln!("[DISK] modulo em {:#x}, fora do alcance do kernel; ignorado.", m.start); return; }
     let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(m.start as *const u8, (m.end - m.start) as usize) };
     kprintln!("[DISK] modulo 'disk' {} bytes; iniciando o driver em Ring 3...", bytes.len());
     if let Err(e) = runtime::start_disk_driver(bytes) { kprintln!("[DISK] driver nao iniciou: {:?}", e); }
@@ -184,6 +220,7 @@ fn start_disk_driver(mb: Option<&'static [u8]>) {
     }
     // C22: comparação do lote de setores (um setor por ida, como até a C21)
     if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.afinidade=0")) { runtime::set_affinity_enabled(false); kprintln!("[SMP] escolha de processadores desligada (fer.afinidade=0)"); }
+    if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.disk.journal=0")) { runtime::set_journal_enabled(false); kprintln!("[DISK] journal desligado: NextFS com escrita direta (como na C22.7)"); }
     if mb.is_some_and(|m| mbinfo::cmdline_has(m, "fer.disk.batch=1")) { runtime::set_disk_batch(1); kprintln!("[DISK] lote desligado: um setor por ida ao driver (comparacao)"); }
 }
 
@@ -192,7 +229,7 @@ fn start_disk_driver(mb: Option<&'static [u8]>) {
 #[inline(never)]
 fn start_gui(mb: Option<&'static [u8]>) {
     use ipc::{send_bit, SVC_ROOT_MANAGER, SVC_SHELL};
-    use syscall::{CAP_BOOTMAP, CAP_DMA, CAP_FB, CAP_FS, CAP_INPUT, CAP_IPC, CAP_PCI, CAP_POWER, CAP_SPAWN, CAP_APP_SURFACE, CAP_BLOCK};
+    use syscall::{CAP_BOOTMAP, CAP_DMA, CAP_FB, CAP_FS, CAP_INPUT, CAP_IPC, CAP_PCI, CAP_POWER, CAP_SPAWN, CAP_APP_SURFACE, CAP_BLOCK, CAP_SANDBOX};
     // C3.107: a imagem da GUI passou de 24 MiB (motor de JavaScript, app Videos): teto de 96 MiB
     const MAX_MODULE: u32 = 96 << 20;
     let Some(fb) = runtime::framebuffer() else { return };
@@ -203,7 +240,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
         }
         return;
     };
-    if m.end as u64 > (1 << 30) { kprintln!("[GUI] modulo fora da identidade de 1 GiB; ignorado."); return; }
+    if !kernel_space::reachable(m.start as u64, m.end as u64) { kprintln!("[GUI] modulo em {:#x}, fora do alcance do kernel; ignorado.", m.start); return; }
     let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(m.start as *const u8, (m.end - m.start) as usize) };
     // C3.107.2: o Root Manager so sabe que o spawn falhou (sai com 1); aqui o log diz o porque.
     match image::parse(bytes) {
@@ -217,7 +254,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
     // e lancado por ele com `spawn` e recebe so FB|INPUT|POWER|IPC por delegacao.
     runtime::set_gui_image(Some(bytes));
     // Modulo opcional `net`: sem ele o navegador mostra "sem rede" (nada quebra).
-    match mb.and_then(|m| mbinfo::module(m, "net", MAX_MODULE)).filter(|m| (m.end as u64) <= (1 << 30)) {
+    match mb.and_then(|m| mbinfo::module(m, "net", MAX_MODULE)).filter(|m| kernel_space::reachable(m.start as u64, m.end as u64)) {
         Some(n) => {
             kprintln!("[NET] modulo 'net' {} bytes", n.end - n.start);
             runtime::set_net_image(Some(unsafe { core::slice::from_raw_parts(n.start as *const u8, (n.end - n.start) as usize) }));
@@ -225,7 +262,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
         None => kprintln!("[NET] modulo 'net' ausente; navegador sem rede."),
     }
     // C3.126: modulo opcional `media` (FerMedia Engine). Sem ele a GUI decodifica o video sozinha, como antes.
-    match mb.and_then(|m| mbinfo::module(m, "media", MAX_MODULE)).filter(|m| (m.end as u64) <= (1 << 30)) {
+    match mb.and_then(|m| mbinfo::module(m, "media", MAX_MODULE)).filter(|m| kernel_space::reachable(m.start as u64, m.end as u64)) {
         Some(n) => {
             kprintln!("[MEDIA] modulo 'media' {} bytes (FerMedia Engine)", n.end - n.start);
             runtime::set_media_image(Some(unsafe { core::slice::from_raw_parts(n.start as *const u8, (n.end - n.start) as usize) }));
@@ -233,7 +270,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
         None => kprintln!("[MEDIA] modulo 'media' ausente; a GUI decodifica o video no proprio processo."),
     }
     // C3.184: modulo opcional `web` (navegador em processo proprio). Sem ele o navegador roda dentro da interface, como antes.
-    match mb.and_then(|m| mbinfo::module(m, "web", MAX_MODULE)).filter(|m| (m.end as u64) <= (1 << 30)) {
+    match mb.and_then(|m| mbinfo::module(m, "web", MAX_MODULE)).filter(|m| kernel_space::reachable(m.start as u64, m.end as u64)) {
         Some(n) => {
             kprintln!("[WEB] modulo 'web' {} bytes (navegador em processo proprio)", n.end - n.start);
             runtime::set_web_image(Some(unsafe { core::slice::from_raw_parts(n.start as *const u8, (n.end - n.start) as usize) }));
@@ -241,7 +278,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
         None => kprintln!("[WEB] modulo 'web' ausente; o navegador roda dentro da interface."),
     }
     // C3.185: modulo opcional `files` (app Arquivos em processo proprio). Sem ele o Arquivos roda dentro da interface.
-    match mb.and_then(|m| mbinfo::module(m, "files", MAX_MODULE)).filter(|m| (m.end as u64) <= (1 << 30)) {
+    match mb.and_then(|m| mbinfo::module(m, "files", MAX_MODULE)).filter(|m| kernel_space::reachable(m.start as u64, m.end as u64)) {
         Some(n) => {
             kprintln!("[FILES] modulo 'files' {} bytes (Arquivos em processo proprio)", n.end - n.start);
             runtime::set_files_image(Some(unsafe { core::slice::from_raw_parts(n.start as *const u8, (n.end - n.start) as usize) }));
@@ -249,7 +286,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
         None => kprintln!("[FILES] modulo 'files' ausente; o Arquivos roda dentro da interface."),
     }
     // C3.186: modulo opcional `wifidiag` (diagnosticos do chip Wi-Fi fora da interface). Sem ele os cartoes de diagnostico avisam.
-    match mb.and_then(|m| mbinfo::module(m, "wifidiag", MAX_MODULE)).filter(|m| (m.end as u64) <= (1 << 30)) {
+    match mb.and_then(|m| mbinfo::module(m, "wifidiag", MAX_MODULE)).filter(|m| kernel_space::reachable(m.start as u64, m.end as u64)) {
         Some(n) => {
             kprintln!("[WIFIDIAG] modulo 'wifidiag' {} bytes (diagnosticos do Wi-Fi em processo proprio)", n.end - n.start);
             runtime::set_wifidiag_image(Some(unsafe { core::slice::from_raw_parts(n.start as *const u8, (n.end - n.start) as usize) }));
@@ -258,8 +295,9 @@ fn start_gui(mb: Option<&'static [u8]>) {
     }
     // C3.187: modulos opcionais `photos` (Imagens) e `vids` (biblioteca do Videos) em processos proprios
     for (name, set) in [("photos", runtime::set_photos_image as fn(Option<&'static [u8]>)), ("vids", runtime::set_vids_image as fn(Option<&'static [u8]>)), ("acpi", runtime::set_acpi_image as fn(Option<&'static [u8]>)),
-        ("usb", runtime::set_usb_image as fn(Option<&'static [u8]>)), ("audio", runtime::set_audio_image as fn(Option<&'static [u8]>)), ("input", runtime::set_input_image as fn(Option<&'static [u8]>))] {
-        match mb.and_then(|m| mbinfo::module(m, name, MAX_MODULE)).filter(|m| (m.end as u64) <= (1 << 30)) {
+        ("usb", runtime::set_usb_image as fn(Option<&'static [u8]>)), ("audio", runtime::set_audio_image as fn(Option<&'static [u8]>)), ("input", runtime::set_input_image as fn(Option<&'static [u8]>)),
+        ("display", runtime::set_display_image as fn(Option<&'static [u8]>)), ("grid8", runtime::set_grid8_image as fn(Option<&'static [u8]>))] {
+        match mb.and_then(|m| mbinfo::module(m, name, MAX_MODULE)).filter(|m| kernel_space::reachable(m.start as u64, m.end as u64)) {
             Some(n) => {
                 kprintln!("[APPS] modulo '{}' {} bytes (app em processo proprio)", name, n.end - n.start);
                 set(Some(unsafe { core::slice::from_raw_parts(n.start as *const u8, (n.end - n.start) as usize) }));
@@ -268,7 +306,7 @@ fn start_gui(mb: Option<&'static [u8]>) {
         }
     }
     let rm = runtime::Spawn { name: "root_manager", entry: selftest::rm_gui_entry(), ipc_id: SVC_ROOT_MANAGER,
-        caps: CAP_FS | CAP_IPC | CAP_SPAWN | CAP_FB | CAP_INPUT | CAP_POWER | CAP_PCI | CAP_DMA | CAP_BOOTMAP | CAP_APP_SURFACE | CAP_BLOCK, send_mask: send_bit(SVC_SHELL), image: None };
+        caps: CAP_FS | CAP_IPC | CAP_SPAWN | CAP_FB | CAP_INPUT | CAP_POWER | CAP_PCI | CAP_DMA | CAP_BOOTMAP | CAP_APP_SURFACE | CAP_BLOCK | CAP_SANDBOX, send_mask: send_bit(SVC_SHELL), image: None };
     kprintln!("[BOOT-GUI] iniciando grupo do Root Manager; proximo passo: entrada Ring 3");
     match runtime::run_group(&[rm]) {
         Ok(res) => {
@@ -292,6 +330,7 @@ pub fn panic(info: &core::panic::PanicInfo) -> ! {
         while tsc().wrapping_sub(t0) < 9_000_000_000 { core::hint::spin_loop(); }
         cpu::reboot()
     }
+    tela::fatal("PANICO NO KERNEL");
     cpu::halt_forever()
 }
 

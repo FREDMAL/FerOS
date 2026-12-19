@@ -93,7 +93,11 @@ pub(super) fn kkit_syscall(slot: usize, me: *mut Process, proc: &mut Process, f:
     // o driver de disco (DRV_SLOT) nao bloqueia no Kit: as esperas dele sao o protocolo proprio
     let tslot = if slot < MAX_PROCS { slot } else { usize::MAX };
     let ret = |r: Result<i64, KitError>| Outcome::Ret(r.unwrap_or_else(|e| e.code()));
+    // C22.8: sandbox (navegador): só os objetos do próprio processo
+    let sandboxed = proc.caps & CAP_SANDBOX != 0 && proc.caps & CAP_FS == 0;
+    let denied = sandboxed && !kk.sandbox_allows(team, nr, &a);
     let out = match nr {
+        _ if denied => Outcome::Ret(KitError::NotAllowed.code()),
         SYS_CREATE_SEM => Outcome::Ret(match kkit_name(root, a[1], a[2]) { Ok(n) => kk.create_sem(team, a[0] as i32, n, a[3] as u32), Err(e) => e }),
         SYS_DELETE_SEM => Outcome::Ret(kk.delete_sem(team, a[0] as i32, &mut fx)),
         SYS_ACQUIRE_SEM => kk.acquire_sem(tslot, a[0] as i32, a[1] as i32, a[2] as u32, a[3], now, &mut fx),
@@ -130,7 +134,7 @@ pub(super) fn kkit_syscall(slot: usize, me: *mut Process, proc: &mut Process, f:
             2 => kk.read_port(tslot, a[0] as i32, &mut [], true, a[2] as u32, a[3], now, &mut fx).0,
             _ => Outcome::Ret(KitError::BadValue.code()),
         },
-        SYS_FIND_PORT => Outcome::Ret(match kkit_name(root, a[0], a[1]) { Ok(n) => kk.ports.find(&n).map_or(KitError::BadPortId.code(), |id| id as i64), Err(e) => e }),
+        SYS_FIND_PORT => Outcome::Ret(match kkit_name(root, a[0], a[1]) { Ok(n) => kk.ports.find(&n).filter(|&id| !sandboxed || kk.ports.get(id).is_ok_and(|p| p.team == team)).map_or(KitError::BadPortId.code(), |id| id as i64), Err(e) => e }),
         SYS_CREATE_AREA => {
             let (pages, prot) = (a[2] as u32, a[3] as u32);
             match (kkit_name(root, a[0], a[1]), kk.areas.validate_new(pages, prot)) {

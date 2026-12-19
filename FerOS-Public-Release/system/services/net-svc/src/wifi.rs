@@ -133,6 +133,9 @@ impl Chip {
         let b = sys::pci_busmaster(self.bdf, true);
         if b < 0 { return Err(alloc::format!("o kernel recusou o bus-master ({})", b)); }
         let mut d = match Driver::new(self.hw(), self.ids) { Ok(d) => Box::new(d), Err(e) => { sys::pci_busmaster(self.bdf, false); return Err(e); } };
+        // C25: economia do rádio ligada por padrão (como no Linux); para um roteador que se dê mal com ela, o arquivo
+        // /downloads/sem-economia-wifi.txt a desliga
+        d.power_save = sys::stat("/downloads/sem-economia-wifi.txt").is_err();
         match d.start() {
             Ok(()) => { save_log(&d.hw.log, "Fer — Wi-Fi ligado"); Ok(d) }
             Err(e) => { sys::pci_busmaster(self.bdf, false); save_log(&d.hw.log, &alloc::format!("Fer — Wi-Fi NAO ligou: {}", e)); Err(e) }

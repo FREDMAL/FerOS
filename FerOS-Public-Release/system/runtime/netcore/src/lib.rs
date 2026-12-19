@@ -11,8 +11,29 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const MAX_URL: usize = 255;
-pub const MAX_REDIRECTS: u8 = 4;
+/// C23: corpo HTTP/1.1 (`chunked`) e descompressão (`gzip`, `deflate`) aos pedaços.
+pub mod http;
+/// C23: o pote de cookies (vive no `net-svc`).
+pub mod cookie;
+/// C24 (N2): cache HTTP (frescor, validadores, chave) — o `net-svc` guarda os corpos em `/cache/http`.
+pub mod cache;
+/// O analisador HTML5 (o DOM único do navegador), para quem usa a `netcore`.
+pub use html5;
+/// C24 (N2): HTTP/2 — HPACK e quadros (o cliente de uma conexão, testado contra um servidor de verdade no host).
+pub mod h2;
+
+/// C23: 8 KiB (antes 255 bytes: endereços de consentimento, login, busca e vídeo passam disso fácil). Os navegadores
+/// aceitam muito mais; 8 KiB é o que a maioria dos servidores aceita na linha do pedido.
+pub const MAX_URL: usize = 8192;
+/// C23: identificação do navegador. O `Mozilla/5.0` na frente é o token de compatibilidade que todo navegador manda
+/// (sem ele muitos servidores devolvem a página de "navegador não suportado"); o nome de verdade vem depois.
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; FerOS x86_64) Fer/0.24";
+/// C23: busca da barra de endereço. O Google exige JavaScript completo desde jan/2025 (a página de resultados é um
+/// desafio contra robôs); a versão HTML do DuckDuckGo responde sem script. Quando o motor de JS do Fer passar no
+/// desafio de uma página comum (etapa N3 do `docs/ROADMAP-NAVEGADOR.md`), isto vira uma opção nas Configurações.
+pub fn search_url(q: &str) -> String { alloc::format!("https://html.duckduckgo.com/html/?q={}", form_encode(q.trim())) }
+/// C23: 10 (antes 4: consentimento e login encadeiam mais que isso; os navegadores aceitam 20).
+pub const MAX_REDIRECTS: u8 = 10;
 /// Teto de um download. No Surface Go o sistema de arquivos é a RAM (`PoolFs`, sem teto por arquivo); com o NextFS em
 /// disco, a gravação para nos 4 MiB dele (EFBIG) e o arquivo fica marcado como cortado, como antes.
 pub const MAX_BODY: usize = u32::MAX as usize;
@@ -78,12 +99,26 @@ impl Url {
     }
 }
 
-/// Requisicao GET minima. HTTP/1.0 + `Connection: close`: o servidor nao usa `chunked` e o fim do corpo e o fechamento.
+/// Requisicao GET minima (sem cookies).
 pub fn build_request(u: &Url) -> Vec<u8> { build_request_ex(u, "GET", "", &[]) }
 
-/// Pedido HTTP/1.0 com método, tipo do corpo e corpo (`fetch`/`XMLHttpRequest`).
-pub fn build_request_ex(u: &Url, method: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
-    let mut h = alloc::format!("{} {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: Fer-Navegador/0.14\r\nAccept: */*\r\nConnection: close\r\n", method, u.path, u.host_header());
+/// Pedido com método, tipo do corpo e corpo (`fetch`/`XMLHttpRequest`), sem cookies.
+pub fn build_request_ex(u: &Url, method: &str, content_type: &str, body: &[u8]) -> Vec<u8> { build_request_full(u, method, content_type, body, None) }
+
+/// C23: pedido HTTP/1.1. Ainda `Connection: close` (uma conexão por pedido; manter a conexão aberta é a etapa N2), mas
+/// já aceita `chunked` e `gzip`/`deflate` (o corpo de uma página costuma vir 4 a 8 vezes menor) e leva as cookies.
+pub fn build_request_full(u: &Url, method: &str, content_type: &str, body: &[u8], cookie: Option<&str>) -> Vec<u8> {
+    build_request_h(u, method, content_type, body, cookie, &[], false)
+}
+
+/// C24 (N2): o pedido completo: cabeçalhos extras da página (`Range`, `If-None-Match`...; já filtrados por
+/// [`header_allowed`]) e a conexão mantida (`keep_alive`: sem `Connection: close`, o padrão do HTTP/1.1).
+pub fn build_request_h(u: &Url, method: &str, content_type: &str, body: &[u8], cookie: Option<&str>, extra: &[(String, String)], keep_alive: bool) -> Vec<u8> {
+    let accept = extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept"));
+    let mut h = alloc::format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\n{}Accept-Language: pt-BR,pt;q=0.9,en;q=0.6\r\nAccept-Encoding: gzip, deflate\r\n{}", method, u.path, u.host_header(), USER_AGENT,
+        if accept { "" } else { "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n" }, if keep_alive { "" } else { "Connection: close\r\n" });
+    if let Some(c) = cookie.filter(|c| !c.is_empty() && !c.contains(['\r', '\n'])) { h.push_str("Cookie: "); h.push_str(c); h.push_str("\r\n"); }
+    for (k, v) in extra.iter().filter(|(k, v)| header_allowed(k, v)) { h.push_str(k); h.push_str(": "); h.push_str(v); h.push_str("\r\n"); }
     if !body.is_empty() || !matches!(method, "GET" | "HEAD") {
         if !content_type.is_empty() { h.push_str(&alloc::format!("Content-Type: {}\r\n", content_type)); }
         h.push_str(&alloc::format!("Content-Length: {}\r\n", body.len()));
@@ -94,24 +129,46 @@ pub fn build_request_ex(u: &Url, method: &str, content_type: &str, body: &[u8]) 
     v
 }
 
+/// C24 (N2): cabeçalho que uma página pode pôr num pedido. Os "proibidos" da especificação Fetch (os que o
+/// navegador controla: `Host`, `Cookie`, `Connection`, `Content-Length`, `Accept-Encoding`, `Sec-*`, `Proxy-*`...)
+/// ficam de fora; nome só com `[A-Za-z0-9-]`, valor sem quebra de linha, até 2 KiB.
+pub fn header_allowed(k: &str, v: &str) -> bool {
+    const PROIBIDOS: &[&str] = &["accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection", "content-length",
+        "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "te", "trailer", "transfer-encoding", "upgrade", "via", "user-agent"];
+    let kl = k.to_ascii_lowercase();
+    !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !PROIBIDOS.contains(&kl.as_str()) && !kl.starts_with("sec-") && !kl.starts_with("proxy-")
+        && v.len() <= 2048 && !v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+}
+
 /// Pedido de `fetch`/XHR: método (só letras, até 10), tipo do corpo e endereço, viajando no campo de URL do `K_REQ`
 /// separados por `0x1f`. O corpo vai num arquivo (`proto::body_path(id)`), gravado pela GUI antes do pedido.
+/// C24 (N2): um quarto campo, opcional, com os cabeçalhos da página (`nome: valor` separados por `0x1e`), por exemplo
+/// o `Range` de um player de vídeo.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FetchSpec { pub method: String, pub content_type: String, pub url: String }
+pub struct FetchSpec { pub method: String, pub content_type: String, pub url: String, pub headers: Vec<(String, String)> }
 impl FetchSpec {
-    pub fn encode(&self) -> String { alloc::format!("{}\x1f{}\x1f{}", self.method, self.content_type, self.url) }
+    pub fn encode(&self) -> String {
+        let mut s = alloc::format!("{}\x1f{}\x1f{}", self.method, self.content_type, self.url);
+        let hs: Vec<String> = self.headers.iter().filter(|(k, v)| header_allowed(k, v)).map(|(k, v)| alloc::format!("{k}: {v}")).collect();
+        if !hs.is_empty() { s.push('\x1f'); s.push_str(&hs.join("\x1e")); }
+        s
+    }
     pub fn decode(s: &str) -> Option<FetchSpec> {
-        let mut it = s.splitn(3, '\x1f');
+        let mut it = s.splitn(4, '\x1f');
         let (m, t, u) = (it.next()?, it.next()?, it.next()?);
         let m = m.trim().to_ascii_uppercase();
         if m.is_empty() || m.len() > 10 || !m.bytes().all(|b| b.is_ascii_uppercase()) { return None; }
         if t.contains(['\r', '\n']) || t.len() > 200 { return None; }
-        Some(FetchSpec { method: m, content_type: String::from(t.trim()), url: String::from(u) })
+        let headers = it.next().map(|h| h.split('\x1e').filter_map(|l| l.split_once(':')).map(|(k, v)| (String::from(k.trim()), String::from(v.trim()))).filter(|(k, v)| header_allowed(k, v)).take(32).collect()).unwrap_or_default();
+        Some(FetchSpec { method: m, content_type: String::from(t.trim()), url: String::from(u), headers })
     }
+    /// Pedido GET simples.
+    pub fn get(url: &str) -> FetchSpec { FetchSpec { method: String::from("GET"), content_type: String::new(), url: String::from(url), headers: Vec::new() } }
     /// O redirecionamento troca o método? (303 sempre; 301/302 em POST, como os navegadores) — então vira GET sem corpo.
     pub fn after_redirect(&self, status: u16) -> FetchSpec {
         let to_get = status == 303 || ((status == 301 || status == 302) && self.method == "POST");
-        if to_get { FetchSpec { method: String::from("GET"), content_type: String::new(), url: self.url.clone() } } else { self.clone() }
+        if to_get { FetchSpec { method: String::from("GET"), content_type: String::new(), url: self.url.clone(), headers: self.headers.clone() } } else { self.clone() }
     }
 }
 
@@ -122,6 +179,22 @@ pub struct Head {
     pub content_type: String,
     pub location: Option<String>,
     pub disposition_name: Option<String>,
+    /// C23: `Transfer-Encoding: chunked`, o `Content-Encoding` e cada `Set-Cookie` (podem vir vários).
+    pub chunked: bool,
+    pub encoding: String,
+    pub set_cookies: Vec<String>,
+    /// C24 (N2): o que o cache e a conexão mantida precisam: `Cache-Control`, `Expires`, `Date`, `Age`, `ETag`,
+    /// `Last-Modified`, `Vary`, `Content-Range` e `Connection: close`.
+    pub cache_control: String,
+    pub expires: Option<u64>,
+    pub date: Option<u64>,
+    pub age: u64,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub vary: String,
+    pub content_range: Option<String>,
+    pub conn_close: bool,
+    pub http10: bool,
     /// Bytes consumidos pelo cabecalho (ate depois do CRLFCRLF).
     pub len: usize,
 }
@@ -138,7 +211,7 @@ pub fn parse_head(buf: &[u8]) -> Option<Result<Head, ()>> {
     let ver = it.next().unwrap_or("");
     if !ver.starts_with("HTTP/1.") { return Some(Err(())); }
     let Some(status) = it.next().and_then(|s| s.parse::<u16>().ok()).filter(|s| (100..600).contains(s)) else { return Some(Err(())) };
-    let mut h = Head { status, len: end + 4, ..Head::default() };
+    let mut h = Head { status, len: end + 4, http10: ver == "HTTP/1.0", conn_close: ver == "HTTP/1.0", ..Head::default() };
     for l in lines {
         let Some((k, v)) = l.split_once(':') else { continue };
         let v = v.trim();
@@ -146,7 +219,21 @@ pub fn parse_head(buf: &[u8]) -> Option<Result<Head, ()>> {
         else if k.eq_ignore_ascii_case("content-type") { h.content_type = v.to_ascii_lowercase(); }
         else if k.eq_ignore_ascii_case("location") { h.location = Some(v.into()); }
         else if k.eq_ignore_ascii_case("content-disposition") { h.disposition_name = disposition_filename(v); }
+        else if k.eq_ignore_ascii_case("transfer-encoding") { h.chunked = v.to_ascii_lowercase().split(',').any(|t| t.trim() == "chunked"); }
+        else if k.eq_ignore_ascii_case("content-encoding") { h.encoding = v.to_ascii_lowercase(); }
+        else if k.eq_ignore_ascii_case("set-cookie") && h.set_cookies.len() < 64 { h.set_cookies.push(v.into()); }
+        else if k.eq_ignore_ascii_case("cache-control") { if !h.cache_control.is_empty() { h.cache_control.push(','); } h.cache_control.push_str(&v.to_ascii_lowercase()); }
+        else if k.eq_ignore_ascii_case("expires") { h.expires = Some(cookie::parse_http_date(v).unwrap_or(0)); }
+        else if k.eq_ignore_ascii_case("date") { h.date = cookie::parse_http_date(v); }
+        else if k.eq_ignore_ascii_case("age") { h.age = v.parse().unwrap_or(0); }
+        else if k.eq_ignore_ascii_case("etag") { h.etag = Some(v.into()); }
+        else if k.eq_ignore_ascii_case("last-modified") { h.last_modified = Some(v.into()); }
+        else if k.eq_ignore_ascii_case("vary") { if !h.vary.is_empty() { h.vary.push(','); } h.vary.push_str(&v.to_ascii_lowercase()); }
+        else if k.eq_ignore_ascii_case("content-range") { h.content_range = Some(v.into()); }
+        else if k.eq_ignore_ascii_case("connection") { let l = v.to_ascii_lowercase(); if l.contains("close") { h.conn_close = true; } else if l.contains("keep-alive") { h.conn_close = false; } }
     }
+    // com `chunked`, o Content-Length não vale (RFC 9112 §6.3)
+    if h.chunked { h.content_length = None; }
     Some(Ok(h))
 }
 
@@ -247,6 +334,16 @@ pub mod proto {
     pub const K_HELLO: u16 = 0x4E03;
     /// net -> browser: `[estado u8][ip 4][mac 6]` (0 = sem placa, 1 = sem link/DHCP, 2 = pronto).
     pub const K_STATE: u16 = 0x4E04;
+    /// C24 (N2): net -> browser, **resposta em fluxo**: `[id u32][bytes do conteúdo já gravados u64][total u64, 0 = ?]`.
+    /// O arquivo da resposta (`cache_path(id)`, ou o de /downloads) cresce enquanto baixa; quem quer ler antes do fim
+    /// (um player de vídeo) lê até `bytes`. Vai a cada `PROG_STEP` bytes (e não mais que 20 por segundo).
+    pub const K_PROG: u16 = 0x4E05;
+    pub const PROG_STEP: usize = 256 * 1024;
+    pub fn encode_prog(id: u32, bytes: u64, total: u64) -> Vec<u8> { let mut v = Vec::with_capacity(20); v.extend_from_slice(&id.to_le_bytes()); v.extend_from_slice(&bytes.to_le_bytes()); v.extend_from_slice(&total.to_le_bytes()); v }
+    pub fn decode_prog(p: &[u8]) -> Option<(u32, u64, u64)> {
+        if p.len() < 20 { return None; }
+        Some((u32::from_le_bytes(p[0..4].try_into().ok()?), u64::from_le_bytes(p[4..12].try_into().ok()?), u64::from_le_bytes(p[12..20].try_into().ok()?)))
+    }
     pub const MODE_PAGE: u8 = 0;
     pub const MODE_DOWNLOAD: u8 = 1;
     /// Imagem de uma pagina: corpo (ate `MAX_IMG_BODY`) em `/cache/img.bin`, nunca em /downloads.
@@ -256,12 +353,18 @@ pub mod proto {
     /// `fetch`/`XMLHttpRequest` de uma pagina: o campo de URL leva um `FetchSpec`; o corpo do pedido (se houver) vem em
     /// `body_path(id)`; a resposta (ate `MAX_FETCH_BODY`) vai para `cache_path(id)` e `Done::name` leva o Content-Type.
     pub const MODE_FETCH: u8 = 4;
+    /// C24 (N2): **fluxo**: como `MODE_FETCH` (pode levar `Range`), mas sem teto e com `K_PROG` enquanto baixa (vídeo,
+    /// áudio, arquivos grandes de uma página).
+    pub const MODE_STREAM: u8 = 5;
     /// Varios pedidos andam ao mesmo tempo no `net-svc` (C3.107): cada um grava a resposta no seu arquivo.
     pub const MAX_PARALLEL: usize = 6;
     /// Arquivo da resposta do pedido `id` (paginas, imagens, scripts, fetch; downloads vao para /downloads).
     pub fn cache_path(id: u32) -> String { alloc::format!("/cache/r{id}.bin") }
     /// Arquivo do corpo ENVIADO num `fetch`/XHR com corpo.
     pub fn body_path(id: u32) -> String { alloc::format!("/cache/q{id}.bin") }
+    /// C23: endereço final do pedido `id` quando houve redirecionamento (os links relativos da página se resolvem a
+    /// partir dele, não do endereço pedido). O `net-svc` grava; quem lê a resposta lê e apaga.
+    pub fn url_path(id: u32) -> String { alloc::format!("/cache/u{id}.txt") }
     pub const CHUNK: usize = 58;
 
     /// Erros de rede (>= 100; 1..=6 sao `UrlError`).
@@ -274,7 +377,7 @@ pub mod proto {
     pub const E_FS: i16 = 106;
     pub const E_REDIRECTS: i16 = 107;
     pub const E_BUSY: i16 = 108;
-    pub const E_TRUNCATED: i16 = 109; // corpo cortado em MAX_BODY (ainda salvo)
+    pub const E_TRUNCATED: i16 = 109; // corpo cortado em MAX_BODY, ou a conexao caiu antes do Content-Length (ainda salvo)
     pub const E_TLS_UNAVAILABLE: i16 = 110; // sem RDRAND ou sem relogio: HTTPS recusado
     pub const E_TLS_CERT: i16 = 111; // certificado invalido / nao confiavel / expirado / nome errado
     pub const E_TLS: i16 = 112; // falha de handshake/protocolo TLS
@@ -345,7 +448,7 @@ pub mod proto {
             E_TLS_UNAVAILABLE => "HTTPS indisponível: sem RDRAND (entropia) ou sem relógio. No QEMU use -cpu max",
             E_TLS_CERT => "Certificado do site inválido, expirado ou não confiável: conexão recusada",
             E_TLS => "Falha na negociação TLS",
-            E_BUSY => "O serviço de rede está ocupado", E_TRUNCATED => "Arquivo grande demais para o disco: salvo cortado",
+            E_BUSY => "O serviço de rede está ocupado", E_TRUNCATED => "Resposta incompleta (cortada): salvo o que chegou",
             _ => "Erro de rede",
         }
     }

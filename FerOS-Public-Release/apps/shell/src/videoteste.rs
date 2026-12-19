@@ -13,7 +13,15 @@ fn dst() -> String {
     format!("/downloads/{}", arq.unwrap_or_else(|| String::from("grande.mp4")))
 }
 
-pub struct VideoTest { dst: String, stage: u8, at: u64, src: String, len: u64, off: u64, fd: i64, fails: u32, waiting: bool }
+pub struct VideoTest { dst: String, stage: u8, at: u64, src: String, len: u64, off: u64, fd: i64, fails: u32, waiting: bool,
+    /// C22.9: `fer.test.video.ritmo=1`: só toca até o fim (nada de ler o arquivo inteiro no meio: atrapalharia a cadência)
+    ritmo: bool }
+
+fn cmd_has(w: &str) -> bool {
+    let mut b = [0u8; 1024];
+    let n = sys::boot_info(&mut b);
+    n > 0 && String::from_utf8_lossy(&b[..(n as usize).min(b.len())]).lines().any(|l| l.strip_prefix("cmdline=").is_some_and(|c| c.split_whitespace().any(|x| x == w)))
+}
 
 pub fn on() -> bool {
     let mut b = [0u8; 1024];
@@ -23,7 +31,7 @@ pub fn on() -> bool {
 }
 
 impl VideoTest {
-    pub fn start(now: u64) -> Option<VideoTest> { on().then(|| VideoTest { dst: dst(), stage: 0, at: now + 3000, src: String::new(), len: 0, off: 0, fd: -1, fails: 0, waiting: false }) }
+    pub fn start(now: u64) -> Option<VideoTest> { on().then(|| VideoTest { dst: dst(), stage: 0, at: now + 3000, src: String::new(), len: 0, off: 0, fd: -1, fails: 0, waiting: false, ritmo: cmd_has("fer.test.video.ritmo=1") }) }
 
     pub fn tick(&mut self, shell: &mut fer_core::shell::Shell, usb: &mut crate::usb::Usb, now: u64) {
         if now < self.at { return; }
@@ -31,8 +39,13 @@ impl VideoTest {
             0 => {
                 if sys::stat(self.dst.as_str()).is_ok_and(|(_, l)| l > 0) { println!("[vteste] {} ja no disco", self.dst.as_str()); self.stage = 2; return; }
                 let Some(v) = usb.volume_names().first().cloned() else { self.at = now + 500; return };
-                self.src = format!("/usb/{}/grande.mp4", v);
+                // C27.5: `fer.test.video.usb=1`: toca do próprio pendrive (a interface serve os blocos ao FerMedia)
+                let usb_direto = cmd_has("fer.test.video.usb=1");
+                // C27.7: `fer.test.video.estol=1`: o pendrive trava 6 s e falha 5 vezes no meio do vídeo
+                if usb_direto && cmd_has("fer.test.video.estol=1") { crate::video::ESTOL.store(1, core::sync::atomic::Ordering::Relaxed); println!("[vteste] estol armado"); }
+                self.src = if usb_direto { format!("/usb/{}/{}", v, self.dst.rsplit('/').next().unwrap_or("grande.mp4")) } else { format!("/usb/{}/grande.mp4", v) };
                 let Ok((_, len)) = usb.u_stat(&self.src) else { self.at = now + 500; return };
+                if usb_direto { println!("[vteste] {} ja no disco", self.src); self.dst = self.src.clone(); self.len = len; self.stage = 2; return; }
                 let _ = sys::mkdir("/downloads");
                 self.fd = sys::open(self.dst.as_str(), fer_rt::abi::O_WRITE | fer_rt::abi::O_CREATE | fer_rt::abi::O_TRUNC);
                 self.len = len;
@@ -58,7 +71,7 @@ impl VideoTest {
                 if shell.screen() == fer_core::shell::Screen::Lock { if !self.waiting { println!("[vteste] esperando desbloquear"); self.waiting = true; } self.at = now + 300; return; }
                 println!("[vteste] tocando {}", self.dst.as_str());
                 shell.vids_play_path(self.dst.as_str());
-                self.stage = 3;
+                self.stage = if self.ritmo { 4 } else { 3 };
                 self.at = now + 20_000;
             }
             3 => {

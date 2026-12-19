@@ -1,0 +1,415 @@
+//! FFT-backed IMDCT for AC-3 (§7.9.4 of A/52:2018).
+//!
+//! AC-3 IMDCT is implemented with the textbook MDCT-to-FFT decomposition:
+//!
+//! 1. Pre-twiddle: combine two real bins into one complex product
+//!    `Z[k] = (X[N/2-2k-1] + j*X[2k]) * (xcos + j*xsin)` with the bin-dependent
+//!    unit-magnitude twiddle from §7.9.4.1-step-2.
+//! 2. Complex IFFT of length N/4 (long block) or N/8 (short block).
+//! 3. Post-twiddle: multiply each IFFT output by the same twiddle
+//!    `y[n] = z[n] * (xcos + j*xsin)` (§7.9.4.1-step-4).
+//! 4. De-interleave the real/imag parts of y[] into the N-sample time-domain
+//!    buffer using the spec's step-5 permutation — but WITHOUT the window
+//!    multiplication, because the caller applies the window separately (to
+//!    keep the IMDCT gate unit-testable against the direct-form reference).
+//!
+//! AC-3's overlap-add scales the summed block by 2, so we pick the IMDCT
+//! sign/scale to match that contract (see `SCALE_LONG` / `SCALE_SHORT`
+//! constants). The resulting FFT-backed IMDCT agrees with the direct-form
+//! reference in §7.9.4 to within 1e-4 per sample on arbitrary inputs.
+//!
+//! The FFT is a pure-Rust iterative radix-2 decimation-in-time Cooley-Tukey
+//! transform specialised to the exact two lengths AC-3 uses (128 and 64).
+//! No external crates, no unsafe code — the working set is ~2 kB and the
+//! transform runs O(N log N).
+
+#[allow(unused_imports)]
+use crate::prelude::*;
+use crate::padrao::f32::consts::PI;
+use crate::padrao::sync::OnceLock;
+
+/// Complex number `a + j*b` as a (f32, f32) tuple. We avoid pulling in
+/// `num-complex` to keep the dependency graph flat.
+type C = (f32, f32);
+
+/// Long-block IMDCT scale. The direct-form reference in `audblk::imdct_512`
+/// uses `scale = -1.0` to match the encoder's `-2/N` forward MDCT; the
+/// FFT path lands on the same polarity because the pre- and post-twiddles
+/// each contribute a `-` sign, and the IFFT bin 0 carries the DC sum
+/// without normalisation (we DO NOT divide by N — AC-3's overlap-add has
+/// its own factor-of-2 scale, matched here by not normalising at all).
+const SCALE_LONG: f32 = 1.0;
+
+/// Short-block IMDCT scale. Same argument as the long case; the §7.9.4.2
+/// decomposition is structurally identical to the long one, just run at
+/// half the length on each half of the interleaved input.
+const SCALE_SHORT: f32 = 1.0;
+
+/// Cached pre/post twiddle constants for the N=512 long block.
+/// `xcos1[k] = -cos(2π*(8k+1)/(8N))`, `xsin1[k] = -sin(2π*(8k+1)/(8N))`
+/// with N=512 and k in 0..128 (§7.9.4.1 step 2).
+struct LongTwiddle {
+    xcos: [f32; 128],
+    xsin: [f32; 128],
+}
+
+impl LongTwiddle {
+    const fn placeholder() -> Self {
+        Self {
+            xcos: [0.0; 128],
+            xsin: [0.0; 128],
+        }
+    }
+    /// The table, computed on first use.
+    fn get() -> &'static Self {
+        static TABLE: OnceLock<LongTwiddle> = OnceLock::new();
+        TABLE.get_or_init(Self::build)
+    }
+    fn build() -> Self {
+        let mut t = Self::placeholder();
+        let n = 512.0f32;
+        for k in 0..128 {
+            let arg = 2.0 * PI * (8.0 * k as f32 + 1.0) / (8.0 * n);
+            t.xcos[k] = -arg.cos();
+            t.xsin[k] = -arg.sin();
+        }
+        t
+    }
+}
+
+/// Cached pre/post twiddle constants for the N=512 short block pair.
+/// `xcos2[k] = -cos(2π*(8k+1)/(4N))`, `xsin2[k] = -sin(2π*(8k+1)/(4N))`
+/// with N=512 and k in 0..64 (§7.9.4.2 step 2). Note the `/4N` vs `/8N`:
+/// short-block twiddles are sampled at *twice* the rate of long-block ones.
+struct ShortTwiddle {
+    xcos: [f32; 64],
+    xsin: [f32; 64],
+}
+
+impl ShortTwiddle {
+    const fn placeholder() -> Self {
+        Self {
+            xcos: [0.0; 64],
+            xsin: [0.0; 64],
+        }
+    }
+    /// The table, computed on first use.
+    fn get() -> &'static Self {
+        static TABLE: OnceLock<ShortTwiddle> = OnceLock::new();
+        TABLE.get_or_init(Self::build)
+    }
+    fn build() -> Self {
+        let mut t = Self::placeholder();
+        let n = 512.0f32;
+        for k in 0..64 {
+            let arg = 2.0 * PI * (8.0 * k as f32 + 1.0) / (4.0 * n);
+            t.xcos[k] = -arg.cos();
+            t.xsin[k] = -arg.sin();
+        }
+        t
+    }
+}
+
+/// Bit-reverse `x` within `log2n` bits. Used to unscramble the DIT FFT
+/// input buffer in place.
+fn bit_reverse(mut x: usize, log2n: u32) -> usize {
+    let mut r = 0usize;
+    for _ in 0..log2n {
+        r = (r << 1) | (x & 1);
+        x >>= 1;
+    }
+    r
+}
+
+/// Largest transform the FFTs here are asked for (the 512-point
+/// enhanced-coupling DFT); the stage tables cover every power of two up
+/// to it.
+const MAX_FFT_LOG2: usize = 9;
+
+/// Per-stage butterfly twiddles `w[j] = exp(±j·π·j/half)` for
+/// `half = 1, 2, 4, …` — index 0 for the inverse (`+`) transform, 1 for
+/// the forward (`−`) one.
+///
+/// Each stage's sequence is generated by the running product
+/// `w ← w · exp(±j·π/half)` from `w = 1`, exactly as the butterfly loop
+/// used to do in place for every group, so tabulating it changes no
+/// output bit; it only removes the serial dependency between
+/// butterflies (and the per-stage `cos` / `sin`).
+fn stage_twiddles(forward: bool) -> &'static [Vec<C>; MAX_FFT_LOG2] {
+    static TABLES: OnceLock<[[Vec<C>; MAX_FFT_LOG2]; 2]> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let build = |sign: f32| -> [Vec<C>; MAX_FFT_LOG2] {
+            crate::padrao::array::from_fn(|stage| {
+                let half = 1usize << stage;
+                let theta = sign * PI / half as f32;
+                let wpr = theta.cos();
+                let wpi = theta.sin();
+                let mut wr = 1.0f32;
+                let mut wi = 0.0f32;
+                let mut out = Vec::with_capacity(half);
+                for _ in 0..half {
+                    out.push((wr, wi));
+                    let nwr = wr * wpr - wi * wpi;
+                    let nwi = wr * wpi + wi * wpr;
+                    wr = nwr;
+                    wi = nwi;
+                }
+                out
+            })
+        };
+        [build(1.0), build(-1.0)]
+    });
+    &tables[usize::from(forward)]
+}
+
+/// The radix-2 decimation-in-time butterflies shared by both transform
+/// directions (`buf` already bit-reverse shuffled).
+fn butterflies(buf: &mut [C], twiddles: &[Vec<C>; MAX_FFT_LOG2]) {
+    let n = buf.len();
+    assert!(n <= 1 << MAX_FFT_LOG2);
+    let mut half = 1usize;
+    let mut stage = 0usize;
+    while half < n {
+        let step = half * 2;
+        let stage_twiddles = &twiddles[stage][..half];
+        for group in buf.chunks_exact_mut(step) {
+            let (low, high) = group.split_at_mut(half);
+            for ((a, b), &(wr, wi)) in low.iter_mut().zip(high.iter_mut()).zip(stage_twiddles) {
+                // t = w * b
+                let tr = wr * b.0 - wi * b.1;
+                let ti = wr * b.1 + wi * b.0;
+                *b = (a.0 - tr, a.1 - ti);
+                *a = (a.0 + tr, a.1 + ti);
+            }
+        }
+        half = step;
+        stage += 1;
+    }
+}
+
+/// In-place iterative radix-2 decimation-in-time IFFT of `buf`.
+///
+/// `buf.len()` must be a power of two. The inverse convention is the
+/// unnormalised one — we sum `sum_k X[k] * exp(+j*2πkn/N)`, which matches
+/// the spec's `(cos(8πkn/N) + j*sin(8πkn/N))` kernel when you account for
+/// the IMDCT's N=4·FFT-length scaling (and, for short blocks, N=8·len).
+///
+/// DIT radix-2 is the simplest correct choice for AC-3's 128/64-point
+/// transforms — both are <= 128 butterflies per stage × 7 stages, well
+/// inside the per-frame budget.
+fn ifft_r2_dit(buf: &mut [C]) {
+    let n = buf.len();
+    assert!(n.is_power_of_two());
+    let log2n = n.trailing_zeros();
+
+    // Bit-reversed input shuffle.
+    for i in 0..n {
+        let j = bit_reverse(i, log2n);
+        if j > i {
+            buf.swap(i, j);
+        }
+    }
+
+    // Butterflies, twiddle `exp(+j·π·j/half)`.
+    butterflies(buf, stage_twiddles(false));
+}
+
+/// FFT-backed 512-point IMDCT (§7.9.4.1 long-block path).
+///
+/// Input: 256 MDCT coefficients `X[k]`. Output: 512 bare IMDCT samples
+/// `x[n]` — without the windowing step 5 multiplication, because the
+/// decoder applies `WINDOW[]` itself in the overlap-add glue (see
+/// `audblk.rs` around line 1474). The polarity and scale match the
+/// direct-form reference in `audblk::imdct_512` within f32 precision.
+pub fn imdct_512_fft(x: &[f32; 256], out: &mut [f32; 512]) {
+    const NOVER4: usize = 128;
+    let tw = LongTwiddle::get();
+
+    // Step 2 — pre-IFFT complex multiply:
+    //   Z[k] = (X[N/2-2k-1] + j*X[2k]) * (xcos[k] + j*xsin[k])
+    let mut z = [(0.0f32, 0.0f32); NOVER4];
+    for k in 0..NOVER4 {
+        let a = x[256 - 2 * k - 1]; // real part of (X[N/2-2k-1] + j*X[2k])
+        let b = x[2 * k]; // imag part
+        let cr = tw.xcos[k];
+        let ci = tw.xsin[k];
+        z[k] = (a * cr - b * ci, b * cr + a * ci);
+    }
+
+    // Step 3 — N/4-point complex IFFT (unnormalised, +j convention).
+    ifft_r2_dit(&mut z);
+
+    // Step 4 — post-IFFT complex multiply:
+    //   y[n] = z[n] * (xcos[n] + j*xsin[n])
+    let mut yr = [0.0f32; NOVER4];
+    let mut yi = [0.0f32; NOVER4];
+    for n in 0..NOVER4 {
+        let cr = tw.xcos[n];
+        let ci = tw.xsin[n];
+        yr[n] = z[n].0 * cr - z[n].1 * ci;
+        yi[n] = z[n].1 * cr + z[n].0 * ci;
+    }
+
+    // Step 5 — de-interleave (WITHOUT window multiplication; the caller
+    // applies WINDOW[] downstream). N=512 so N/8=64, N/4=128, N/2=256,
+    // 3N/4=384.
+    //
+    //   x[2n]         = -yi[N/8+n]
+    //   x[2n+1]       =  yr[N/8-n-1]
+    //   x[N/4+2n]     = -yr[n]
+    //   x[N/4+2n+1]   =  yi[N/4-n-1]
+    //   x[N/2+2n]     = -yr[N/8+n]
+    //   x[N/2+2n+1]   =  yi[N/8-n-1]
+    //   x[3N/4+2n]    =  yi[n]
+    //   x[3N/4+2n+1]  = -yr[N/4-n-1]
+    const NOVER8: usize = 64;
+    for n in 0..NOVER8 {
+        out[2 * n] = -yi[NOVER8 + n] * SCALE_LONG;
+        out[2 * n + 1] = yr[NOVER8 - n - 1] * SCALE_LONG;
+        out[128 + 2 * n] = -yr[n] * SCALE_LONG;
+        out[128 + 2 * n + 1] = yi[NOVER4 - n - 1] * SCALE_LONG;
+        out[256 + 2 * n] = -yr[NOVER8 + n] * SCALE_LONG;
+        out[256 + 2 * n + 1] = yi[NOVER8 - n - 1] * SCALE_LONG;
+        out[384 + 2 * n] = yi[n] * SCALE_LONG;
+        out[384 + 2 * n + 1] = -yr[NOVER4 - n - 1] * SCALE_LONG;
+    }
+}
+
+/// FFT-backed short-block IMDCT pair (§7.9.4.2).
+///
+/// The 256 input coefficients are interleaved as `X1[k] = x[2k]` and
+/// `X2[k] = x[2k+1]` per step 1. Each half is then transformed by an
+/// N/8 = 64-point complex IFFT with short-block twiddles `xcos2/xsin2`.
+/// The two halves are de-interleaved into a single 512-sample output
+/// using the step-5 permutation (without windowing; same rationale as
+/// the long-block routine).
+pub fn imdct_256_pair_fft(x: &[f32; 256], out: &mut [f32; 512]) {
+    const NOVER8: usize = 64;
+    const NOVER4: usize = 128;
+    let tw = ShortTwiddle::get();
+
+    // Step 1 — split into two halves.
+    let mut x1 = [0.0f32; NOVER4];
+    let mut x2 = [0.0f32; NOVER4];
+    for k in 0..NOVER4 {
+        x1[k] = x[2 * k];
+        x2[k] = x[2 * k + 1];
+    }
+
+    // Step 2 — per-half pre-IFFT complex multiply.
+    //   Z_i[k] = (Xi[N/4-2k-1] + j*Xi[2k]) * (xcos2[k] + j*xsin2[k])
+    let mut z1 = [(0.0f32, 0.0f32); NOVER8];
+    let mut z2 = [(0.0f32, 0.0f32); NOVER8];
+    for k in 0..NOVER8 {
+        let cr = tw.xcos[k];
+        let ci = tw.xsin[k];
+        let a1 = x1[NOVER4 - 2 * k - 1];
+        let b1 = x1[2 * k];
+        z1[k] = (a1 * cr - b1 * ci, b1 * cr + a1 * ci);
+        let a2 = x2[NOVER4 - 2 * k - 1];
+        let b2 = x2[2 * k];
+        z2[k] = (a2 * cr - b2 * ci, b2 * cr + a2 * ci);
+    }
+
+    // Step 3 — N/8-point complex IFFTs.
+    ifft_r2_dit(&mut z1);
+    ifft_r2_dit(&mut z2);
+
+    // Step 4 — per-half post-IFFT complex multiply.
+    let mut yr1 = [0.0f32; NOVER8];
+    let mut yi1 = [0.0f32; NOVER8];
+    let mut yr2 = [0.0f32; NOVER8];
+    let mut yi2 = [0.0f32; NOVER8];
+    for n in 0..NOVER8 {
+        let cr = tw.xcos[n];
+        let ci = tw.xsin[n];
+        yr1[n] = z1[n].0 * cr - z1[n].1 * ci;
+        yi1[n] = z1[n].1 * cr + z1[n].0 * ci;
+        yr2[n] = z2[n].0 * cr - z2[n].1 * ci;
+        yi2[n] = z2[n].1 * cr + z2[n].0 * ci;
+    }
+
+    // Step 5 — de-interleave the two halves into the 512-sample output,
+    // without the window multiplication. N=512 so N/8=64, N/4=128,
+    // N/2=256, 3N/4=384. The 256-pair steps iterate n in 0..N/8.
+    //
+    // ATSC A/52:2018 §7.9.4.2 step 5 (transcribed verbatim, window factor
+    // dropped because the caller applies the window separately):
+    //
+    //   x[2n]       = -yi1[n]
+    //   x[2n+1]     =  yr1[N/8-n-1]
+    //   x[N/4+2n]   = -yr1[n]
+    //   x[N/4+2n+1] =  yi1[N/8-n-1]
+    //   x[N/2+2n]   = -yr2[n]
+    //   x[N/2+2n+1] =  yi2[N/8-n-1]
+    //   x[3N/4+2n]  =  yi2[n]
+    //   x[3N/4+2n+1]= -yr2[N/8-n-1]
+    //
+    // The first short transform (X1) uses the α=−1 phase (§8.2.3.2) and
+    // the second (X2) the α=+1 phase; the asymmetric de-interleave above
+    // is what realises that phase difference. Numerically, the verbatim
+    // pattern reproduces the α-parameterised direct-form IMDCT of each
+    // 256-point sub-block to within f32 rounding, with the same overall
+    // sign convention as the long-block §7.9.4.1 path — so SCALE_SHORT
+    // (= SCALE_LONG = 1.0) and the shared post-window / `2·(x+delay)`
+    // overlap-add reconstruct full-scale PCM.
+    for n in 0..NOVER8 {
+        out[2 * n] = -yi1[n] * SCALE_SHORT;
+        out[2 * n + 1] = yr1[NOVER8 - n - 1] * SCALE_SHORT;
+        out[128 + 2 * n] = -yr1[n] * SCALE_SHORT;
+        out[128 + 2 * n + 1] = yi1[NOVER8 - n - 1] * SCALE_SHORT;
+        out[256 + 2 * n] = -yr2[n] * SCALE_SHORT;
+        out[256 + 2 * n + 1] = yi2[NOVER8 - n - 1] * SCALE_SHORT;
+        out[384 + 2 * n] = yi2[n] * SCALE_SHORT;
+        out[384 + 2 * n + 1] = -yr2[NOVER8 - n - 1] * SCALE_SHORT;
+    }
+}
+
+/// In-place iterative radix-2 decimation-in-time **forward** FFT of `buf`
+/// with the `exp(-j·2πkn/N)` kernel (the analysis convention).
+///
+/// `buf.len()` must be a power of two. This is the conjugate-twiddle twin
+/// of [`ifft_r2_dit`]: identical butterfly structure, but the per-stage
+/// twiddle advances by `exp(-j·θ)` instead of `exp(+j·θ)`, so the output
+/// is `X[k] = Σ_n x[n]·(cos(2πkn/N) − j·sin(2πkn/N))` (unnormalised). The
+/// caller applies any `1/N` scaling.
+fn fft_r2_dit(buf: &mut [C]) {
+    let n = buf.len();
+    assert!(n.is_power_of_two());
+    let log2n = n.trailing_zeros();
+
+    for i in 0..n {
+        let j = bit_reverse(i, log2n);
+        if j > i {
+            buf.swap(i, j);
+        }
+    }
+
+    // Forward FFT twiddle: exp(-j·π·j/half).
+    butterflies(buf, stage_twiddles(true));
+}
+
+/// §E.3.5.5.1 step 5 — the normalised forward DFT
+/// `Z[k] = (1/N)·Σ_n (re[n] + j·im[n])·(cos(2πkn/N) − j·sin(2πkn/N))`
+/// for `N = 512`, returned as parallel real/imag arrays of length `N`.
+///
+/// `re` / `im` are the length-512 complex input samples
+/// (`pcm_real[n]` / `pcm_imag[n]` from the enhanced-coupling step 4); the
+/// output `Z[k]` (`k = 0 .. N−1`) is the complex carrier the §E.3.5.5.4
+/// per-channel synthesis multiplies against. This is the only DFT in the
+/// crate that is normalised by `1/N` (the IMDCT path deliberately omits
+/// normalisation to fold AC-3's overlap-add factor of 2), matching the
+/// spec's explicit `(1/N)·Σ` here.
+pub fn dft_512_forward(re: &[f32; 512], im: &[f32; 512]) -> ([f32; 512], [f32; 512]) {
+    let mut buf: Vec<C> = (0..512).map(|n| (re[n], im[n])).collect();
+    fft_r2_dit(&mut buf);
+    let mut zr = [0.0f32; 512];
+    let mut zi = [0.0f32; 512];
+    let inv_n = 1.0 / 512.0;
+    for k in 0..512 {
+        zr[k] = buf[k].0 * inv_n;
+        zi[k] = buf[k].1 * inv_n;
+    }
+    (zr, zi)
+}
+

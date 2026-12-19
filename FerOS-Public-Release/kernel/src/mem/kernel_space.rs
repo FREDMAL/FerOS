@@ -214,6 +214,70 @@ pub unsafe fn map_kernel_ro_2m(phys: u64) -> bool { unsafe { map_kernel_2m(phys,
 /// Como `map_kernel_ro_2m`, mas LEITURA E ESCRITA (so para a janela MMIO dos GPIO; o acesso e filtrado por `acpi::mmio_allowed`).
 pub unsafe fn map_kernel_rw_2m(phys: u64) -> bool { unsafe { map_kernel_2m(phys, true) }}
 
+/// C22.9: mapeia 2 MiB de MMIO (sem cache, RW) para a APIC local. Se a página já estiver mapeada COM cache (por exemplo,
+/// a identidade da RAM alta pegando uma região que o mapa de memória deu como RAM), refaz a entrada sem cache: naquela
+/// janela (0xFEE00000) só há registradores. Devolve 0 = mapeou, 1 = fora do alcance, 2 = sem tabela, 3 = página de 1 GiB,
+/// 4 = refeita sem cache (estava com cache; o valor antigo da entrada vai em `old`).
+pub unsafe fn map_kernel_mmio_2m_force(phys: u64, old: &mut u64) -> u8 { unsafe {
+    if phys < (1 << 30) || phys >= (4u64 << 30) || phys % HUGE_2M != 0 { return 1; }
+    let mut m = KernelFrames;
+    let root = core::ptr::read_volatile(addr_of!(crate::arch::x86_64::cpu::KERNEL_CR3));
+    let pml4e = m.table_read(root, 0);
+    if pml4e & paging::PRESENT == 0 { return 2; }
+    let pdpt = pml4e & 0x000F_FFFF_FFFF_F000;
+    let g = (phys >> 30) as usize;
+    let mut pdpe = m.table_read(pdpt, g);
+    if pdpe & paging::PRESENT == 0 {
+        let Some(pd) = m.alloc_frame() else { return 2 };
+        m.table_write(pdpt, g, pd | paging::PRESENT | paging::WRITE);
+        pdpe = pd | paging::PRESENT;
+    }
+    if pdpe & paging::HUGE != 0 { *old = pdpe; return 3; }
+    let pd = pdpe & 0x000F_FFFF_FFFF_F000;
+    let idx = ((phys & ((1 << 30) - 1)) / HUGE_2M) as usize;
+    let cur = m.table_read(pd, idx);
+    let want = phys | paging::PRESENT | paging::HUGE | paging::NX | paging::WRITE | (1 << 3) | (1 << 4);
+    let r = if cur & paging::PRESENT != 0 && (cur & (1 << 4) == 0 || cur & paging::WRITE == 0 || cur & (1 << 12) != 0) { *old = cur; 4 } else { 0 };
+    if cur & paging::PRESENT == 0 || r == 4 {
+        m.table_write(pd, idx, want);
+        crate::arch::x86_64::cpu::write_cr3(root); // descarta a TLB
+    }
+    r
+}}
+
+/// C22.8: uma página de MMIO (4 KiB) em leitura e escrita, sem cache, no espaço do kernel (registradores do IOMMU).
+/// Funciona se a região já estava mapeada só para leitura (tabelas ACPI na mesma janela de 2 MiB): sobe para escrita
+/// se for sem cache; mapeada com cache (RAM, framebuffer WC) é recusada.
+pub unsafe fn map_kernel_mmio_rw(phys: u64) -> bool { unsafe {
+    if phys < (1 << 30) || phys >= (4u64 << 30) { return false; }
+    let page = phys & !0xFFF;
+    let mut m = KernelFrames;
+    let root = core::ptr::read_volatile(addr_of!(crate::arch::x86_64::cpu::KERNEL_CR3));
+    let pml4e = m.table_read(root, 0);
+    if pml4e & paging::PRESENT == 0 { return false; }
+    let pdpt = pml4e & 0x000F_FFFF_FFFF_F000;
+    let pdpe = m.table_read(pdpt, (page >> 30) as usize);
+    if pdpe & paging::PRESENT == 0 || pdpe & paging::HUGE != 0 { return map_kernel_2m(page & !(HUGE_2M - 1), true); }
+    let pd = pdpe & 0x000F_FFFF_FFFF_F000;
+    let idx = ((page & ((1 << 30) - 1)) / HUGE_2M) as usize;
+    let cur = m.table_read(pd, idx);
+    let uc = |e: u64| e & (1 << 4) != 0;
+    if cur & paging::PRESENT == 0 { return map_kernel_2m(page & !(HUGE_2M - 1), true); }
+    if cur & paging::HUGE != 0 {
+        if !uc(cur) { return false; }
+        if cur & paging::WRITE == 0 { m.table_write(pd, idx, cur | paging::WRITE); crate::arch::x86_64::cpu::write_cr3(root); }
+        return true;
+    }
+    let pt = cur & 0x000F_FFFF_FFFF_F000;
+    let pi = ((page >> 12) & 511) as usize;
+    let pte = m.table_read(pt, pi);
+    if pte & paging::PRESENT != 0 && !uc(pte) { return false; }
+    if cur & paging::WRITE == 0 { m.table_write(pd, idx, cur | paging::WRITE); }
+    m.table_write(pt, pi, page | paging::PRESENT | paging::WRITE | paging::NX | (1 << 3) | (1 << 4));
+    crate::arch::x86_64::cpu::write_cr3(root);
+    true
+}}
+
 unsafe fn map_kernel_2m(phys: u64, rw: bool) -> bool { unsafe {
     if phys < (1 << 30) || phys >= (4u64 << 30) || phys % HUGE_2M != 0 { return false; }
     let mut m = KernelFrames;
@@ -237,6 +301,55 @@ unsafe fn map_kernel_2m(phys: u64, rw: bool) -> bool { unsafe {
     crate::arch::x86_64::cpu::write_cr3(root); // descarta a TLB
     true
 }}
+
+/// C27.4: modulos que o carregador pos acima de 1 GiB (num aparelho de 4 ou 8 GB o GRUB pode usar qualquer lugar abaixo
+/// de 4 GiB): entram na identidade do kernel em blocos de 2 MiB, so leitura, NX. Antes eram ignorados em silencio: sem o
+/// modulo da interface, a tela parava em 0%. Chamar depois de `init_kernel_paging`. Devolve os bytes que mapeou.
+pub unsafe fn map_modules(info: &[u8]) -> u64 { unsafe {
+    let mut ranges = [(0u64, 0u64); 38];
+    let n = crate::boot::mbinfo::module_ranges(info, &mut ranges);
+    let mut m = KernelFrames;
+    let root = core::ptr::read_volatile(addr_of!(crate::arch::x86_64::cpu::KERNEL_CR3));
+    let pdpt = m.table_read(root, 0) & 0x000F_FFFF_FFFF_F000;
+    let mut done = 0;
+    for &(s, e) in ranges[..n].iter().filter(|r| r.1 > 1 << 30) {
+        let mut a = s.max(1 << 30) / HUGE_2M * HUGE_2M;
+        while a < e {
+            let g = (a >> 30) as usize;
+            let mut pdpe = m.table_read(pdpt, g);
+            if pdpe & paging::PRESENT == 0 {
+                let Some(pd) = m.alloc_frame() else { return done };
+                m.table_write(pdpt, g, pd | paging::PRESENT | paging::WRITE);
+                pdpe = pd | paging::PRESENT;
+            }
+            if pdpe & paging::HUGE == 0 {
+                let pd = pdpe & 0x000F_FFFF_FFFF_F000;
+                let idx = ((a & ((1 << 30) - 1)) / HUGE_2M) as usize;
+                if m.table_read(pd, idx) & paging::PRESENT == 0 {
+                    m.table_write(pd, idx, a | paging::PRESENT | paging::HUGE | paging::NX);
+                    done += HUGE_2M;
+                }
+            }
+            a += HUGE_2M;
+        }
+    }
+    if done > 0 { crate::arch::x86_64::cpu::write_cr3(root); }
+    done
+}}
+
+/// C27.4: o kernel enxerga `[start, end)` inteiro pelo endereco fisico?
+pub fn reachable(start: u64, end: u64) -> bool {
+    if start >= end { return false; }
+    if end <= 1 << 30 { return true; }
+    let root = unsafe { core::ptr::read_volatile(addr_of!(crate::arch::x86_64::cpu::KERNEL_CR3)) };
+    let m = KernelFrames;
+    let mut a = start / PAGE_SIZE * PAGE_SIZE;
+    while a < end {
+        if paging::translate(&m, root, a).is_none() { return false; }
+        a = (a / HUGE_2M + 1) * HUGE_2M;
+    }
+    true
+}
 
 /// Constroi e carrega as tabelas definitivas do kernel. Devolve o frame do PML4.
 pub unsafe fn init_kernel_paging(fb: Option<(u64, u64)>) -> u64 { unsafe {

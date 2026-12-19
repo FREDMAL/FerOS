@@ -63,9 +63,21 @@ pub fn run_group(specs: &[Spawn]) -> Result<GroupResult, VfsError> {
     GROUP_ACTIVE.store(true, Ordering::Release);
     crate::arch::x86_64::smp_hw::kick_idle();
     let mut last_stats = now_ms();
+    let mut limit_at = match GROUP_LIMIT_MS.load(Ordering::Relaxed) { 0 => u64::MAX, ms => now_ms() + ms };
     loop {
+        // C27.4: grupo de autoteste que passou do prazo: encerra todos (e insiste a cada 100 ms ate o ultimo sair)
+        if now_ms() >= limit_at {
+            kprintln!("[SCHED] grupo de autoteste passou de {} ms: encerrado", GROUP_LIMIT_MS.load(Ordering::Relaxed));
+            limit_at = now_ms() + 100;
+            let g = unsafe { GROUP.get() };
+            for k in 0..MAX_PROCS {
+                if g.sched.state(k) != TaskState::Done && g.sched.state(k) != TaskState::Free { kill_or_request(g, k, LIVELOCK_VECTOR); }
+            }
+            publish_next_wake();
+            crate::arch::x86_64::smp_hw::kick_idle();
+        }
         // C3.131: uma linha de diagnostico a cada 30 s (o grupo da GUI so termina no desligar)
-        if now_ms().saturating_sub(last_stats) >= 30_000 { last_stats = now_ms(); smp_stats_line(); model_stats_line(); }
+        if now_ms().saturating_sub(last_stats) >= 30_000 { last_stats = now_ms(); smp_stats_line(); model_stats_line(); super::platform::stray_line(); }
         match group_step() {
             Step::Done => break,
             Step::Idle => {
@@ -84,6 +96,11 @@ pub fn run_group(specs: &[Spawn]) -> Result<GroupResult, VfsError> {
     smp_stats_line();
     Ok(g.out)
 }
+
+/// C27.4: prazo (ms) de um grupo inteiro; 0 = sem prazo (a interface). So os autotestes o usam. O teto de trocas de
+/// contexto (`MAX_SWITCHES`) zera a cada preempcao, e com varios processadores e o relogio sob demanda o teste do
+/// ping-pong infinito podia nunca chegar nele: o boot ficava em 0% para sempre (visto no QEMU com 4 processadores).
+pub static GROUP_LIMIT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// C3.129: o grupo de processos em execucao, compartilhado por todos os processadores (so com a trava global).
 pub(super) struct Group {
@@ -108,6 +125,10 @@ pub(super) static GROUP_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) static NEXT_WAKE_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 /// C3.131: o mesmo, so para a interface (interativo com a vez ganha): o tick toma um processador para ela na hora.
 pub(super) static NEXT_WAKE_IA_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+/// C22.9: processadores em que quem acorda em `NEXT_WAKE_MS` pode rodar (o disparo acorda um deles; 0 = qualquer).
+pub(super) static NEXT_WAKE_CPUS: AtomicU32 = AtomicU32::new(0);
+/// C22.9: por endpoint, os processadores de quem o atende (o envio sem trava acorda um deles; 0 = qualquer).
+pub(super) static EP_CPUS: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
 /// C3.131: classe do que cada processador roda agora (0 nada, 1 processo de fundo, 2 interface) e pedido de preempcao.
 pub(super) const CLASS_NORMAL: u8 = 1;
 pub(super) const CLASS_INTERACTIVE: u8 = 2;
@@ -126,11 +147,17 @@ pub(super) fn preempt_wanted(me: usize) -> bool {
 /// a preempcao do que roda a MENOR prioridade (se ela for menor que `p`). Tempo real passa na frente de qualquer um.
 pub(super) fn make_room_for_priority(p: u8) {
     if !PREEMPT_ENABLED.load(Ordering::Relaxed) { return; }
-    if crate::arch::x86_64::smp_hw::any_idle() { crate::arch::x86_64::smp_hw::kick_one(); return; }
+    // C22.9: só os processadores em que a thread que acordou pode rodar (afinidade)
+    let mask = {
+        let g = unsafe { GROUP.get() };
+        let m = if g.active { g.sched.runnable_cpus(now_ms(), |id| IPC.pending(id).unwrap_or(0), p) } else { 0 };
+        if m == 0 { u32::MAX } else { m }
+    };
     let me = arch::cpu();
+    if crate::arch::x86_64::smp_hw::idle_mask() & mask & !(1 << me) != 0 { crate::arch::x86_64::smp_hw::kick_mask(mask); return; }
     let mut best: Option<(usize, u8)> = None;
     for c in 0..crate::arch::x86_64::smp_hw::online() {
-        if RUN_CLASS[c].load(Ordering::Acquire) == 0 { continue; }
+        if mask & (1 << c) == 0 || RUN_CLASS[c].load(Ordering::Acquire) == 0 { continue; }
         let rp = RUN_PRIO[c].load(Ordering::Acquire);
         if rp < p && best.is_none_or(|(_, b)| rp < b) { best = Some((c, rp)); }
     }
@@ -166,20 +193,29 @@ pub(super) enum Step { Ran, Idle, Done }
 /// vezes por segundo por processador). Quem cria trabalho manda um "acorde"; o tick do PIT acorda um ocioso quando um
 /// dorminhoco vence (`NEXT_WAKE_MS`). O BSP ainda confere a cada 10 ms (drena o 8042, fim de grupo). O AP desliga o
 /// timer da APIC enquanto dorme.
+/// C22.9: ciclos de TSC que cada processador passou ocioso (no `hlt`), para o Monitor mostrar a carga de verdade.
+pub static IDLE_TSC: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
 pub(super) fn idle_wait() {
     let me = arch::cpu();
+    let tsc0 = unsafe { core::arch::x86_64::_rdtsc() };
     crate::arch::x86_64::smp_hw::set_idle(me, true);
     let d = BKL.release_all(me);
     crate::arch::x86_64::smp_hw::ap_timer(false);
     let t0 = ticks();
     loop {
         arm_timer(); // C3.133: o disparo do proximo evento (sem tique fixo)
-        unsafe { arch::idle_once(); }
+        // C22.9: MWAIT no C-state fundo (ou `hlt`), acordado pela interrupção ou por quem escrever no "acorde" deste
+        super::cidle::idle(crate::arch::x86_64::smp_hw::kicked_addr(me));
+        // C25: conta a acordada (o Monitor mostra por segundo) e aplica a preferência de energia nova, se mudou
+        super::energy::note_wake(me);
+        super::cpufreq::reapply_if_changed();
         if crate::arch::x86_64::smp_hw::take_kicked(me) { break; }
-        if me == 0 && ticks().wrapping_sub(t0) >= 10 { break; }
+        if me == 0 && ticks().wrapping_sub(t0) >= super::energy::bsp_period_ms(true) * TIMER_HZ as u64 / 1000 { break; }
     }
     BKL.restore(me, d);
     crate::arch::x86_64::smp_hw::set_idle(me, false);
+    IDLE_TSC[me].fetch_add(unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(tsc0), Ordering::Relaxed);
 }
 
 /// C3.130: publica sem trava o proximo despertar do grupo (para o tick do PIT).
@@ -187,6 +223,8 @@ pub(super) fn publish_next_wake() {
     let g = unsafe { GROUP.get() };
     NEXT_WAKE_MS.store(if g.active { g.sched.next_wake() } else { u64::MAX }, Ordering::Release);
     NEXT_WAKE_IA_MS.store(if g.active { g.sched.next_wake_interactive() } else { u64::MAX }, Ordering::Release);
+    NEXT_WAKE_CPUS.store(if g.active { g.sched.next_wake_cpus() } else { 0 }, Ordering::Release);
+    if g.active { for (e, m) in g.sched.endpoint_cpus().iter().enumerate() { EP_CPUS[e].store(*m, Ordering::Relaxed); } }
     IA_ENDPOINTS.store(if g.active { g.sched.interactive_endpoints() } else { 0 }, Ordering::Release);
 }
 /// C3.135: migracoes entre filas de processadores dos grupos que ja terminaram (diagnostico acumulado).
@@ -258,6 +296,9 @@ pub(super) fn vfs_worker_step() -> bool {
         if skipped {
             let _ = VFS_HEAD_BLOCKED_SINCE.compare_exchange(0, now_ms().max(1), Ordering::AcqRel, Ordering::Acquire);
             VFS_HEAD_BLOCKED.fetch_add(1, Ordering::Relaxed);
+        } else if q.len() == 0 {
+            // C22.8: fila vazia: hora de gravar a transação do journal se o prazo venceu (contexto do trabalhador)
+            super::root_writeback_tick();
         }
         VFS_WORKER_ACTIVE.store(false, Ordering::Release);
         return false;
@@ -527,7 +568,9 @@ pub(super) fn run_slot(i: usize) {
     };
     let g = unsafe { GROUP.get() };
     g.sched.stop(i);
-    g.sched.account(i, now_us().saturating_sub(t_run));
+    let ran_us = now_us().saturating_sub(t_run);
+    g.sched.account(i, ran_us);
+    account_cpu(i, ran_us); // C22.9: o Monitor mostra quem gasta o processador
     RUN_CLASS[me].store(0, Ordering::Release);
     RUN_PRIO[me].store(0, Ordering::Release);
     PREEMPT_REQ[me].store(false, Ordering::Release);
@@ -576,7 +619,18 @@ pub(super) fn run_slot(i: usize) {
             // A syscall já registrou uma fila específica (join/driver); não sobrescrever.
         } else {
             let endpoint = g.sched.ipc_endpoint(i).unwrap_or(0);
-            if endpoint != 0 && g.sched.block_on_wait_queue(i, endpoint) {
+            // C27: espera por mensagem com prazo (`SYS_RODOVIA_RECEBER`). Como o sono, o prazo de um processo comum cai na
+            // grade comum de acordadas (C25): os serviços parados acordam juntos, e com a tela apagada bem menos
+            let dl = super::syscall_entry::RECV_DEADLINE[i].load(Ordering::Relaxed);
+            let dl = if dl == 0 { 0 } else {
+                let now = now_ms();
+                let exempt = g.sched.is_interactive(i) || g.sched.effective(i) >= crate::sched::engine::B_FIRST_REAL_TIME_PRIORITY;
+                let w = crate::sched::energia::coalesce(now, dl.saturating_sub(now), super::energy::hint(), exempt);
+                // a syscall repetida confere o prazo guardado: ele acompanha o arredondamento da grade
+                super::syscall_entry::RECV_DEADLINE[i].store(w.max(dl), Ordering::Relaxed);
+                w.max(dl)
+            };
+            if endpoint != 0 && g.sched.block_on_wait_queue_until(i, endpoint, dl) {
                 // Fila IPC registrada; a próxima seleção revalida a condição.
             } else {
                 g.sched.set(i, TaskState::WaitRecv);
@@ -584,7 +638,9 @@ pub(super) fn run_slot(i: usize) {
         }
     } else if raw == RAW_SLEEP {
         let ms = unsafe { let p = PROCS.get()[i].as_mut().expect("processo dormindo"); p.set_state(ProcState::Blocked); p.sleep_ms };
-        g.sched.sleep_until(i, now_ms() + ms);
+        // C25: o sono de um processo comum termina na grade comum (acordadas juntas); a interface e o tempo real não
+        let exempt = g.sched.is_interactive(i) || g.sched.effective(i) >= crate::sched::engine::B_FIRST_REAL_TIME_PRIORITY;
+        g.sched.sleep_until(i, crate::sched::energia::coalesce(now_ms(), ms, super::energy::hint(), exempt));
     } else if raw == RAW_TREE {
         let req = unsafe { PENDING_TREE.get().take() }.expect("pedido de arvore pendente");
         let ret = handle_tree(g, i, req);
@@ -624,7 +680,11 @@ pub(super) fn wake_idle_if_work() {
     if !g.active { return; }
     let pending = |id| IPC.pending(id).unwrap_or(0);
     if g.sched.interactive_runnable(now_ms(), pending) { make_room_for_interactive(); }
-    else if g.sched.has_runnable(now_ms(), pending) { crate::arch::x86_64::smp_hw::kick_one(); }
+    else {
+        // C22.9: acorda um ocioso que possa rodar o trabalho pronto (afinidade), não o de menor número
+        let m = g.sched.runnable_cpus(now_ms(), pending, 0);
+        if m != 0 { crate::arch::x86_64::smp_hw::kick_mask(m); }
+    }
 }
 
 /// Roda um unico processo sem IPC ate sair/morrer (caminho dos testes de Ring 3).

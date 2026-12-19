@@ -25,7 +25,7 @@ def make_iso(name, params):
     subprocess.run(["rm", "-rf", tree, iso], check=True)
     subprocess.run(["cp", "-al", "build/iso", tree], check=True)
     cfg = f"{tree}/boot/grub/grub.cfg"
-    t = open(cfg).read()
+    t = open(cfg).read().replace("set default=1", "set default=0")  # C27.4: a entrada com autotestes
     os.remove(cfg)
     i = t.index("multiboot2 /boot/feros-x86_64.elf")
     j = t.index("\n", i)

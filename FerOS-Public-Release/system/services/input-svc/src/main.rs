@@ -27,7 +27,9 @@ fer_rt::entry!(main);
 /// Surface): quem solta é o tempo, aqui no serviço.
 struct Fake { t0: u64, made: u32, sent: u32, reports: u32 }
 
-struct Svc { touch: Option<touch::Touch>, dead: bool, down: bool, srv_events: Vec<Vec<u8>>, fake: Option<Fake> }
+struct Svc { touch: Option<touch::Touch>, dead: bool, down: bool, srv_events: Vec<Vec<u8>>, fake: Option<Fake>,
+    /// C22.9: quando o painel foi aberto e quantas reaberturas "de partida" já foram feitas (ver o laço)
+    opened_at: u64, warm: u32 }
 
 fn put_lines(area: &mut [u8], lines: &[String]) -> u32 {
     let t = lines.join("\n");
@@ -48,6 +50,8 @@ impl Handler for Svc {
                 self.touch = p.touch;
                 self.dead = false;
                 self.down = false;
+                self.opened_at = sys::time_ms();
+                self.warm = 0;
                 let mut lines = Vec::new();
                 lines.push(p.summary.clone());
                 lines.extend(p.log.into_iter().rev().take(20).rev());
@@ -86,32 +90,24 @@ fn publish(t: *mut u8, down: bool, x: u16, y: u16, st: (u32, u32, u32, u32)) {
     }
 }
 
-/// C22.7: **sinal leve para a interface**: quando o dedo encosta (não a cada relatório: esses vão pelo anel), uma
-/// mensagem vazia na porta "gui-acorda" tira a interface do sono na hora. Assim ela pode dormir mais quando nada
-/// acontece (menos voltas por segundo, menos calor) sem atrasar o primeiro toque.
-struct Wake { port: Option<fer_rt::kernel_kit::Port>, next_try: u64, pokes: u32 }
+/// C22.7: **sinal leve para a interface**: quando o dedo encosta (não a cada relatório: esses vão pelo anel), um
+/// aviso tira a interface do sono na hora. Assim ela pode dormir mais quando nada acontece (menos voltas por segundo,
+/// menos calor) sem atrasar o primeiro toque.
+/// C27: a campainha é um evento na VOLTA da interface (`K_ACORDA`), onde ela espera (antes, a porta "gui-acorda").
+struct Wake { pokes: u32 }
 impl Wake {
-    fn new() -> Wake { Wake { port: None, next_try: 0, pokes: 0 } }
-    fn poke(&mut self, now: u64) {
-        if self.port.is_none() && now >= self.next_try {
-            self.port = fer_rt::kernel_kit::Port::find("gui-acorda").ok();
-            self.next_try = now + 2000;
-        }
-        let Some(p) = self.port.as_ref() else { return };
-        // nunca espera: fila cheia = a interface já tem o que acordá-la
-        match p.write_etc(1, &[], fer_rt::kernel_kit::B_RELATIVE_TIMEOUT, 0) {
-            Ok(()) => { self.pokes += 1; if self.pokes <= 3 { println!("[input-svc] toque: interface acordada pela porta ({}a vez)", self.pokes); } }
-            Err(fer_rt::kernel_kit::KitErr::WouldBlock) | Err(fer_rt::kernel_kit::KitErr::TimedOut) => {}
-            Err(_) => { self.port = None; }
-        }
+    fn new() -> Wake { Wake { pokes: 0 } }
+    fn poke(&mut self, srv: &mut Server) {
+        // nunca espera: volta cheia = a interface já tem o que acordá-la
+        if srv.ring() { self.pokes += 1; if self.pokes <= 3 { println!("[input-svc] toque: interface acordada pela volta ({}a vez)", self.pokes); } }
     }
 }
 
 fn main() -> u8 {
     let mut srv = Server::new();
-    let mut svc = Svc { touch: None, dead: false, down: false, srv_events: Vec::new(), fake: None };
+    let mut svc = Svc { touch: None, dead: false, down: false, srv_events: Vec::new(), fake: None, opened_at: 0, warm: 0 };
     let t0 = sys::time_ms();
-    while !srv.has_area() && sys::time_ms().saturating_sub(t0) < 2000 { srv.poll(&mut svc); sys::sleep_ms(1); }
+    while !srv.has_area() && sys::time_ms().saturating_sub(t0) < 2000 { srv.poll(&mut svc); srv.wait(5); }
     println!("[input-svc] toque e sensor de rotacao em processo proprio (C22)");
     srv.hello("input-svc pronto");
     let mut rot = rot::Rotacao::init();
@@ -134,6 +130,11 @@ fn main() -> u8 {
         if fer_rt::kernel_kit::set_thread_affinity(0, m).is_ok() { println!("[input-svc] no processador {:#x} (o dos drivers)", m); }
     }
     loop {
+        // C25: a dica de energia da interface (tela apagada = ler o painel devagar e parar o sensor)
+        let h = sys::power_hint();
+        let off = h & fer_rt::abi::energia::H_SCREEN_OFF != 0;
+        // C26: sono profundo: o painel é lido a cada 500 ms (o botão liga/desliga é quem acorda) e o sensor fica parado
+        let deep = off && h & fer_rt::abi::energia::H_DEEP_SLEEP != 0;
         srv.poll(&mut svc);
         let now = sys::time_ms();
         if now >= next_touch {
@@ -149,7 +150,7 @@ fn main() -> u8 {
                         let st = t.stats();
                         if let Some(tail) = srv.tail() { publish(tail, p.down, p.x, p.y, st); }
                         // C22.7: o dedo encostou: acorda a interface na hora (ela dorme mais quando nada acontece)
-                        if p.down && !svc.down { wake.poke(now); }
+                        if p.down && !svc.down { wake.poke(&mut srv); }
                         svc.down = p.down;
                         last_rep = now;
                         hot_until = now + 250;
@@ -160,7 +161,23 @@ fn main() -> u8 {
                 }
             }
             // 20 ms em repouso (~50 Hz); 8 ms durante contato
-            next_touch = now + if svc.down { 8 } else { 20 };
+            // C25: com a tela apagada, 60 ms: basta para o toque duplo que acorda (cada toque dura mais que isso), e o
+            // processador não acorda 50 vezes por segundo a noite inteira só para ler o painel
+            next_touch = now + if svc.down { 8 } else if deep { 500 } else if off { 60 } else { 20 };
+        }
+        // C22.9: **reabertura de partida.** Depois de reiniciar, o painel às vezes abre "mudo": responde ao barramento
+        // mas não manda relatório nenhum, e só voltava quando outra entrada (o botão de volume) disparava a reabertura
+        // preventiva da interface. Aqui, se ninguém conseguiu um relatório do painel 2,5 s e 8 s depois de abri-lo, ele
+        // é reaberto sozinho (o mesmo que o volume fazia). Com o painel bom, reabrir é inofensivo (~50 ms do barramento).
+        if let Some(t) = svc.touch.as_mut().filter(|_| !svc.dead && !svc.down) {
+            let due = match svc.warm { 0 => 2_500, 1 => 8_000, _ => u64::MAX };
+            if svc.opened_at != 0 && t.stats().3 == 0 && now.saturating_sub(svc.opened_at) >= due {
+                svc.warm += 1;
+                let mut log = Vec::new();
+                let ok = t.recover(&mut log);
+                println!("[input-svc] toque: nenhum relatorio {} s depois de abrir o painel; reaberto ({}a vez): {}", due / 1000, svc.warm, if ok { "ok" } else { "falhou" });
+                if !ok { svc.dead = true; srv.event(&[EV_BUS_DEAD]); }
+            }
         }
         if let (Some(f), Some(tail)) = (svc.fake.as_mut(), srv.tail()) {
             let start = f.t0 + 3_000 * (f.made as u64 + 1);
@@ -172,7 +189,7 @@ fn main() -> u8 {
                     f.reports += 1;
                     let x = 20_000 + f.sent as u16 * 300;
                     publish(tail, true, x, 30_000, (f.reports, 0, 0, f.reports));
-                    if f.sent == 0 { wake.poke(now); }
+                    if f.sent == 0 { wake.poke(&mut srv); }
                     svc.down = true; last_rep = now; last_pos = (x, 30_000);
                     f.sent += 1;
                 } else if f.sent == MOVES {
@@ -196,13 +213,15 @@ fn main() -> u8 {
         }
         let (mut has, mut r) = (None, None);
         // C22.1: o ISH a cada 20 ms (antes a cada 2 ms: 500 leituras de MMIO por segundo e o processador sem descanso)
-        if now >= next_rot { next_rot = now + 20; rot.poll(now, &mut has, &mut r); }
+        // C25: tela apagada, ninguém vê a rotação: o sensor fica parado (volta na primeira volta com a tela acesa)
+        if now >= next_rot && !off { next_rot = now + 20; rot.poll(now, &mut has, &mut r); } else if off { next_rot = now + if deep { 1000 } else { 250 }; }
         if has.is_some() && has != last_has { last_has = has; srv.event(&[EV_SENSOR, has.unwrap_or(false) as u8]); }
         if let Some(r) = r { srv.event(&[EV_ROTATION, r]); }
         // C22.1: dorme até o próximo compromisso (toque: 8 ms tocando, 20 ms em repouso; sensor: 20 ms). Pedidos da
         // interface esperam no máximo isso. Antes acordava a cada 2 ms e esquentava o tablet.
+        // C27: dorme na própria ida: um pedido da interface (reabrir o painel) acorda o serviço na hora
         let now = sys::time_ms();
         let wake = next_touch.min(next_rot).max(now + 1);
-        sys::sleep_ms(wake - now);
+        srv.wait(wake - now);
     }
 }

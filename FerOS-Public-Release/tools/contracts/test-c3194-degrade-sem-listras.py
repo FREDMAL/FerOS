@@ -12,13 +12,15 @@ checks = {
     "pontilhado: tom fracionario por linha e escolha por pixel": "fn grad_row(a: Color, b: Color, t: f32) -> [f32; 4]" in gfx
         and "pub fn grad_px(row: &[f32; 4], x: i32, y: i32) -> Color" in gfx,
     "rrect: degrade pixel a pixel (sem fill de uma cor por linha)": "let col_at = |x: i32| -> Color { match &grow { Some(g) => grad_px(g, x, y), None => solid } };" in gfx
-        and "// gradiente: pixel a pixel, com o pontilhado" in gfx,
+        # C22.9: o pontilhado continua por pixel; as 4 cores da linha (o Bayer repete a cada 4) sao calculadas uma vez
+        and "let pat = [grad_px(g, 0, y), grad_px(g, 1, y), grad_px(g, 2, y), grad_px(g, 3, y)];" in gfx
+        and "pat[(ia as usize + k) & 3]" in gfx,
     "formas (circulos etc.) tambem pontilham": "(Some(g), _) => grad_px(g, x, y)" in gfx,
     "cor solida continua no caminho rapido": "span.fill(solid);" in gfx,
     "teste: sem degraus nem linhas tingidas": "fn c3194_dark_vertical_gradient_has_no_bands_or_tinted_rows()" in gfx,
     "barra das janelas e painel ainda usam o degrade": "Paint::VGrad(rgb(0x14, 0x14, 0x18), rgb(0x1c, 0x1c, 0x22))" in win
         and "Paint::VGrad(rgb(0x14, 0x14, 0x1a), rgb(0x0a, 0x0a, 0x0e))" in qs,
-    "volume sem '(sem driver de som)'": 'format!("Volume {}%", ' in qs and "sem driver de som" not in qs,
+    "volume sem '(sem driver de som)'": 'format!("Volume {}%{}", ' in qs and "sem driver de som" not in qs,
     "alarme sem '(sem driver de som)'": "sem driver de som" not in clock,
     "versao C3.194 ou depois": (any(f"version=0.24.0-C3.{v}" in build for v in range(194, 200)) or "version=0.25.0-C14" in build),
     "Makefile roda este contrato": "test-c3194-degrade-sem-listras.py" in mkf,

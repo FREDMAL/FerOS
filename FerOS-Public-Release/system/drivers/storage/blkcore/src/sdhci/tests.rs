@@ -63,3 +63,47 @@ fn no_card_means_a_clean_timeout() {
     let mut hw = SimSdhci::new(2, QEMU_CAPS, None);
     assert!(matches!(Sdhci::init(&mut hw), Err(BlkError::Timeout(_))));
 }
+
+/// C22.8: um lote de 128 blocos é UM comando (CMD18/CMD25 + CMD12 automático), no eMMC e no SD.
+#[test]
+fn c228_varios_blocos_por_comando() {
+    let cards: [Box<dyn super::sim::Card>; 2] = [Box::new(EmmcCard::new(65536, true)), Box::new(SdCard::new(131072))];
+    for (k, card) in cards.into_iter().enumerate() {
+        let caps = if k == 0 { INTEL_EMMC_CAPS } else { QEMU_CAPS };
+        let mut hw = SimSdhci::new(2, caps, Some(card));
+        let mut s = Sdhci::init(&mut hw).unwrap();
+        let data: std::vec::Vec<u8> = (0..300 * 512).map(|i| (i * 7 + k) as u8).collect();
+        let before = hw.commands.len();
+        s.write_run(&mut hw, 1000, &data).unwrap();
+        let mut back = std::vec![0u8; data.len()];
+        s.read_run(&mut hw, 1000, &mut back).unwrap();
+        assert!(back == data, "cartao {k}: dados iguais");
+        let cmds: std::vec::Vec<u8> = hw.commands[before..].iter().map(|c| c.0).collect();
+        // 300 blocos = 128 + 128 + 44 (gravar e ler), cada um com seu CMD12 automático
+        assert_eq!(cmds.iter().filter(|&&c| c == 25).count(), 3, "cartao {k}: {cmds:?}");
+        assert_eq!(cmds.iter().filter(|&&c| c == 18).count(), 3);
+        assert_eq!(cmds.iter().filter(|&&c| c == 12).count(), 6);
+        assert!(!cmds.contains(&17) && !cmds.contains(&24), "nada de um bloco por comando");
+        // vizinhos intactos e bloco único ainda por CMD17/24
+        let mut b = [0u8; 512];
+        s.write512(&mut hw, 999, &pattern(999)).unwrap();
+        s.read512(&mut hw, 999, &mut b).unwrap();
+        assert_eq!(b, pattern(999));
+        s.read512(&mut hw, 1000, &mut b).unwrap();
+        assert_eq!(&b[..], &data[..512]);
+    }
+}
+
+/// C22.8: controlador/cartão que recusa vários blocos: o driver volta para um bloco por comando, sem perder dados.
+#[test]
+fn c228_recusa_de_varios_blocos_volta_para_um_por_vez() {
+    let mut hw = SimSdhci::new(2, INTEL_EMMC_CAPS, Some(Box::new(EmmcCard::new(65536, true))));
+    let mut s = Sdhci::init(&mut hw).unwrap();
+    hw.refuse_multi = true;
+    let data: std::vec::Vec<u8> = (0..20 * 512).map(|i| (i * 3) as u8).collect();
+    s.write_run(&mut hw, 50, &data).unwrap();
+    assert!(!s.multi_ok, "desistiu do multi-bloco");
+    let mut back = std::vec![0u8; data.len()];
+    s.read_run(&mut hw, 50, &mut back).unwrap();
+    assert!(back == data);
+}

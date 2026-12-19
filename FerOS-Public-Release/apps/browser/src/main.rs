@@ -30,10 +30,15 @@ const FRAME_MS: u64 = 16;
 
 /// Endpoint da interface: aprendido na primeira mensagem dela (C3.185; o kernel a numera na partida).
 fn parent() -> u32 { app_protocol::parent_endpoint() }
-const CONSOLE: &str = "/downloads/js-console.txt";
+/// C22.8: o navegador roda em sandbox (só alcança /cache): console do JS e opções vivem lá; a interface copia o console
+/// para /downloads/js-console.txt.
+const CONSOLE: &str = "/cache/js-console.txt";
+/// Opções que a interface copiou de /config/navegador.cfg antes de abrir este processo.
+pub const OPTS: &str = "/cache/navegador.cfg";
 
 fn send(to: u32, kind: u16, p: &[u8]) -> bool {
-    for _ in 0..50 { if sys::send(to, kind, p) >= 0 { return true; } sys::sleep_ms(0); }
+    // C27: comando à interface pela IDA dela (os eventos dela vêm pela nossa volta)
+    for _ in 0..50 { if fer_rt::rodovia::mandar(to, kind, p) >= 0 { return true; } sys::sleep_ms(0); }
     false
 }
 fn to_parent(m: &FromApp) { let (k, p) = m.encode(); let _ = send(parent(), k, &p); }
@@ -94,6 +99,8 @@ impl Net {
                 // cada resposta vem num arquivo; lida, é apagada
                 let body = s.net_body_cap(&d).and_then(|cap| { let path = np::cache_path(wire); let b = read_file(&path, cap); let _ = sys::unlink(&path); b });
                 if body.is_none() { let _ = sys::unlink(&np::cache_path(wire)); }
+                // C23: endereço final depois de redirecionamento (os links relativos partem dele)
+                if let Some(u) = read_file(&np::url_path(wire), netcore::MAX_URL) { let _ = sys::unlink(&np::url_path(wire)); if let Ok(u) = core::str::from_utf8(&u) { s.net_final_url(d.id, u); } }
                 s.net_done(&d, body.as_deref());
             },
             _ => {}
@@ -102,7 +109,8 @@ impl Net {
     /// Manda o que couber; fila cheia (EAGAIN) fica para a proxima volta; servico sumido desliga a rede.
     fn flush(&mut self, app: &mut WebApp) {
         while let Some((k, p)) = self.outbox.front() {
-            let r = sys::send(self.ep, *k, p);
+            // C27: pedidos ao net-svc pela ida dele; as respostas voltam pela nossa volta
+            let r = fer_rt::rodovia::mandar(self.ep, *k, p);
             if r >= 0 { self.outbox.pop_front(); continue; }
             if r == -11 { return; }
             println!("[navegador] net-svc nao existe mais (errno {}); sem rede", r);
@@ -167,8 +175,8 @@ fn main() -> u8 {
     };
     let (w, h, net_ep, unix) = cfg;
     println!("[navegador] a interface esta no endpoint {}", parent());
-    let _ = sys::send(parent(), app_protocol::KIND_HELLO, &[app_protocol::VERSION]);
-    let _ = sys::send(parent(), app_protocol::KIND_TITLE, "Navegador".as_bytes());
+    let _ = fer_rt::rodovia::mandar(parent(), app_protocol::KIND_HELLO, &[app_protocol::VERSION]);
+    let _ = fer_rt::rodovia::mandar(parent(), app_protocol::KIND_TITLE, "Navegador".as_bytes());
     let side = (w.max(h) as u32).min(MAX_SIDE);
     let (px, _) = match sys::app_surface_alloc(side, side) {
         Ok(s) => s,
@@ -179,8 +187,8 @@ fn main() -> u8 {
     println!("[navegador] processo proprio: tela {}x{}, superficie {}x{}, rede no endpoint {}", w, h, side, side, net_ep);
 
     let mut app = WebApp::new(w, h);
-    // C3.193: páginas com CSS de verdade (caixas, flex, grid); `css=0` em /downloads/navegador.cfg volta ao desenho antigo
-    let css_off = read_file("/downloads/navegador.cfg", 4096).is_some_and(|b| alloc::string::String::from_utf8_lossy(&b).lines().any(|l| l.trim() == "css=0"));
+    // C3.193: páginas com CSS de verdade (caixas, flex, grid); `css=0` em /config/navegador.cfg volta ao desenho antigo
+    let css_off = read_file(OPTS, 4096).is_some_and(|b| alloc::string::String::from_utf8_lossy(&b).lines().any(|l| l.trim() == "css=0"));
     app.shell.set_css_engine(!css_off);
     println!("[navegador] motor de CSS: {}", if css_off { "desligado (css=0)" } else { "ligado" });
     let (mut unix0, mut mono0) = (unix, sys::time_ms());
@@ -215,6 +223,7 @@ fn main() -> u8 {
                     Some(ToApp::CloseStep) => app.close_step(),
                     Some(ToApp::Ping(n)) => to_parent(&FromApp::Pong(n)),
                     Some(ToApp::Visible(v)) => { visible = v; if v { force = true; } prio(v); }
+                    Some(ToApp::Event { code: fer_core::webproto::EV_STYLE, arg }) => { app.shell.set_style(arg as u8); force = true; println!("[navegador] estilo: {}", fer_core::theme::key(arg as u8)); } // C32
                     Some(ToApp::FsDone(_) | ToApp::DrivesChanged | ToApp::Event { .. }) | None => {}
                 }
             } else if from == net.ep {
@@ -227,6 +236,8 @@ fn main() -> u8 {
             let dt = now.saturating_sub(last) as f32 / 1000.0;
             last = now;
             app.set_time(unix0 + now.saturating_sub(mono0) / 1000);
+            // C24 (N2½): `requestAnimationFrame` só nas voltas que podem mandar quadro (a cadência de `FRAME_MS`)
+            app.shell.set_frame_planned(visible && now.saturating_sub(last_frame) >= FRAME_MS);
             app.update(dt.min(0.1));
         }
         net.pump(&mut app, now);
@@ -258,6 +269,8 @@ fn main() -> u8 {
             if sys::recv(&mut m) >= 0 { held = Some(m); }
             continue;
         }
-        sys::sleep_ms(if app.busy() { 1 } else if got > 0 { 2 } else { 8 });
+        // C25: parado, 16 ms (o ritmo dos quadros; antes 8 ms, 125 acordadas por segundo sem nada acontecendo); com a tela
+        // apagada e sem trabalho, 250 ms (os pedidos de rede respondidos e o "Visible" da interface chegam na volta seguinte)
+        sys::sleep_ms(if app.busy() { 1 } else if got > 0 { 2 } else if net.outbox.is_empty() { sys::pace(16, 250, 1000) } else { 16 });
     }
 }

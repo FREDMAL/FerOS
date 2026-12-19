@@ -195,10 +195,30 @@ pub struct RowPresenter {
     last_full: bool,
     /// C3.176: linhas `(primeira, depois da ultima)` escritas no ultimo quadro (o dano que a GUI avisa ao App Server).
     rows: Option<(usize, usize)>,
+    /// C22.8: compara cada linha mudada com o que o destino já tem e escreve só o trecho diferente (destino em memória
+    /// comum: a camada do App Server; na tela, ler o framebuffer custaria caro). Dá também as colunas do dano.
+    pub track_cols: bool,
+    cols: Option<(usize, usize)>,
+    /// C22.9: o último desenho só mudou estas linhas `(primeira, depois da última)` (redesenho parcial): as outras nem são
+    /// lidas para o hash (a 1800x1200, varrer o quadro inteiro para achar uma faixa de 30 linhas custava milissegundos).
+    /// C22.10: várias faixas (as passadas do redesenho parcial), ordenadas e sem sobreposição.
+    damage: Option<alloc::vec::Vec<(usize, usize)>>,
 }
 
 impl RowPresenter {
     pub fn new() -> RowPresenter { RowPresenter::default() }
+    /// C22.9: o próximo `present` só precisa olhar a área `(x0, y0, x1, y1)` que o desenho mudou (`None` = tudo).
+    /// Vale para um `present` só. Fora da área o canvas é o mesmo do quadro anterior (o limite do canvas garante).
+    pub fn set_damage(&mut self, d: Option<(i32, i32, i32, i32)>) {
+        self.damage = d.map(|(_, y0, _, y1)| alloc::vec![(y0.max(0) as usize, y1.max(y0).max(0) as usize)]);
+    }
+    /// C22.10: o próximo `present` só olha estas áreas `(x0, y0, x1, y1)` (vazio = tudo). Vale para um `present` só.
+    pub fn set_damage_rects(&mut self, rects: &[(i32, i32, i32, i32)]) {
+        if rects.is_empty() { self.damage = None; return; }
+        let mut f = alloc::vec::Vec::new();
+        crate::compasso::faixas(rects, &mut f);
+        self.damage = Some(f);
+    }
     /// Esquece o quadro anterior (outro processo escreveu no framebuffer): o proximo quadro vai inteiro.
     pub fn invalidate(&mut self) { self.key = None; }
     pub fn incremental(&self) -> bool { true }
@@ -226,15 +246,24 @@ impl RowPresenter {
     pub fn last_was_full(&self) -> bool { self.last_full }
     /// C3.176: faixa de linhas escritas no ultimo quadro (`None` = nada mudou).
     pub fn last_rows(&self) -> Option<(usize, usize)> { self.rows }
+    /// C22.8: retângulo `(x0, y0, x1, y1)` escrito no último quadro (com `track_cols`; sem ele, linhas inteiras).
+    pub fn last_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        let (y0, y1) = self.rows?;
+        let (x0, x1) = self.cols?;
+        Some((x0, y0, x1, y1))
+    }
 
     fn present_inner(&mut self, src: &Canvas, dst: &mut [u32], pitch_px: usize, fmt: Fmt, rot: u8, brightness: f32, hole: Option<(usize, usize, usize, usize)>) -> usize {
         let b = ((if brightness.is_finite() { brightness } else { 1.0 }).clamp(0.0, 1.0) * 256.0 + 0.5) as u32;
         let key = (src.w, src.h, pitch_px, dst.len(), fmt, rot % 4, b);
+        let damage = self.damage.take();
         let full = self.key != Some(key) || self.hashes.len() != src.h || rot % 4 != 0;
         self.last_full = full;
         self.rows = None;
+        self.cols = None;
         if full {
             self.rows = Some((0, src.h));
+            self.cols = Some((0, src.w));
             self.hashes.clear();
             self.hashes.extend((0..src.h).map(|y| hash_row(&src.px[y * src.w..(y + 1) * src.w])));
             // com rotacao nao ha historico por linha: o proximo quadro tambem vai inteiro
@@ -246,26 +275,38 @@ impl RowPresenter {
         let rows = src.h.min(dst.len() / pitch_px);
         let native = (fmt.red, fmt.green, fmt.blue) == (16, 8, 0) && b >= 256;
         let mut written = 0;
-        for ly in 0..src.h {
+        let bands = damage.unwrap_or_else(|| alloc::vec![(0, src.h)]);
+        for ly in bands.iter().flat_map(|&(a, z)| a.min(src.h)..z.min(src.h)) {
             let s = &src.px[ly * src.w..(ly + 1) * src.w];
             let h = hash_row(s);
             if h == self.hashes[ly] { continue; }
             self.hashes[ly] = h;
             if ly >= rows { continue; }
-            self.rows = Some(self.rows.map_or((ly, ly + 1), |(a, _)| (a, ly + 1)));
             let d = &mut dst[ly * pitch_px..ly * pitch_px + src.w];
             let cols = hole.and_then(|(hx, hy, hw, hh)| if ly >= hy && ly < hy + hh { Some((hx, hx + hw)) } else { None });
             let segs = crate::display::outside_hole(src.w, 0, cols);
-            if native {
-                for (a, z) in segs { copy_u32(&mut d[a..z], &s[a..z]); written += z - a; }
-            } else {
+            if !native {
                 self.scratch.clear();
                 self.scratch.extend(s.iter().map(|&p| {
                     let p = dim(p, b);
                     if (fmt.red, fmt.green, fmt.blue) == (16, 8, 0) { p } else { (((p >> 16) & 255) << fmt.red) | (((p >> 8) & 255) << fmt.green) | ((p & 255) << fmt.blue) }
                 }));
-                for (a, z) in segs { copy_u32(&mut d[a..z], &self.scratch[a..z]); written += z - a; }
             }
+            let row: &[u32] = if native { s } else { &self.scratch };
+            let mut changed = false;
+            for (a, z) in segs {
+                let (a, z) = if self.track_cols {
+                    // só o trecho que difere do que o destino já tem
+                    let Some(i0) = (a..z).find(|&i| d[i] != row[i]) else { continue };
+                    let i1 = (i0..z).rev().find(|&i| d[i] != row[i]).unwrap_or(i0) + 1;
+                    (i0, i1)
+                } else { (a, z) };
+                copy_u32(&mut d[a..z], &row[a..z]);
+                written += z - a;
+                changed = true;
+                self.cols = Some(self.cols.map_or((a, z), |(x0, x1)| (x0.min(a), x1.max(z))));
+            }
+            if changed { self.rows = Some(self.rows.map_or((ly, ly + 1), |(a, _)| (a, ly + 1))); }
         }
         written
     }
@@ -359,6 +400,27 @@ mod tests {
         p.present(&c, &mut b, 64, fmt, 0, 1.0);
         assert_eq!(a, b);
     }
+    #[test]
+    fn c228_dano_por_retangulo_so_o_que_mudou() {
+        let (w, h) = (64usize, 40usize);
+        let mut src = Canvas::new(w, h);
+        for (i, p) in src.px.iter_mut().enumerate() { *p = i as u32 & 0xFFFFFF; }
+        let mut dst = alloc::vec![0u32; w * h];
+        let mut r = RowPresenter::new();
+        r.track_cols = true;
+        let fmt = Fmt { red: 16, green: 8, blue: 0 };
+        r.present(&src, &mut dst, w, fmt, 0, 1.0, || 0);
+        assert_eq!(r.last_rect(), Some((0, 0, w, h)), "primeiro quadro: tudo");
+        // muda um retângulo 10..20 x 5..8
+        for y in 5..8 { for x in 10..20 { src.px[y * w + x] = 0x00FF00FF; } }
+        let n = r.present(&src, &mut dst, w, fmt, 0, 1.0, || 0);
+        assert_eq!(r.last_rect(), Some((10, 5, 20, 8)));
+        assert_eq!(n, 30, "escreveu só os 30 pixels mudados");
+        assert!(dst == src.px, "o destino ficou igual à imagem");
+        r.present(&src, &mut dst, w, fmt, 0, 1.0, || 0);
+        assert_eq!(r.last_rect(), None, "nada mudou");
+    }
+
     #[test]
     fn full_only_never_allocates_the_previous_frame() {
         let mut c = Canvas::new(32, 24);
@@ -665,6 +727,44 @@ mod tests {
                 else { assert_eq!(fb[y * w + x], r[y * w + x], "interface correta em ({x},{y})"); }
             } }
         }
+    }
+
+    #[test]
+    fn c229_damage_hint_scans_only_the_redrawn_rows_and_stays_identical() {
+        let mut c = Canvas::new(64, 40);
+        for (i, px) in c.px.iter_mut().enumerate() { *px = 0xFF00_0000 | (i as u32).wrapping_mul(2654435761) & 0xFF_FFFF; }
+        let mut fb = vec![0u32; 64 * 40];
+        let mut p = RowPresenter::new();
+        p.present(&c, &mut fb, 64, NATIVE, 0, 1.0, || 0);
+        // redesenho parcial das linhas 10..14: só elas mudam e só elas são olhadas
+        for y in 10..14 { c.px[y * 64 + 5] ^= 0xFF; }
+        p.set_damage(Some((0, 10, 64, 14)));
+        assert_eq!(p.present(&c, &mut fb, 64, NATIVE, 0, 1.0, || 0), 4 * 64);
+        assert_eq!(fb, c.px);
+        assert_eq!(p.last_rows(), Some((10, 14)));
+        // a dica vale para um quadro só: o seguinte volta a olhar tudo
+        c.px[30 * 64] ^= 0xFF;
+        assert_eq!(p.present(&c, &mut fb, 64, NATIVE, 0, 1.0, || 0), 64);
+        assert_eq!(fb, c.px);
+    }
+
+    #[test]
+    fn c2210_varias_faixas_de_dano_so_olham_as_linhas_delas() {
+        let mut c = Canvas::new(64, 40);
+        for (i, px) in c.px.iter_mut().enumerate() { *px = 0xFF00_0000 | (i as u32).wrapping_mul(2654435761) & 0xFF_FFFF; }
+        let mut fb = vec![0u32; 64 * 40];
+        let mut p = RowPresenter::new();
+        p.present(&c, &mut fb, 64, NATIVE, 0, 1.0, || 0);
+        for y in [2usize, 3, 30, 31] { c.px[y * 64 + 7] ^= 0xFF; }
+        // uma linha fora das faixas também mudou: com a dica ela NÃO é olhada (o limite do canvas garante que não muda)
+        c.px[20 * 64] ^= 0xFF;
+        p.set_damage_rects(&[(0, 30, 64, 32), (0, 2, 64, 4)]);
+        assert_eq!(p.present(&c, &mut fb, 64, NATIVE, 0, 1.0, || 0), 4 * 64);
+        assert_eq!(p.last_rows(), Some((2, 32)));
+        assert_ne!(fb[20 * 64], c.px[20 * 64]);
+        p.set_damage_rects(&[]);
+        assert_eq!(p.present(&c, &mut fb, 64, NATIVE, 0, 1.0, || 0), 64, "sem dica olha tudo");
+        assert_eq!(fb, c.px);
     }
 
     #[test]

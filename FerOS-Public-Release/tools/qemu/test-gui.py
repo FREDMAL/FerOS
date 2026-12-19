@@ -16,7 +16,8 @@ import os, re, socket, struct, subprocess, sys, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.chdir(ROOT)
-ISO = sys.argv[1] if len(sys.argv) > 1 else "build/feros-v0.25.0.iso"
+# C27.4: a ISO normal sobe sem os autotestes; este teste confere os dois
+ISO = sys.argv[1] if len(sys.argv) > 1 else subprocess.run(["bash", "tools/qemu/iso-autotestes.sh"], check=True, capture_output=True, text=True).stdout.strip()
 SHOTS = "build/gui-shots"
 os.makedirs(SHOTS, exist_ok=True)
 fails = []
@@ -215,7 +216,8 @@ def phase1():
             caps = int(m.group(3), 16)
             # FS|IPC|FB|INPUT|POWER + SPAWN|PCI|DMA + C17 BLOCK (bit 11, para o Instalador)
             check(caps & 0x1bf == 0x1bf and caps & (1 << 11), f"o Fer recebeu FS|IPC|FB|INPUT|POWER|SPAWN|PCI|DMA e CAP_BLOCK (caps {caps:#x})")
-            check(caps < (1 << 12), "nenhum bit reservado foi delegado")
+            # C22.8: + CAP_SANDBOX (bit 13), para delegar ao navegador em sandbox
+            check(caps & ~(1 << 13) < (1 << 12) and caps & (1 << 13), "nenhum bit reservado foi delegado (so o de sandbox, bit 13, para o navegador)")
 
         print("== bloqueio", flush=True)
         w, h, lock = s.shot("1_bloqueio")
@@ -237,6 +239,14 @@ def phase1():
         w, h, win = s.shot("3b_relogio")
         check(diff_ratio(found, win) > 0.05, "a janela do Relogio aparece")
         check(s.minimize(key="esc") is not None, "Esc minimiza um app da interface (volta para a home)")
+
+        print("== C22.9: Monitor (processador, partes da atualizacao, quem pede quadros)", flush=True)
+        check(re.search(r"\[CPU\] desempenho: ", s.log()) is not None, "o kernel informou o pedido de desempenho do processador")
+        check(s.open_app("monitor", "Tasks") is not None, "o Monitor abre")
+        time.sleep(4.0)
+        w, h, mon = s.shot("3c_monitor")
+        check(lit_ratio(mon, w, (20, 100, 1000, 700)) > 0.02, "o Monitor desenhou os numeros")
+        check(s.minimize(key="esc") is not None, "Esc fecha o Monitor")
 
         print("== Configuracoes: paginas pelo teclado", flush=True)
         check(s.open_app("config", "Settings") is not None, "abrir Configuracoes pela busca")

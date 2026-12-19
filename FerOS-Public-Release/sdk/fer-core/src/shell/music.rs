@@ -221,13 +221,19 @@ fn controls(cv: &mut Canvas, l: &Lay, u: f32, playing: bool, volume: f32, mini: 
         // trilho fino e discreto, com alto-falante pequeno na esquerda e grande na direita
         cv.rrect(l.vol, 3.0 * u, Paint::Solid(rgb(0x34, 0x34, 0x3c)), 1.0);
         cv.rrect(Rect::new(l.vol.x, l.vol.y, (l.vol.w * volume).max(1.0), l.vol.h), 3.0 * u, Paint::Solid(WHITE), 1.0);
-        cv.circle(l.vol.x + l.vol.w * volume, l.vol.cy(), 7.0 * u, Paint::Solid(WHITE), 1.0);
+        if crate::theme::ferstyle() { super::stylekit::glow_knob(cv, l.vol.x + l.vol.w * volume, l.vol.cy(), 7.0 * u, crate::theme::fs::BLUE, u); }
+        else { cv.circle(l.vol.x + l.vol.w * volume, l.vol.cy(), 7.0 * u, Paint::Solid(WHITE), 1.0); }
         let (bx, by) = (l.vol.x + l.vol.w + 26.0 * u, l.vol.cy());
         cv.rrect(Rect::new(bx - 9.0 * u, by - 3.5 * u, 5.0 * u, 7.0 * u), 1.0 * u, Paint::Solid(DIM), 1.0);
         cv.tri((bx - 5.0 * u, by - 3.5 * u), (bx + 1.0 * u, by - 8.0 * u), (bx + 1.0 * u, by + 8.0 * u), DIM);
         cv.tri((bx - 5.0 * u, by + 3.5 * u), (bx + 1.0 * u, by - 8.0 * u), (bx + 1.0 * u, by + 8.0 * u), DIM);
         cv.arc(bx + 1.0 * u, by, 6.0 * u, -0.9, 0.9, 1.6 * u, DIM);
         cv.arc(bx + 1.0 * u, by, 10.0 * u, -0.9, 0.9, 1.6 * u, DIM);
+        return;
+    }
+    if crate::theme::ferstyle() {
+        super::stylekit::ferstyle_track(cv, l.vol, volume, super::stylekit::FS_VOLUME);
+        super::stylekit::glow_knob(cv, l.vol.x + l.vol.w * volume, l.vol.cy(), 10.0 * u, super::stylekit::FS_VOLUME, u);
         return;
     }
     cv.rrect(l.vol, 5.0 * u, Paint::Solid(rgb(0x30, 0x30, 0x38)), 1.0);
@@ -604,12 +610,11 @@ impl Shell {
     /// Toque que começa sobre o controle de volume: ajusta e vira arraste. Devolve `true` se pegou.
     pub(super) fn music_down(&mut self, x: f32, y: f32) -> bool {
         let l = self.music_lay();
-        if l.vol.inset(-16.0 * self.u).contains(x, y) { self.set_volume((x - l.vol.x) / l.vol.w); self.volume_tick(self.volume); true } else { false }
+        if l.vol.inset(-16.0 * self.u).contains(x, y) { self.set_vol_frac((x - l.vol.x) / l.vol.w); true } else { false }
     }
     pub(super) fn music_vol_drag(&mut self, x: f32) {
         let l = self.music_lay();
-        self.set_volume((x - l.vol.x) / l.vol.w);
-        self.volume_tick(self.volume);
+        self.set_vol_frac((x - l.vol.x) / l.vol.w);
     }
     pub(super) fn music_tap(&mut self, x: f32, y: f32) {
         // Interação explícita com Música assume o controle do áudio e encerra a sessão externa anterior.

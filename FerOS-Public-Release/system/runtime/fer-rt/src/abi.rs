@@ -4,6 +4,8 @@
 // C15: os números de syscall vêm do catálogo único `sdk/fer-abi` (o mesmo que o kernel usa).
 // As capabilities ficam em u64 aqui porque vão em registradores; o valor é o do catálogo.
 pub use fer_abi::syscall::nr::*;
+/// C26: bits da dica de energia (para os serviços lerem `sys::power_hint()` uma vez só).
+pub use fer_abi::energia;
 
 /// Capability de PCI/MMIO (`1 << 7`).
 pub const CAP_PCI: u64 = fer_abi::syscall::CAP_PCI as u64;
@@ -20,6 +22,9 @@ pub const SEEK_SET: u64 = 0;
 // C3.174: Kernel Kit (ver `kernel_kit.rs` e `kernel/src/syscall/mod.rs`)
 pub const CAP_APP_SURFACE: u64 = fer_abi::syscall::CAP_APP_SURFACE as u64;
 pub const CAP_BLOCK: u64 = fer_abi::syscall::CAP_BLOCK as u64;
+/// C22.8: arquivos só em /cache e Kernel Kit só dos próprios objetos (navegador).
+pub const CAP_SANDBOX: u64 = fer_abi::syscall::CAP_SANDBOX as u64;
+pub const CAP_IPC: u64 = fer_abi::syscall::CAP_IPC as u64;
 /// Pode pedir o framebuffer (o kernel o mapeia em `FB_BASE` ao criar o processo). C3.176: a GUI so o delega ao App Server.
 pub const CAP_FB: u64 = fer_abi::syscall::CAP_FB as u64;
 pub const O_READ: u32 = 1;

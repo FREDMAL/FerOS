@@ -107,6 +107,12 @@ pub enum Kind {
     Iter(Value, usize, u8),
     /// `new Proxy(alvo, manipulador)`.
     Proxy(Value, Value),
+    /// C29: gerador ou função async parada (corrotina do bytecode).
+    Gen(Rc<RefCell<crate::vm::coro::Gen>>),
+    /// C31: `ArrayBuffer` (os bytes), array tipado e `DataView` (visões sobre os bytes de um buffer).
+    Buffer(crate::typed::Bytes),
+    Typed(crate::typed::View),
+    DataView(crate::typed::View),
 }
 
 #[derive(Clone)]
@@ -114,6 +120,8 @@ pub struct Obj { pub proto: Option<Oid>, pub props: Props, pub kind: Kind, pub e
 
 pub const F_CONST: u8 = 1;
 pub const F_TDZ: u8 = 2;
+/// C31: ligação de `import` (o valor é o número da célula; quem lê vai ao módulo que exporta).
+pub const F_IMPORT: u8 = 4;
 
 pub struct Scope {
     pub vars: RefCell<Vec<(Name, Value, u8)>>,
@@ -142,6 +150,10 @@ pub struct Protos {
     pub promise: Option<Oid>, pub symbol: Option<Oid>, pub iterator: Option<Oid>, pub node: Option<Oid>, pub element: Option<Oid>,
     pub document: Option<Oid>, pub event: Option<Oid>, pub style: Option<Oid>, pub class_list: Option<Oid>, pub node_list: Option<Oid>,
     pub async_function: Option<Oid>,
+    /// C29: %GeneratorPrototype%, %AsyncGeneratorPrototype% e os protótipos das funções geradoras.
+    pub generator: Option<Oid>, pub async_generator: Option<Oid>, pub generator_function: Option<Oid>, pub async_generator_function: Option<Oid>,
+    /// C31: BigInt.prototype.
+    pub bigint: Option<Oid>,
 }
 
 pub struct Timer { pub id: u32, pub due: u64, pub every: Option<u64>, pub func: Value, pub args: Vec<Value> }
@@ -168,6 +180,11 @@ pub struct Rt {
     pub timers: Vec<Timer>,
     pub next_timer: u32,
     pub now_ms: u64,
+    /// C24 (N2½): `requestAnimationFrame` pendentes (id, função): rodam uma vez no próximo quadro do Compasso.
+    pub raf: Vec<(u32, Value)>,
+    /// Cancelados durante o quadro em curso (o pedido já saiu de `raf`).
+    pub raf_dead: Vec<u32>,
+    pub in_frame: bool,
     /// Mensagens do `console` e erros não tratados (para o registro do navegador).
     pub console: Vec<String>,
     pub sym_counter: u32,
@@ -180,10 +197,39 @@ pub struct Rt {
     /// Pedidos para o navegador (navegar, alerta, título...).
     pub host: crate::dom::HostOut,
     pub random_state: u64,
+    /// C28 (N3a): funções e scripts rodam no bytecode (`false` = só o interpretador de árvore, para comparar).
+    pub vm: bool,
+    /// Traduz tudo na primeira vez (testes: cobre o compilador inteiro; normal: só o que vale a pena).
+    pub vm_eager: bool,
+    /// Registradores de todas as molduras do bytecode.
+    pub vms: Vec<Value>,
+    /// C29: corrotina que acabou de parar (`yield`/`await`); quem a rodou pega na volta.
+    pub suspend: Option<crate::vm::Susp>,
+    pub sym_async_iterator: Value,
+    /// C31: os símbolos bem conhecidos que o motor consulta (chaves de propriedade).
+    pub wk: WellKnown,
+    /// C31: módulos ES lidos nesta página e as células das ligações de `import`.
+    pub modules: Vec<crate::module::ModRec>,
+    pub import_cells: Vec<crate::module::ImportCell>,
 }
 
+/// C31: chaves dos símbolos bem conhecidos (`Symbol.toPrimitive` etc.), criadas na instalação dos built-ins.
+#[derive(Default, Clone)]
+pub struct WellKnown {
+    pub to_primitive: Rc<str>, pub has_instance: Rc<str>, pub to_string_tag: Rc<str>, pub is_concat_spreadable: Rc<str>,
+    pub species: Rc<str>, pub unscopables: Rc<str>, pub match_: Rc<str>, pub match_all: Rc<str>, pub replace: Rc<str>,
+    pub search: Rc<str>, pub split: Rc<str>,
+    /// `Function.prototype[Symbol.hasInstance]`: com ele, `instanceof` segue pelo caminho comum (sem chamar nada)
+    pub ordinary_has_instance: Option<Oid>,
+}
+
+/// C31: dicas do ToPrimitive.
+pub const HINT_DEFAULT: u8 = 0;
+pub const HINT_NUMBER: u8 = 1;
+pub const HINT_STRING: u8 = 2;
+
 fn type_name(v: &Value) -> &'static str {
-    match v { Value::Undef => "undefined", Value::Null => "null", Value::Bool(_) => "boolean", Value::Num(_) => "number", Value::Str(_) => "string", Value::Sym(_) => "symbol", Value::Obj(_) => "object" }
+    match v { Value::Undef => "undefined", Value::Null => "null", Value::Bool(_) => "boolean", Value::Num(_) => "number", Value::Str(_) => "string", Value::Sym(_) => "symbol", Value::Obj(_) => "object", Value::Big(_) => "bigint" }
 }
 
 impl Rt {
@@ -191,13 +237,18 @@ impl Rt {
         let gscope = Rc::new(Scope { vars: RefCell::new(Vec::new()), parent: None, this: RefCell::new(None), func: None, new_target: Value::Undef, global: true });
         let mut rt = Rt {
             heap: Vec::new(), free: Vec::new(), global: Oid(0), gscope, protos: Protos::default(), steps: 0, step_limit: STEP_LIMIT, used: 0, budget: u64::MAX, clock: global_clock(), deadline: u64::MAX, aborted_late: 0, depth: 0,
-            jobs: Vec::new(), timers: Vec::new(), next_timer: 1, now_ms: 0, console: Vec::new(), sym_counter: 0, sym_iterator: Value::Undef,
+            jobs: Vec::new(), timers: Vec::new(), next_timer: 1, now_ms: 0, raf: Vec::new(), raf_dead: Vec::new(), in_frame: false, console: Vec::new(), sym_counter: 0, sym_iterator: Value::Undef,
             dom: crate::dom::Dom::new(), node_objs: Vec::new(), listeners: Vec::new(), host: Default::default(), random_state: 0x2545_F491_4F6C_DD1D,
+            vm: true, vm_eager: false, vms: Vec::new(), suspend: None, sym_async_iterator: Value::Undef, wk: WellKnown::default(), modules: Vec::new(), import_cells: Vec::new(),
         };
         rt.global = rt.alloc(Obj { proto: None, props: Props::default(), kind: Kind::Plain, extensible: true, class: "Window" });
         *rt.gscope.this.borrow_mut() = Some(Value::Obj(rt.global));
         crate::builtins::install(&mut rt);
+        // C31: como o about:blank de um navegador: <html><head></head><body></body></html> (bibliotecas como o
+        // jQuery conferem `document.documentElement` ao carregar); a `Page` troca pelo documento de verdade
+        rt.dom.parse_document("<html><head></head><body></body></html>");
         crate::dom::install(&mut rt);
+        crate::module::install(&mut rt);
         // fetch, XMLHttpRequest, URL, URLSearchParams, FormData, AbortController (em JavaScript)
         if let Err(e) = rt.run_script(include_str!("prelude.js")) { rt.console.push(alloc::format!("[erro interno] prelúdio: {e}")); }
         rt.console.clear();
@@ -272,6 +323,25 @@ impl Rt {
         }
         Ok(())
     }
+    /// C28: `n` passos de uma vez (o bytecode conta as instruções e confere nas voltas de laço e nas chamadas).
+    #[inline]
+    pub fn charge(&mut self, n: u64) -> Res<()> {
+        let before = self.used;
+        self.steps += n;
+        self.used += n;
+        if self.steps > self.step_limit { return Err(Ctl::Abort("script demorou demais (laço sem fim?) e foi parado".into())); }
+        if self.used > self.budget { return Err(Ctl::Abort("a página usou tempo demais de processador e o script foi parado".into())); }
+        if (before ^ self.used) >= CLOCK_EVERY && self.deadline != u64::MAX {
+            if let Some(c) = self.clock {
+                if c() >= self.deadline {
+                    self.deadline = 0;
+                    self.aborted_late += 1;
+                    return Err(Ctl::Abort("a página demorou demais e o script foi parado para a tela não travar".into()));
+                }
+            }
+        }
+        Ok(())
+    }
     /// C3.183: abre uma fase com teto de `steps` passos e, havendo relógio, `ms` milissegundos de tempo real.
     pub fn phase(&mut self, steps: u64, ms: u64) {
         self.budget = self.used.saturating_add(steps);
@@ -282,10 +352,36 @@ impl Rt {
 
     // ───────────── conversões ─────────────
 
-    pub fn to_primitive(&mut self, v: &Value, hint_string: bool) -> Res<Value> {
+    pub fn to_primitive(&mut self, v: &Value, hint_string: bool) -> Res<Value> { self.to_prim(v, if hint_string { HINT_STRING } else { HINT_NUMBER }) }
+    /// C31: ToPrimitive com a dica da especificação (`HINT_DEFAULT` em `+` e `==`): `Symbol.toPrimitive` primeiro;
+    /// `Date` sem dica vira texto.
+    pub fn to_prim(&mut self, v: &Value, hint: u8) -> Res<Value> {
         let Value::Obj(o) = v else { return Ok(v.clone()) };
         if let Kind::Prim(p) = &self.obj(*o).kind { return Ok(p.clone()); }
-        if let Kind::Date(t) = self.obj(*o).kind { if !hint_string { return Ok(Value::Num(t)); } }
+        let is_date = matches!(self.obj(*o).kind, Kind::Date(_));
+        let tp = self.wk.to_primitive.clone();
+        if !tp.is_empty() && !is_date {
+            let ex = self.get(v, &tp)?;
+            if !ex.is_nullish() {
+                if !self.is_callable(&ex) { return self.type_err("Symbol.toPrimitive não é uma função"); }
+                let h = Value::str(match hint { HINT_STRING => "string", HINT_NUMBER => "number", _ => "default" });
+                let r = self.call(&ex, v.clone(), &[h])?;
+                if matches!(r, Value::Obj(_)) { return self.type_err("Symbol.toPrimitive devolveu um objeto"); }
+                return Ok(r);
+            }
+        }
+        if is_date && tp.len() > 0 {
+            // Date.prototype[Symbol.toPrimitive] pode ter sido trocado: só o padrão segue pelo atalho
+            let ex = self.get(v, &tp)?;
+            if let Value::Obj(f) = &ex { if !matches!(self.obj(*f).kind, Kind::Native(..)) {
+                let h = Value::str(match hint { HINT_STRING => "string", HINT_NUMBER => "number", _ => "default" });
+                let r = self.call(&ex, v.clone(), &[h])?;
+                if matches!(r, Value::Obj(_)) { return self.type_err("Symbol.toPrimitive devolveu um objeto"); }
+                return Ok(r);
+            } }
+            if hint == HINT_NUMBER { if let Kind::Date(t) = self.obj(*o).kind { return Ok(Value::Num(t)); } }
+        }
+        let hint_string = hint == HINT_STRING || (hint == HINT_DEFAULT && is_date);
         let order = if hint_string { ["toString", "valueOf"] } else { ["valueOf", "toString"] };
         for m in order {
             let f = self.get(v, m)?;
@@ -300,26 +396,36 @@ impl Rt {
         Ok(match v {
             Value::Undef => f64::NAN, Value::Null => 0.0, Value::Bool(b) => if *b { 1.0 } else { 0.0 }, Value::Num(n) => *n,
             Value::Str(s) => str_to_num(s), Value::Sym(_) => return self.type_err("símbolo não vira número"),
+            Value::Big(_) => return self.type_err("não dá para converter um BigInt em número (use Number(x))"),
             Value::Obj(_) => { let p = self.to_primitive(v, false)?; return self.to_number(&p); }
         })
+    }
+    /// C31: ToNumeric: Number ou BigInt.
+    pub fn to_numeric(&mut self, v: &Value) -> Res<Value> {
+        match v {
+            Value::Num(_) | Value::Big(_) => Ok(v.clone()),
+            Value::Obj(_) => { let p = self.to_prim(v, HINT_NUMBER)?; if let Value::Big(_) = p { return Ok(p); } Ok(Value::Num(self.to_number(&p)?)) }
+            _ => Ok(Value::Num(self.to_number(v)?)),
+        }
     }
     pub fn to_str(&mut self, v: &Value) -> Res<Rc<str>> {
         Ok(match v {
             Value::Str(s) => s.clone(),
             Value::Undef => "undefined".into(), Value::Null => "null".into(), Value::Bool(b) => if *b { "true".into() } else { "false".into() },
             Value::Num(n) => Rc::from(num_to_string(*n).as_str()),
+            Value::Big(b) => Rc::from(b.to_string_radix(10).as_str()),
             Value::Sym(_) => return self.type_err("símbolo não vira texto"),
             Value::Obj(_) => { let p = self.to_primitive(v, true)?; return self.to_str(&p); }
         })
     }
     pub fn to_string_lossy(&mut self, v: &Value) -> String {
-        match v { Value::Sym(s) => format!("Symbol({})", s.split('\0').nth(1).unwrap_or("")), _ => self.to_str(v).map(|s| s.to_string()).unwrap_or_else(|_| "[objeto]".into()) }
+        match v { Value::Sym(s) => sym_text(s), _ => self.to_str(v).map(|s| s.to_string()).unwrap_or_else(|_| "[objeto]".into()) }
     }
     pub fn to_object(&mut self, v: &Value) -> Res<Oid> {
         match v {
             Value::Obj(o) => Ok(*o),
             Value::Undef | Value::Null => self.type_err(&format!("não dá para ler propriedades de {}", type_name(v))),
-            _ => { let p = match v { Value::Str(_) => self.protos.string, Value::Num(_) => self.protos.number, Value::Bool(_) => self.protos.boolean, _ => self.protos.symbol }; self.new_obj_proto(p, Kind::Prim(v.clone()), "Object") }
+            _ => { let p = match v { Value::Str(_) => self.protos.string, Value::Num(_) => self.protos.number, Value::Bool(_) => self.protos.boolean, Value::Big(_) => self.protos.bigint, _ => self.protos.symbol }; self.new_obj_proto(p, Kind::Prim(v.clone()), "Object") }
         }
     }
     pub fn key_of(&mut self, v: &Value) -> Res<Rc<str>> {
@@ -338,20 +444,29 @@ impl Rt {
     pub fn is_array(&self, v: &Value) -> bool { match v { Value::Obj(o) => match &self.obj(*o).kind { Kind::Array(_) => true, Kind::Proxy(t, _) => self.is_array(t), _ => false }, _ => false } }
 
     pub fn loose_eq(&mut self, a: &Value, b: &Value) -> Res<bool> {
+        // C31: BigInt com Number, texto e booleano compara o valor matemático
+        match (a, b) {
+            (Value::Big(x), Value::Big(y)) => return Ok(x == y),
+            (Value::Big(x), Value::Num(n)) | (Value::Num(n), Value::Big(x)) => return Ok(x.cmp_f64(*n) == Some(core::cmp::Ordering::Equal)),
+            (Value::Big(x), Value::Str(t)) | (Value::Str(t), Value::Big(x)) => return Ok(crate::bigint::BigInt::from_js_str(t).is_some_and(|y| **x == y)),
+            (Value::Big(_), Value::Bool(t)) => return self.loose_eq(a, &Value::Num(if *t { 1.0 } else { 0.0 })),
+            (Value::Bool(t), Value::Big(_)) => return self.loose_eq(&Value::Num(if *t { 1.0 } else { 0.0 }), b),
+            _ => {}
+        }
         Ok(match (a, b) {
             (Value::Undef | Value::Null, Value::Undef | Value::Null) => true,
             (Value::Undef | Value::Null, _) | (_, Value::Undef | Value::Null) => false,
             (Value::Num(_), Value::Str(_)) | (Value::Str(_), Value::Num(_)) | (Value::Bool(_), _) | (_, Value::Bool(_)) => {
                 if matches!((a, b), (Value::Bool(_), Value::Bool(_))) { return Ok(a == b); }
                 if matches!(a, Value::Obj(_)) || matches!(b, Value::Obj(_)) {
-                    let (x, y) = (self.to_primitive(a, false)?, self.to_primitive(b, false)?);
+                    let (x, y) = (self.to_prim(a, HINT_DEFAULT)?, self.to_prim(b, HINT_DEFAULT)?);
                     return self.loose_eq(&x, &y);
                 }
                 self.to_number(a)? == self.to_number(b)?
             }
             (Value::Obj(_), Value::Obj(_)) => a == b,
-            (Value::Obj(_), _) => { let x = self.to_primitive(a, false)?; self.loose_eq(&x, b)? }
-            (_, Value::Obj(_)) => { let y = self.to_primitive(b, false)?; self.loose_eq(a, &y)? }
+            (Value::Obj(_), _) => { let x = self.to_prim(a, HINT_DEFAULT)?; self.loose_eq(&x, b)? }
+            (_, Value::Obj(_)) => { let y = self.to_prim(b, HINT_DEFAULT)?; self.loose_eq(a, &y)? }
             _ => a == b,
         })
     }
@@ -359,7 +474,7 @@ impl Rt {
     // ───────────── propriedades ─────────────
 
     /// Acha a propriedade seguindo os protótipos: (objeto onde está, valor).
-    fn lookup(&self, mut o: Oid, k: &str) -> Option<(Oid, PVal)> {
+    pub(crate) fn lookup(&self, mut o: Oid, k: &str) -> Option<(Oid, PVal)> {
         for _ in 0..1000 {
             let ob = self.obj(o);
             if let Some(s) = ob.props.get(k) { return Some((o, s.val.clone())); }
@@ -379,7 +494,8 @@ impl Rt {
             }
             Value::Num(_) => match self.protos.number { Some(p) => p, None => return Ok(Value::Undef) },
             Value::Bool(_) => match self.protos.boolean { Some(p) => p, None => return Ok(Value::Undef) },
-            Value::Sym(s) => { if k == "description" { return Ok(Value::str(s.split('\0').nth(1).unwrap_or(""))); } match self.protos.symbol { Some(p) => p, None => return Ok(Value::Undef) } }
+            Value::Big(_) => match self.protos.bigint { Some(p) => p, None => return Ok(Value::Undef) },
+            Value::Sym(s) => { if k == "description" { return Ok(sym_description(s).map(Value::str).unwrap_or(Value::Undef)); } match self.protos.symbol { Some(p) => p, None => return Ok(Value::Undef) } }
             Value::Undef | Value::Null => return self.type_err(&format!("não dá para ler '{}' de {}", k, type_name(v))),
             Value::Obj(o) => *o,
         };
@@ -391,11 +507,20 @@ impl Rt {
             }
             Kind::Array(a) => {
                 if k == "length" { return Ok(Value::Num(a.len() as f64)); }
-                if let Some(i) = array_index(k) { if let Some(x) = a.get(i) { return Ok(x.clone()); } }
+                if let Some(i) = array_index(k) { if let Some(x) = a.get(i) { if !x.is_hole() { return Ok(x.clone()); } } }
             }
             Kind::Prim(Value::Str(s)) if k == "length" => return Ok(Value::Num(s.encode_utf16().count() as f64)),
+            // C31: índice de array tipado nunca vai ao protótipo
+            Kind::Typed(tv) => if let Some(i) = crate::typed::numeric_key(k) { return Ok(i.and_then(|i| tv.get(i)).unwrap_or(Value::Undef)); },
             Kind::Node(n) => { let n = *n; if let Some(r) = crate::dom::node_get(self, n, k) { return r; } }
-            Kind::Closure(f, ..) if k == "prototype" && !f.arrow && self.obj(o).props.get("prototype").is_none() => {
+            Kind::Closure(f, ..) if k == "prototype" && !f.arrow && self.obj(o).props.get("prototype").is_none() && !(f.is_async && !f.generator) => {
+                // C29: o `prototype` de uma função geradora é o protótipo dos objetos geradores dela (sem `constructor`)
+                if f.generator {
+                    let gp = if f.is_async { self.protos.async_generator } else { self.protos.generator };
+                    let p = self.new_obj_proto(gp, Kind::Plain, "Object")?;
+                    self.define(o, "prototype", Value::Obj(p), false);
+                    return Ok(Value::Obj(p));
+                }
                 let p = self.new_object()?;
                 self.define(p, "constructor", Value::Obj(o), false);
                 self.define(o, "prototype", Value::Obj(p), false);
@@ -420,17 +545,20 @@ impl Rt {
         if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
             return match self.trap(&h, "set")? { Some(f) => { self.call(&f, h, &[t, Self::key_value(k), val, v.clone()])?; Ok(()) } None => self.put(&t, k, val) };
         }
+        if let Kind::Typed(tv) = &self.obj(o).kind {
+            if let Some(i) = crate::typed::numeric_key(k) { let tv = tv.clone(); return self.typed_store(&tv, i, &val); }
+        }
         match &mut self.obj_mut(o).kind {
             Kind::Array(a) => {
                 if k == "length" {
                     let n = match &val { Value::Num(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 4.3e9 => *n as usize, _ => return self.range_err("tamanho de array inválido") };
                     if n > 50_000_000 { return Err(Ctl::Abort("array grande demais".into())); }
-                    a.resize(n, Value::Undef);
+                    a.resize(n, Value::hole());
                     return Ok(());
                 }
                 if let Some(i) = array_index(k) {
                     if i < a.len() { a[i] = val; return Ok(()); }
-                    if i < a.len() + 1_000_000 { a.resize(i, Value::Undef); a.push(val); return Ok(()); }
+                    if i < a.len() + 1_000_000 { a.resize(i, Value::hole()); a.push(val); return Ok(()); }
                 }
             }
             Kind::Node(n) => { let n = *n; if let Some(r) = crate::dom::node_set(self, n, k, &val) { return r; } }
@@ -451,22 +579,53 @@ impl Rt {
         Ok(())
     }
 
-    pub fn has_property(&mut self, o: Oid, k: &str) -> bool {
-        if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
-            return match self.trap(&h, "has") { Ok(Some(f)) => self.call(&f, h, &[t, Self::key_value(k)]).is_ok_and(|r| r.truthy()), _ => match t { Value::Obj(to) => self.has_property(to, k), _ => false } };
+    pub fn has_property(&mut self, o: Oid, k: &str) -> bool { self.has_prop(o, k).unwrap_or(false) }
+    /// C29: `k in o` (o erro de uma armadilha `has` chega a quem perguntou).
+    /// C31: grava num array tipado (converte primeiro, mesmo fora dos limites, como manda a especificação).
+    pub fn typed_store(&mut self, tv: &crate::typed::View, i: Option<usize>, val: &Value) -> Res<()> {
+        let v = if tv.ty.is_big() { Value::Big(self.to_bigint(val)?) } else { Value::Num(match val { Value::Num(n) => *n, _ => self.to_number(val)? }) };
+        if let Some(i) = i { tv.set_raw(i, &v); }
+        Ok(())
+    }
+    /// C31: ToBigInt.
+    pub fn to_bigint(&mut self, v: &Value) -> Res<Rc<crate::bigint::BigInt>> {
+        use crate::bigint::BigInt;
+        let p = self.to_prim(v, HINT_NUMBER)?;
+        match p {
+            Value::Big(b) => Ok(b),
+            Value::Bool(t) => Ok(Rc::new(BigInt::from_u64(t as u64))),
+            Value::Str(s) => match BigInt::from_js_str(&s) { Some(b) => Ok(Rc::new(b)), None => { let e = self.protos.syntax_error; self.throw(e, &format!("não dá para converter \"{s}\" em BigInt")) } },
+            Value::Num(_) => self.type_err("não dá para converter um Number em BigInt aqui (use BigInt(x))"),
+            _ => self.type_err("não dá para converter isso em BigInt"),
         }
+    }
+
+    pub fn has_prop(&mut self, o: Oid, k: &str) -> Res<bool> {
+        if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
+            return match self.trap(&h, "has")? { Some(f) => Ok(self.call(&f, h, &[t, Self::key_value(k)])?.truthy()), None => match t { Value::Obj(to) => self.has_prop(to, k), _ => Ok(false) } };
+        }
+        Ok(self.has_own_or_proto(o, k))
+    }
+    fn has_own_or_proto(&mut self, o: Oid, k: &str) -> bool {
         match &self.obj(o).kind {
-            Kind::Array(a) => { if k == "length" { return true; } if let Some(i) = array_index(k) { if i < a.len() { return true; } } }
+            Kind::Array(a) => { if k == "length" { return true; } if let Some(i) = array_index(k) { if i < a.len() && !a[i].is_hole() { return true; } } }
+            Kind::Typed(tv) => if let Some(i) = crate::typed::numeric_key(k) { return i.is_some_and(|i| i < tv.len && tv.alive()); },
             Kind::Node(n) => { let n = *n; if crate::dom::node_get(self, n, k).is_some() { return true; } }
             _ => {}
         }
         self.lookup(o, k).is_some()
     }
-    pub fn delete(&mut self, o: Oid, k: &str) -> bool {
+    pub fn delete(&mut self, o: Oid, k: &str) -> bool { self.delete_prop(o, k).unwrap_or(false) }
+    /// C29: `delete o[k]` (o erro de uma armadilha `deleteProperty` chega a quem apagou).
+    pub fn delete_prop(&mut self, o: Oid, k: &str) -> Res<bool> {
         if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
-            return match self.trap(&h, "deleteProperty") { Ok(Some(f)) => self.call(&f, h, &[t, Self::key_value(k)]).is_ok_and(|r| r.truthy()), _ => match t { Value::Obj(to) => self.delete(to, k), _ => false } };
+            return match self.trap(&h, "deleteProperty")? { Some(f) => Ok(self.call(&f, h, &[t, Self::key_value(k)])?.truthy()), None => match t { Value::Obj(to) => self.delete_prop(to, k), _ => Ok(false) } };
         }
-        if let Kind::Array(a) = &mut self.obj_mut(o).kind { if let Some(i) = array_index(k) { if i < a.len() { a[i] = Value::Undef; return true; } } }
+        Ok(self.delete_own(o, k))
+    }
+    fn delete_own(&mut self, o: Oid, k: &str) -> bool {
+        if let Kind::Array(a) = &mut self.obj_mut(o).kind { if let Some(i) = array_index(k) { if i < a.len() { a[i] = Value::hole(); return true; } } }
+        if let Kind::Typed(tv) = &self.obj(o).kind { if let Some(i) = crate::typed::numeric_key(k) { return !i.is_some_and(|i| i < tv.len); } }
         let ob = self.obj_mut(o);
         if let Some(s) = ob.props.get(k) { if !s.configurable { return false; } }
         ob.props.remove(k);
@@ -477,9 +636,22 @@ impl Rt {
     pub fn keys(&mut self, o: Oid, only_enum: bool) -> Vec<Rc<str>> {
         if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
             if let Ok(Some(trap)) = self.trap(&h, "ownKeys") {
-                let Ok(r) = self.call(&trap, h, &[t]) else { return Vec::new() };
+                let Ok(r) = self.call(&trap, h.clone(), &[t.clone()]) else { return Vec::new() };
                 let list = self.iterate(&r).unwrap_or_default();
-                return list.iter().filter_map(|k| self.key_of(k).ok()).collect();
+                let all: Vec<Rc<str>> = list.iter().filter_map(|k| self.key_of(k).ok()).collect();
+                if !only_enum { return all; }
+                // Object.keys(proxy): só as enumeráveis (pela armadilha getOwnPropertyDescriptor, ou no alvo)
+                let gopd = self.trap(&h, "getOwnPropertyDescriptor").ok().flatten();
+                let mut out = Vec::new();
+                for k in all {
+                    if k.starts_with('\0') { continue; }
+                    let en = match &gopd {
+                        Some(f) => match self.call(f, h.clone(), &[t.clone(), Self::key_value(&k)]) { Ok(d @ Value::Obj(_)) => self.get(&d, "enumerable").map(|e| e.truthy()).unwrap_or(false), _ => false },
+                        None => match &t { Value::Obj(to) => { let to = *to; match self.obj(to).props.get(&k).map(|s| s.enumerable) { Some(e) => e, None => matches!(&self.obj(to).kind, Kind::Array(_)) || self.has_property(to, &k) } } _ => false },
+                    };
+                    if en { out.push(k); }
+                }
+                return out;
             }
             return match t { Value::Obj(to) => self.keys(to, only_enum), _ => Vec::new() };
         }
@@ -487,9 +659,50 @@ impl Rt {
     }
     /// Armadilha `nome` do manipulador de um Proxy (se for função).
     pub fn trap(&mut self, h: &Value, name: &str) -> Res<Option<Value>> {
+        if h.is_nullish() { return self.type_err("o Proxy foi revogado"); }
         let f = self.get(h, name)?;
         Ok(if self.is_callable(&f) { Some(f) } else { None })
     }
+    /// C29: `Object.getPrototypeOf` (armadilha `getPrototypeOf` de um Proxy).
+    pub fn proto_of(&mut self, o: Oid) -> Res<Option<Oid>> {
+        if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
+            return match self.trap(&h, "getPrototypeOf")? {
+                Some(f) => match self.call(&f, h, &[t])? { Value::Obj(p) => Ok(Some(p)), Value::Null => Ok(None), _ => self.type_err("getPrototypeOf do Proxy precisa devolver objeto ou null") },
+                None => match t { Value::Obj(to) => self.proto_of(to), _ => Ok(None) },
+            };
+        }
+        Ok(self.obj(o).proto)
+    }
+    /// C29: `Object.setPrototypeOf` → conseguiu (objeto não extensível ou ciclo: não).
+    pub fn set_proto(&mut self, o: Oid, p: Option<Oid>) -> Res<bool> {
+        if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
+            return match self.trap(&h, "setPrototypeOf")? {
+                Some(f) => Ok(self.call(&f, h, &[t, p.map(Value::Obj).unwrap_or(Value::Null)])?.truthy()),
+                None => match t { Value::Obj(to) => self.set_proto(to, p), _ => Ok(false) },
+            };
+        }
+        if self.obj(o).proto == p { return Ok(true); }
+        if !self.obj(o).extensible { return Ok(false); }
+        let mut q = p;
+        for _ in 0..10_000 { match q { Some(x) if x == o => return Ok(false), Some(x) => q = self.obj(x).proto, None => break } }
+        self.obj_mut(o).proto = p;
+        Ok(true)
+    }
+    /// C29: `Object.isExtensible` / `Object.preventExtensions` (armadilhas do Proxy).
+    pub fn is_extensible(&mut self, o: Oid) -> Res<bool> {
+        if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
+            return match self.trap(&h, "isExtensible")? { Some(f) => Ok(self.call(&f, h, &[t])?.truthy()), None => match t { Value::Obj(to) => self.is_extensible(to), _ => Ok(false) } };
+        }
+        Ok(self.obj(o).extensible)
+    }
+    pub fn prevent_extensions(&mut self, o: Oid) -> Res<bool> {
+        if let Kind::Proxy(t, h) = self.obj(o).kind.clone() {
+            return match self.trap(&h, "preventExtensions")? { Some(f) => Ok(self.call(&f, h, &[t])?.truthy()), None => match t { Value::Obj(to) => self.prevent_extensions(to), _ => Ok(false) } };
+        }
+        self.obj_mut(o).extensible = false;
+        Ok(true)
+    }
+
     /// Chave de propriedade como valor JS (símbolos voltam a ser `Symbol`).
     pub fn key_value(k: &str) -> Value { if k.starts_with('\0') && k[1..].contains('\0') { Value::Sym(Rc::from(k)) } else { Value::str(k) } }
 
@@ -497,7 +710,8 @@ impl Rt {
         let ob = self.obj(o);
         let mut v: Vec<Rc<str>> = Vec::new();
         match &ob.kind {
-            Kind::Array(a) => for (i, _) in a.iter().enumerate() { v.push(Rc::from(format!("{i}").as_str())); },
+            Kind::Array(a) => for (i, x) in a.iter().enumerate() { if !x.is_hole() { v.push(Rc::from(format!("{i}").as_str())); } },
+            Kind::Typed(tv) => if tv.alive() { for i in 0..tv.len { v.push(Rc::from(format!("{i}").as_str())); } },
             Kind::Prim(Value::Str(s)) => for i in 0..s.encode_utf16().count() { v.push(Rc::from(format!("{i}").as_str())); },
             _ => {}
         }
@@ -528,6 +742,27 @@ impl Rt {
     }
 
     fn call_inner(&mut self, fo: Oid, this: Value, args: &[Value], new_target: Value) -> Res {
+        // C29: gerador e função async: corrotina no bytecode (para no `yield`/`await` e volta depois)
+        if let Kind::Closure(func, scope, _, class, _) = &self.obj(fo).kind {
+            if func.generator || func.is_async {
+                let (func, scope, has_class) = (func.clone(), scope.clone(), class.is_some());
+                if let Some(r) = crate::vm::coro::call(self, fo, &func, scope, this.clone(), args, new_target.clone(), has_class) { return r; }
+            }
+        }
+        // C28: closure já traduzida, sem classe nem gerador: direto para o bytecode (sem copiar o `Kind`)
+        if self.vm {
+            if let Kind::Closure(func, scope, _, None, _) = &self.obj(fo).kind {
+                if !func.generator && !func.is_async {
+                    if let Some(Some(code)) = func.bc.get() {
+                        let (code, scope, arrow, is_async) = (code.clone(), scope.clone(), func.arrow, func.is_async);
+                        let this = if arrow { Value::Undef } else if this.is_nullish() && !func.strict { Value::Obj(self.global) } else { this };
+                        let fr = crate::vm::run::Frame { callee: fo, this, args, new_target, arrow, coro: false };
+                        let r = crate::vm::run::run(self, &code, scope, &fr);
+                        return if is_async { self.async_result(r) } else { r };
+                    }
+                }
+            }
+        }
         match self.obj(fo).kind.clone() {
             Kind::Native(f, data) => f(self, this, args, &data),
             Kind::Proxy(t, h) => match self.trap(&h, "apply")? {
@@ -542,7 +777,16 @@ impl Rt {
             Kind::Closure(func, scope, home, class, _) => {
                 if func.generator { return self.type_err("geradores (function*) ainda não são suportados"); }
                 if class.is_some() && new_target.is_nullish() { return self.type_err("construtor de classe precisa de 'new'"); }
-                let this = if func.arrow { None } else if this.is_nullish() && class.is_none() { Some(Value::Obj(self.global)) } else { Some(this) };
+                let this = if func.arrow { None } else if this.is_nullish() && class.is_none() && !func.strict { Some(Value::Obj(self.global)) } else { Some(this) };
+                // C28 (N3a): função traduzida roda no bytecode (a tradução vem na hora em que vale a pena)
+                if self.vm && (self.vm_eager || crate::vm::hot(&func)) {
+                    if let Some(code) = crate::vm::code_of(&func) {
+                        let fr = crate::vm::run::Frame { callee: fo, this: this.unwrap_or(Value::Undef), args, new_target, arrow: func.arrow, coro: false };
+                        let r = crate::vm::run::run(self, &code, scope, &fr);
+                        if func.is_async { return self.async_result(r); }
+                        return r;
+                    }
+                }
                 let sc = Rc::new(Scope { vars: RefCell::new(Vec::new()), parent: Some(scope), this: RefCell::new(this), func: Some(fo), new_target, global: false });
                 let _ = home;
                 let r = self.run_function(&func, &sc, args);
@@ -609,6 +853,7 @@ impl Rt {
                 },
                 Kind::Closure(func, _, _, class, _) => {
                     if func.arrow || (func.name.is_none() && false) { return self.type_err("setas não são construtores"); }
+                    if func.generator || func.is_async { return self.type_err("geradores e funções async não são construtores"); }
                     let derived = func.derived || class.as_ref().is_some_and(|c| c.extends.is_some());
                     let proto = match self.get(&nt, "prototype")? { Value::Obj(p) => Some(p), _ => self.protos.object };
                     let obj = Value::Obj(self.new_obj_proto(proto, Kind::Plain, "Object")?);
@@ -649,9 +894,12 @@ impl Rt {
                     if let Some(x) = c.vars.borrow().iter().find(|x| &*x.0 == n) { return Ok(x.1.clone()); }
                 } else {
                     if fl & F_TDZ != 0 { return self.ref_err(&format!("'{n}' usada antes de ser declarada")); }
+                    if fl & F_IMPORT != 0 { return crate::module::read_import(self, &v); }
                     return Ok(v);
                 }
             }
+            // C31: o escopo de um módulo marca `global` (os nomes dele são fixos) mas tem o global de verdade por cima
+            if c.global && c.parent.is_some() { s = c.parent.clone(); continue; }
             if c.global {
                 let g = self.global;
                 if self.has_property(g, n) { return self.get(&Value::Obj(g), n); }
@@ -663,7 +911,7 @@ impl Rt {
         self.ref_err(&format!("{n} não está definido"))
     }
 
-    fn assign_var(&mut self, n: &Name, v: Value, sc: &Rc<Scope>) -> Res<()> {
+    pub(crate) fn assign_var(&mut self, n: &Name, v: Value, sc: &Rc<Scope>) -> Res<()> {
         let mut s = Some(sc.clone());
         while let Some(c) = s {
             let with = c.vars.borrow().iter().find(|x| &*x.0 == WITH).map(|x| x.1.clone());
@@ -671,13 +919,14 @@ impl Rt {
             {
                 let mut vs = c.vars.borrow_mut();
                 if let Some(x) = vs.iter_mut().find(|x| x.0 == *n) {
+                    if x.2 & F_IMPORT != 0 { drop(vs); return self.type_err(&format!("'{n}' foi importada: não dá para mudar")); }
                     if x.2 & F_TDZ != 0 { drop(vs); return self.ref_err(&format!("'{n}' usada antes de ser declarada")); }
                     if x.2 & F_CONST != 0 { drop(vs); return self.type_err(&format!("'{n}' é constante")); }
                     x.1 = v;
                     return Ok(());
                 }
             }
-            if c.global { let g = Value::Obj(self.global); return self.put(&g, n, v); }
+            if c.global && c.parent.is_none() { let g = Value::Obj(self.global); return self.put(&g, n, v); }
             s = c.parent.clone();
         }
         Ok(())
@@ -696,7 +945,7 @@ impl Rt {
         match kind {
             VarKind::Var => {
                 let vs = Self::var_scope(sc);
-                if vs.global {
+                if vs.global && vs.parent.is_none() {
                     let g = self.global;
                     match v { Some(v) => self.obj_mut(g).props.set(n.clone(), PVal::Data(v), true), None => if !self.has_property(g, n) { self.obj_mut(g).props.set(n.clone(), PVal::Data(Value::Undef), true) } }
                 } else {
@@ -733,7 +982,7 @@ impl Rt {
                 Ok(())
             }
             Pat::Arr(items, rest) => {
-                let all = self.iterate(&v)?;
+                let all = self.iter_take(&v, items.len(), rest.is_some())?;
                 for (i, it) in items.iter().enumerate() {
                     let Some((pat, d)) = it else { continue };
                     let mut x = all.get(i).cloned().unwrap_or(Value::Undef);
@@ -751,16 +1000,24 @@ impl Rt {
         if function_level { let mut names = Vec::new(); collect_vars(body, &mut names); for n in names { let _ = self.declare_var(&n, None, sc, VarKind::Var); } }
         for s in body {
             match s {
-                Stmt::Func(f) => { if let Some(n) = &f.name { let fv = self.make_closure(f, sc, None); if sc.global { let g = self.global; self.obj_mut(g).props.set(n.clone(), PVal::Data(fv), true); } else { sc.declare(n, fv, 0); } } }
+                Stmt::Func(f) => { if let Some(n) = &f.name { let fv = self.make_closure(f, sc, None); if sc.global && sc.parent.is_none() { let g = self.global; self.obj_mut(g).props.set(n.clone(), PVal::Data(fv), true); } else { sc.declare(n, fv, 0); } } }
                 Stmt::Var(VarKind::Let | VarKind::Const, d) => for (p, _) in d { let mut ns = Vec::new(); pat_names(p, &mut ns); for n in ns { sc.declare(&n, Value::Undef, F_TDZ); } },
                 Stmt::Class(c) => if let Some(n) = &c.name { sc.declare(n, Value::Undef, F_TDZ); },
+                Stmt::Export(ExportDecl::Decl(s) | ExportDecl::DefaultDecl(s)) => self.hoist(core::slice::from_ref(&**s), sc, false),
+                Stmt::Export(ExportDecl::Default(_)) => sc.declare(&Rc::from("*default*"), Value::Undef, F_TDZ),
                 _ => {}
             }
         }
     }
 
     pub fn make_closure(&mut self, f: &Rc<Func>, sc: &Rc<Scope>, home: Option<Oid>) -> Value {
-        let p = if f.is_async { self.protos.async_function.or(self.protos.function) } else { self.protos.function };
+        f.tree_made.set(true);
+        self.make_closure_raw(f, sc, home)
+    }
+    /// C28: closure criada pelo bytecode (não marca a função como criada pela árvore).
+    pub fn make_closure_raw(&mut self, f: &Rc<Func>, sc: &Rc<Scope>, home: Option<Oid>) -> Value {
+        let p = if f.generator { if f.is_async { self.protos.async_generator_function } else { self.protos.generator_function }.or(self.protos.function) }
+            else if f.is_async { self.protos.async_function.or(self.protos.function) } else { self.protos.function };
         let o = self.alloc(Obj { proto: p, props: Props::default(), kind: Kind::Closure(f.clone(), sc.clone(), home, None, None), extensible: true, class: "Function" });
         if let Some(n) = &f.name { self.define(o, "name", Value::Str(n.clone()), false); }
         self.define(o, "length", Value::Num(f.params.iter().take_while(|p| p.1.is_none()).count() as f64), false);
@@ -803,7 +1060,17 @@ impl Rt {
             Stmt::Return(e) => { let v = match e { Some(e) => self.eval(e, sc)?, None => Value::Undef }; return Err(Ctl::Return(v)); }
             Stmt::If(c, t, e) => { if self.eval(c, sc)?.truthy() { self.exec(t, sc)?; } else if let Some(e) = e { self.exec(e, sc)?; } }
             Stmt::Block(b) => self.block(b, sc)?,
-            Stmt::Empty => {}
+            Stmt::Empty | Stmt::Import(..) => {}
+            Stmt::Export(d) => match d {
+                ExportDecl::Decl(s) | ExportDecl::DefaultDecl(s) => self.exec(s, sc)?,
+                ExportDecl::Default(e) => {
+                    let v = self.eval(e, sc)?;
+                    // `export default function () {}` em expressão e setas anônimas: o nome é "default"
+                    if let (Expr::Function(f), Value::Obj(o)) = (e, &v) { if f.name.is_none() { self.define(*o, "name", Value::str("default"), false); } }
+                    sc.declare(&Rc::from("*default*"), v, 0);
+                }
+                ExportDecl::Named(..) | ExportDecl::All(..) => {}
+            },
             Stmt::Throw(e) => { let v = self.eval(e, sc)?; return Err(Ctl::Throw(v)); }
             Stmt::With(o, body) => {
                 let v = self.eval(o, sc)?;
@@ -908,22 +1175,9 @@ impl Rt {
 
     #[allow(clippy::too_many_arguments)]
     fn exec_for_in(&mut self, kind: Option<VarKind>, pat: &Pat, of: bool, obj: &Expr, body: &Stmt, sc: &Rc<Scope>, label: Option<&Name>) -> Res<()> {
+        if of { return self.exec_for_of(kind, pat, obj, body, sc, label); }
         let v = self.eval(obj, sc)?;
-        let items: Vec<Value> = if of { self.iterate(&v)? } else {
-            if v.is_nullish() { return Ok(()); }
-            let mut keys = Vec::new();
-            let mut o = Some(self.to_object(&v)?);
-            let mut seen: Vec<Rc<str>> = Vec::new();
-            while let Some(x) = o {
-                for k in self.keys(x, false) {
-                    let enumerable = self.obj(x).props.get(&k).map_or(true, |s| s.enumerable);
-                    if !seen.contains(&k) { seen.push(k.clone()); if enumerable { keys.push(Value::Str(k)); } }
-                }
-                o = self.obj(x).proto;
-                if o == self.protos.object || o == self.protos.array || o == self.protos.function { break; }
-            }
-            keys
-        };
+        let items: Vec<Value> = self.for_in_keys(&v)?;
         for it in items {
             let s = if kind.is_some_and(|k| k != VarKind::Var) { Scope::new(Some(sc.clone())) } else { sc.clone() };
             self.bind(pat, it, &s, kind)?;
@@ -932,14 +1186,94 @@ impl Rt {
         Ok(())
     }
 
+    /// C29: for…of preguiçoso na árvore (o mesmo do bytecode): fecha o iterador ao sair antes do fim. `for await`
+    /// (função async que roda na árvore) espera cada passo como o `await` daqui (esvaziando as microtarefas).
+    fn exec_for_of(&mut self, kind: Option<VarKind>, pat: &Pat, obj: &Expr, body: &Stmt, sc: &Rc<Scope>, label: Option<&Name>) -> Res<()> {
+        let (obj, asy) = match obj { Expr::Unary("@await", x) => (&**x, true), _ => (obj, false) };
+        let v = self.eval(obj, sc)?;
+        let (it, next) = if asy { crate::vm::coro::get_iter(self, &v, true)? } else { crate::vm::coro::iter_init(self, &v)? };
+        let mut idx = 0usize;
+        loop {
+            let item = if asy {
+                let r = self.call(&next, it.clone(), &[])?;
+                let r = crate::builtins::await_value(self, r)?;
+                if !matches!(r, Value::Obj(_)) { return self.type_err("o resultado do iterador não é um objeto"); }
+                if self.get(&r, "done")?.truthy() { break; }
+                self.get(&r, "value")?
+            } else if matches!(next, Value::Undef) {
+                let x = match &it { Value::Obj(o) => match &self.obj(*o).kind { Kind::Array(a) => a.get(idx).cloned().map(Value::unhole), _ => None }, _ => None };
+                idx += 1;
+                match x { Some(x) => x, None => break }
+            } else {
+                self.tick()?;
+                match crate::vm::coro::iter_step(self, &it, &next)? { Some(x) => x, None => break }
+            };
+            let s = if kind.is_some_and(|k| k != VarKind::Var) { Scope::new(Some(sc.clone())) } else { sc.clone() };
+            let r = match self.bind(pat, item, &s, kind) { Ok(()) => self.exec(body, &s), Err(e) => Err(e) };
+            let r = Self::loop_ctl(r, label);
+            let close = |rt: &mut Rt, thrown: bool| -> Res<()> {
+                if asy {
+                    let f = match rt.get(&it, "return") { Ok(f) => f, Err(e) => return if thrown { Ok(()) } else { Err(e) } };
+                    if f.is_nullish() { return Ok(()); }
+                    let r = rt.call(&f, it.clone(), &[]).and_then(|r| crate::builtins::await_value(rt, r));
+                    if thrown { Ok(()) } else { r.map(|_| ()) }
+                } else if matches!(next, Value::Undef) { Ok(()) } else { crate::vm::coro::iter_close(rt, &it, thrown) }
+            };
+            match r {
+                Ok(true) => {}
+                Ok(false) => { close(self, false)?; break; }
+                Err(Ctl::Abort(m)) => return Err(Ctl::Abort(m)),
+                Err(Ctl::Throw(e)) => { close(self, true)?; return Err(Ctl::Throw(e)); }
+                Err(e) => { close(self, false)?; return Err(e); }
+            }
+        }
+        Ok(())
+    }
+
+    /// Chaves de `for (k in v)`: as enumeráveis do objeto e dos protótipos (sem os nativos).
+    pub fn for_in_keys(&mut self, v: &Value) -> Res<Vec<Value>> {
+        if v.is_nullish() { return Ok(Vec::new()); }
+        let mut keys = Vec::new();
+        let mut o = Some(self.to_object(v)?);
+        let mut seen: Vec<Rc<str>> = Vec::new();
+        while let Some(x) = o {
+            for k in self.keys(x, false) {
+                let enumerable = self.obj(x).props.get(&k).map_or(true, |s| s.enumerable);
+                if !seen.contains(&k) { seen.push(k.clone()); if enumerable { keys.push(Value::Str(k)); } }
+            }
+            o = self.obj(x).proto;
+            if o == self.protos.object || o == self.protos.array || o == self.protos.function { break; }
+        }
+        Ok(keys)
+    }
+
     /// Todos os valores de um iterável (arrays, strings, Map, Set, NodeList, `arguments` e objetos com
     /// `[Symbol.iterator]`).
+    /// C29: desestruturação de array: os primeiros `n` itens (com `all`, todos) e fecha o iterador que sobrou
+    /// (um gerador sem fim desestrutura sem travar).
+    pub fn iter_take(&mut self, v: &Value, n: usize, all: bool) -> Res<Vec<Value>> {
+        let (it, next) = crate::vm::coro::iter_init(self, v)?;
+        if matches!(next, Value::Undef) {
+            let a = match &it { Value::Obj(o) => match &self.obj(*o).kind { Kind::Array(a) => a.iter().map(|x| x.clone().unhole()).collect(), _ => Vec::new() }, _ => Vec::new() };
+            return Ok(if all { a } else { a.into_iter().take(n).collect() });
+        }
+        let mut out = Vec::new();
+        while all || out.len() < n {
+            self.tick()?;
+            match crate::vm::coro::iter_step(self, &it, &next)? { Some(x) => out.push(x), None => return Ok(out) }
+            if out.len() > 10_000_000 { return Err(Ctl::Abort("iterável sem fim".into())); }
+        }
+        crate::vm::coro::iter_close(self, &it, false)?;
+        Ok(out)
+    }
+
     pub fn iterate(&mut self, v: &Value) -> Res<Vec<Value>> {
         match v {
             Value::Str(s) => return Ok(s.chars().map(|c| Value::Str(Rc::from(c.to_string().as_str()))).collect()),
             Value::Obj(o) => {
                 match &self.obj(*o).kind {
-                    Kind::Array(a) => return Ok(a.clone()),
+                    Kind::Array(a) => return Ok(a.iter().map(|x| x.clone().unhole()).collect()),
+                    Kind::Typed(tv) => { let tv = tv.clone(); return Ok((0..tv.len).filter_map(|i| tv.get(i)).collect()); }
                     Kind::Set(s) => return Ok(s.clone()),
                     Kind::Map(m) => { let m = m.clone(); let mut out = Vec::new(); for (k, x) in m { out.push(self.new_array(vec![k, x])?); } return Ok(out); }
                     Kind::Iter(..) => {}
@@ -982,7 +1316,7 @@ impl Rt {
         Ok(v)
     }
 
-    fn this_of(&mut self, sc: &Rc<Scope>) -> Res<Value> {
+    pub(crate) fn this_of(&mut self, sc: &Rc<Scope>) -> Res<Value> {
         let mut s = Some(sc.clone());
         while let Some(c) = s {
             if c.func.is_some() || c.global {
@@ -996,7 +1330,7 @@ impl Rt {
         Ok(Value::Undef)
     }
     /// Função não-seta que contém este ponto (para `super` e `new.target`).
-    fn enclosing_func(&self, sc: &Rc<Scope>) -> Option<(Oid, Rc<Scope>)> {
+    pub(crate) fn enclosing_func(&self, sc: &Rc<Scope>) -> Option<(Oid, Rc<Scope>)> {
         let mut s = Some(sc.clone());
         while let Some(c) = s {
             if let Some(f) = c.func { if let Kind::Closure(func, ..) = &self.obj(f).kind { if !func.arrow { return Some((f, c.clone())); } } }
@@ -1009,6 +1343,9 @@ impl Rt {
         self.tick()?;
         Ok(match e {
             Expr::Num(n) => Value::Num(*n),
+            Expr::BigInt(d) => Value::Big(Rc::new(crate::bigint::BigInt::parse(d, 10).unwrap_or_default())),
+            Expr::ImportCall(x) => { let spec = self.eval(x, sc)?; return crate::module::dynamic_import(self, &spec, sc); }
+            Expr::ImportMeta => return crate::module::import_meta(self, sc),
             Expr::Str(s) => Value::Str(s.clone()),
             Expr::Bool(b) => Value::Bool(*b),
             Expr::Null => Value::Null,
@@ -1033,7 +1370,7 @@ impl Rt {
             Expr::Array(items) => {
                 let mut v = Vec::with_capacity(items.len());
                 for it in items {
-                    match it { None => v.push(Value::Undef), Some(Expr::Spread(x)) => { let x = self.eval(x, sc)?; v.extend(self.iterate(&x)?); } Some(x) => v.push(self.eval(x, sc)?) }
+                    match it { None => v.push(Value::hole()), Some(Expr::Spread(x)) => { let x = self.eval(x, sc)?; v.extend(self.iterate(&x)?); } Some(x) => v.push(self.eval(x, sc)?) }
                 }
                 self.new_array(v)?
             }
@@ -1054,10 +1391,12 @@ impl Rt {
             Expr::Unary(op, x) => self.eval_unary(op, x, sc)?,
             Expr::Update(prefix, d, x) => {
                 let old = self.eval(x, sc)?;
-                let n = self.to_number(&old)?;
-                let new = Value::Num(n + d);
+                let (oldn, new) = match self.to_numeric(&old)? {
+                    Value::Big(b) => { let one = crate::bigint::BigInt::from_i64(*d as i64); let nb = Value::Big(Rc::new(b.add(&one))); (Value::Big(b), nb) }
+                    v => { let n = self.to_number(&v)?; (Value::Num(n), Value::Num(n + d)) }
+                };
                 self.assign_to(x, new.clone(), sc)?;
-                if *prefix { new } else { Value::Num(n) }
+                if *prefix { new } else { oldn }
             }
             Expr::Binary(..) => {
                 // `a + b + c + …` é uma árvore funda para a esquerda: avalia pela espinha, sem recursão
@@ -1117,7 +1456,7 @@ impl Rt {
                 if *opt && base.is_nullish() { return Ok(None); }
                 let k = self.eval(i, sc)?;
                 if base.is_nullish() { let n = self.expr_name(o); let ks = self.to_string_lossy(&k); return self.type_err(&format!("não dá para ler '{ks}' de {} ({n})", type_name(&base))); }
-                if let (Value::Obj(ob), Value::Num(n)) = (&base, &k) { if let Kind::Array(a) = &self.obj(*ob).kind { if *n >= 0.0 && n.fract() == 0.0 { return Ok(Some((a.get(*n as usize).cloned().unwrap_or(Value::Undef), base.clone()))); } } }
+                if let (Value::Obj(ob), Value::Num(n)) = (&base, &k) { if let Kind::Array(a) = &self.obj(*ob).kind { if *n >= 0.0 && n.fract() == 0.0 { return Ok(Some((a.get(*n as usize).cloned().unwrap_or(Value::Undef).unhole(), base.clone()))); } } }
                 let key = self.key_of(&k)?;
                 let v = self.get(&base, &key)?;
                 Ok(Some((v, base)))
@@ -1142,7 +1481,7 @@ impl Rt {
         match f { Expr::Member(..) | Expr::Index(..) => Ok(self.chain(f, sc)?.unwrap_or((Value::Undef, Value::Undef))), _ => Ok((self.eval(f, sc)?, Value::Undef)) }
     }
 
-    fn super_get(&mut self, name: &str, sc: &Rc<Scope>) -> Res<Value> {
+    pub(crate) fn super_get(&mut self, name: &str, sc: &Rc<Scope>) -> Res<Value> {
         let Some((f, _)) = self.enclosing_func(sc) else { return self.type_err("'super' fora de um método") };
         let home = match &self.obj(f).kind { Kind::Closure(_, _, h, ..) => *h, _ => None };
         let Some(h) = home else { return self.type_err("'super' fora de um método") };
@@ -1151,7 +1490,7 @@ impl Rt {
         self.get_with_this(&Value::Obj(p), name, &this)
     }
 
-    fn super_call(&mut self, args: &[Value], sc: &Rc<Scope>) -> Res<Value> {
+    pub(crate) fn super_call(&mut self, args: &[Value], sc: &Rc<Scope>) -> Res<Value> {
         let Some((f, fscope)) = self.enclosing_func(sc) else { return self.type_err("super() fora de um construtor") };
         let Some(parent) = self.obj(f).proto else { return self.type_err("super() sem classe pai") };
         let nt = fscope.new_target.clone();
@@ -1217,7 +1556,7 @@ impl Rt {
             None => {
                 // construtor padrão: `constructor(...args) { super(...args) }` nas derivadas
                 let body = if derived { vec![Stmt::Expr(Expr::Call(Box::new(Expr::Super), vec![Expr::Spread(Box::new(Expr::Id(Rc::from("args"))))], false))] } else { Vec::new() };
-                Rc::new(Func { name: c.name.clone(), params: Vec::new(), rest: if derived { Some(Pat::Id(Rc::from("args"))) } else { None }, body, expr_body: None, arrow: false, is_async: false, generator: false, uses_args: false, derived })
+                Rc::new(Func { name: c.name.clone(), params: Vec::new(), rest: if derived { Some(Pat::Id(Rc::from("args"))) } else { None }, body, expr_body: None, arrow: false, is_async: false, generator: false, uses_args: false, derived, bc: Default::default(), lazy: Default::default(), fv: Default::default(), calls: Default::default(), tree_made: Default::default(), strict: false })
             }
         };
         let ctor = self.alloc(Obj { proto: ctor_parent, props: Props::default(), kind: Kind::Closure(ctor_func.clone(), cscope.clone(), Some(proto), Some(c.clone()), Some(cscope.clone())), extensible: true, class: "Function" });
@@ -1262,15 +1601,15 @@ impl Rt {
                 Value::str(self.typeof_(&v))
             }
             "delete" => match x {
-                Expr::Member(o, n, _) => { let b = self.eval(o, sc)?; match b { Value::Obj(ob) => Value::Bool(self.delete(ob, n)), _ => Value::Bool(true) } }
-                Expr::Index(o, i, _) => { let b = self.eval(o, sc)?; let k = self.eval(i, sc)?; let k = self.key_of(&k)?; match b { Value::Obj(ob) => Value::Bool(self.delete(ob, &k)), _ => Value::Bool(true) } }
+                Expr::Member(o, n, _) => { let b = self.eval(o, sc)?; match b { Value::Obj(ob) => Value::Bool(self.delete_prop(ob, n)?), _ => Value::Bool(true) } }
+                Expr::Index(o, i, _) => { let b = self.eval(o, sc)?; let k = self.eval(i, sc)?; let k = self.key_of(&k)?; match b { Value::Obj(ob) => Value::Bool(self.delete_prop(ob, &k)?), _ => Value::Bool(true) } }
                 _ => { self.eval(x, sc)?; Value::Bool(true) }
             },
             "void" => { self.eval(x, sc)?; Value::Undef }
             "!" => Value::Bool(!self.eval(x, sc)?.truthy()),
-            "-" => { let v = self.eval(x, sc)?; Value::Num(-self.to_number(&v)?) }
+            "-" => { let v = self.eval(x, sc)?; match self.to_numeric(&v)? { Value::Big(b) => Value::Big(Rc::new(b.neg())), n => Value::Num(-self.to_number(&n)?) } }
             "+" => { let v = self.eval(x, sc)?; Value::Num(self.to_number(&v)?) }
-            "~" => { let v = self.eval(x, sc)?; Value::Num(!to_int32(self.to_number(&v)?) as f64) }
+            "~" => { let v = self.eval(x, sc)?; match self.to_numeric(&v)? { Value::Big(b) => Value::Big(Rc::new(b.not())), n => Value::Num(!to_int32(self.to_number(&n)?) as f64) } }
             _ => Value::Undef,
         })
     }
@@ -1279,14 +1618,23 @@ impl Rt {
         Ok(match op {
             "+" => {
                 if let (Value::Num(a), Value::Num(b)) = (x, y) { return Ok(Value::Num(a + b)); }
-                let (a, b) = (self.to_primitive(x, false)?, self.to_primitive(y, false)?);
+                let (a, b) = (self.to_prim(x, HINT_DEFAULT)?, self.to_prim(y, HINT_DEFAULT)?);
                 if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) {
                     let (sa, sb) = (self.to_str(&a)?, self.to_str(&b)?);
                     if sa.len() + sb.len() > 64 << 20 { return Err(Ctl::Abort("texto grande demais".into())); }
                     let mut s = String::with_capacity(sa.len() + sb.len());
                     s.push_str(&sa); s.push_str(&sb);
                     Value::Str(Rc::from(s.as_str()))
-                } else { Value::Num(self.to_number(&a)? + self.to_number(&b)?) }
+                } else {
+                    let (na, nb) = (self.to_numeric(&a)?, self.to_numeric(&b)?);
+                    if matches!(na, Value::Big(_)) || matches!(nb, Value::Big(_)) { return self.big_op("+", &na, &nb); }
+                    Value::Num(self.to_number(&na)? + self.to_number(&nb)?)
+                }
+            }
+            "-" | "*" | "/" | "%" | "**" | "&" | "|" | "^" | "<<" | ">>" | ">>>" if matches!(x, Value::Big(_) | Value::Obj(_)) || matches!(y, Value::Big(_) | Value::Obj(_)) => {
+                let (a, b) = (self.to_numeric(x)?, self.to_numeric(y)?);
+                if matches!(a, Value::Big(_)) || matches!(b, Value::Big(_)) { return self.big_op(op, &a, &b); }
+                return self.binop(op, &a, &b);
             }
             "-" | "*" | "/" | "%" | "**" => {
                 let (a, b) = (self.to_number(x)?, self.to_number(y)?);
@@ -1302,6 +1650,19 @@ impl Rt {
                     let c = p.encode_utf16().cmp(q.encode_utf16());
                     return Ok(Value::Bool(match op { "<" => c.is_lt(), ">" => c.is_gt(), "<=" => c.is_le(), _ => c.is_ge() }));
                 }
+                // C31: BigInt compara com Number e com texto pelo valor
+                if matches!(a, Value::Big(_)) || matches!(b, Value::Big(_)) {
+                    use core::cmp::Ordering;
+                    let c: Option<Ordering> = match (&a, &b) {
+                        (Value::Big(p), Value::Big(q)) => Some(p.cmp(q)),
+                        (Value::Big(p), Value::Str(t)) => crate::bigint::BigInt::from_js_str(t).map(|q| p.cmp(&q)),
+                        (Value::Str(t), Value::Big(q)) => crate::bigint::BigInt::from_js_str(t).map(|p| p.cmp(q)),
+                        (Value::Big(p), other) => { let n = self.to_number(other)?; p.cmp_f64(n) }
+                        (other, Value::Big(q)) => { let n = self.to_number(other)?; q.cmp_f64(n).map(|o| o.reverse()) }
+                        _ => None,
+                    };
+                    return Ok(Value::Bool(match c { None => false, Some(c) => match op { "<" => c.is_lt(), ">" => c.is_gt(), "<=" => c.is_le(), _ => c.is_ge() } }));
+                }
                 let (p, q) = (self.to_number(&a)?, self.to_number(&b)?);
                 if p.is_nan() || q.is_nan() { return Ok(Value::Bool(false)); }
                 Value::Bool(match op { "<" => p < q, ">" => p > q, "<=" => p <= q, _ => p >= q })
@@ -1315,13 +1676,55 @@ impl Rt {
             "in" => {
                 let Value::Obj(o) = y else { return self.type_err("'in' precisa de um objeto à direita") };
                 let k = self.key_of(x)?;
-                Value::Bool(self.has_property(*o, &k))
+                Value::Bool(self.has_prop(*o, &k)?)
             }
             _ => return self.type_err("operador desconhecido"),
         })
     }
 
+    /// C31: aritmética de BigInt (os dois lados já numéricos; misturar com Number é erro).
+    pub fn big_op(&mut self, op: &str, a: &Value, b: &Value) -> Res<Value> {
+        use crate::bigint::BigInt;
+        let (Value::Big(x), Value::Big(y)) = (a, b) else { return self.type_err("não dá para misturar BigInt com outros tipos (converta antes)") };
+        let small = |rt: &mut Rt, y: &BigInt| -> Res<i64> { if y.bit_len() > 40 { return rt.range_err("BigInt grande demais para o deslocamento"); } Ok(if y.neg { -(y.to_f64() as i64).abs() } else { y.to_f64() as i64 }) };
+        let r = match op {
+            "+" => x.add(y), "-" => x.sub(y), "*" => x.mul(y),
+            "/" => match x.divrem(y) { Some((q, _)) => q, None => return self.range_err("divisão de BigInt por zero") },
+            "%" => match x.divrem(y) { Some((_, r)) => r, None => return self.range_err("divisão de BigInt por zero") },
+            "**" => {
+                if y.neg { return self.range_err("expoente negativo de BigInt"); }
+                if y.bit_len() > 32 || (x.bit_len() as u64) * (y.to_f64() as u64) > 1 << 24 { if x.bit_len() <= 1 { return Ok(Value::Big(Rc::new(if x.is_zero() { BigInt::zero() } else if x.neg && y.mag[0] & 1 == 1 { x.as_ref().clone() } else { BigInt::from_u64(1) }))); } return self.range_err("BigInt grande demais"); }
+                x.pow(y.to_f64() as u64)
+            }
+            "&" => x.and(y), "|" => x.or(y), "^" => x.xor(y),
+            "<<" => { let n = small(self, y)?; if n > 1 << 24 { return self.range_err("BigInt grande demais"); } x.shl(n) }
+            ">>" => { let n = small(self, y)?; if n < -(1 << 24) { return self.range_err("BigInt grande demais"); } x.shr(n) }
+            ">>>" => return self.type_err("BigInt não tem deslocamento sem sinal (>>>)"),
+            _ => return self.type_err("operador desconhecido"),
+        };
+        if r.bit_len() > 1 << 24 { return self.range_err("BigInt grande demais"); }
+        Ok(Value::Big(Rc::new(r)))
+    }
+
     pub fn instance_of(&mut self, x: &Value, f: &Value) -> Res<bool> {
+        // C31: `Symbol.hasInstance` (o de `Function.prototype` é o caminho comum logo abaixo)
+        if let Value::Obj(fo) = f {
+            let hk = self.wk.has_instance.clone();
+            if !hk.is_empty() {
+                if let Some((_, pv)) = self.lookup(*fo, &hk) {
+                    let h = match pv { PVal::Data(v) => v, PVal::Acc(Some(g), _) => self.call(&Value::Obj(g), f.clone(), &[])?, PVal::Acc(None, _) => Value::Undef };
+                    let ordinary = matches!((&h, self.wk.ordinary_has_instance), (Value::Obj(a), Some(b)) if *a == b);
+                    if !ordinary && !h.is_nullish() {
+                        if !self.is_callable(&h) { return self.type_err("Symbol.hasInstance não é uma função"); }
+                        let r = self.call(&h, f.clone(), &[x.clone()])?;
+                        return Ok(r.truthy());
+                    }
+                }
+            }
+        }
+        self.ordinary_instance_of(x, f)
+    }
+    pub fn ordinary_instance_of(&mut self, x: &Value, f: &Value) -> Res<bool> {
         if !self.is_callable(f) { return self.type_err("o lado direito de instanceof não é uma função"); }
         if let Value::Obj(fo) = f { if let Kind::Bound(t, ..) = &self.obj(*fo).kind { let t = t.clone(); return self.instance_of(x, &t); } }
         // interfaces do DOM por tipo de nó (`el instanceof HTMLInputElement`): o construtor diz quais tags valem
@@ -1336,7 +1739,7 @@ impl Rt {
         let p = self.get(f, "prototype")?;
         let Value::Obj(p) = p else { return Ok(false) };
         for _ in 0..1000 {
-            match self.obj(o).proto { Some(q) if q == p => return Ok(true), Some(q) => o = q, None => return Ok(false) }
+            match self.proto_of(o)? { Some(q) if q == p => return Ok(true), Some(q) => o = q, None => return Ok(false) }
         }
         Ok(false)
     }
@@ -1409,11 +1812,23 @@ impl Rt {
         let outer = self.depth;
         if outer == 0 { self.steps = 0; }
         let sc = self.gscope.clone();
-        self.hoist(&prog, &sc, true);
-        let mut last = Value::Undef;
-        let r = (|| -> Res<()> { for s in &prog { if let Stmt::Expr(e) = s { last = self.eval(e, &sc)?; } else { self.exec(s, &sc)?; } } Ok(()) })();
+        // C28 (N3a): o programa também vira bytecode (o que o compilador recusa roda na árvore)
+        let compiled = if self.vm && (self.vm_eager || crate::vm::program_hot(&prog)) { crate::vm::compile::program(&prog).ok() } else { None };
+        let r = match compiled {
+            Some((code, pending)) => {
+                crate::vm::compile::commit(pending);
+                let g = self.global;
+                let fr = crate::vm::run::Frame { callee: g, this: Value::Obj(g), args: &[], new_target: Value::Undef, arrow: false, coro: false };
+                crate::vm::run::run(self, &code, sc, &fr)
+            }
+            None => {
+                self.hoist(&prog, &sc, true);
+                let mut last = Value::Undef;
+                (|| -> Res<()> { for s in &prog { if let Stmt::Expr(e) = s { last = self.eval(e, &sc)?; } else { self.exec(s, &sc)?; } } Ok(()) })().map(|_| last)
+            }
+        };
         self.depth = outer;
-        let r = match r { Ok(()) => Ok(last), Err(e) => Err(self.report(e)) };
+        let r = match r { Ok(v) => Ok(v), Err(e) => Err(self.report(e)) };
         self.run_jobs();
         r
     }
@@ -1477,6 +1892,9 @@ impl Rt {
         ran
     }
 
+    pub fn raf_cancelled(&self, id: u32) -> bool { self.raf_dead.contains(&id) }
+    pub fn raf_cancel_clear(&mut self) { self.raf_dead.clear(); self.in_frame = false; }
+
     /// Próximo timer (ms), para o navegador saber quando acordar.
     pub fn next_timer_due(&self) -> Option<u64> { self.timers.iter().map(|t| t.due).min() }
 
@@ -1537,6 +1955,7 @@ fn collect_vars_stmt(s: &Stmt, out: &mut Vec<Name>) {
         Stmt::ForIn(_, _, _, _, b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::Labeled(_, b) | Stmt::With(_, b) => collect_vars_stmt(b, out),
         Stmt::Try(b, c, f) => { collect_vars(b, out); if let Some((_, c)) = c { collect_vars(c, out); } if let Some(f) = f { collect_vars(f, out); } }
         Stmt::Switch(_, cases) => for (_, b) in cases { collect_vars(b, out); },
+        Stmt::Export(ExportDecl::Decl(s)) => collect_vars_stmt(s, out),
         // funções em blocos (modo não estrito) também valem no escopo da função
         _ => {}
     }

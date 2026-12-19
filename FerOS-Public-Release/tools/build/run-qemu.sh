@@ -39,9 +39,14 @@ fi
 # FER_DEBUG=1 volta com as duas flags (a VM para em vez de fechar/reiniciar: util para ler o log de uma falha).
 if [[ "${FER_DEBUG:-0}" == "1" ]]; then ARGS+=(-no-reboot -no-shutdown); fi
 
+# C27.3: o QEMU e diferente do Surface Go em duas coisas que o Monitor e o serial mostram (e esta certo que mostrem):
+#   - 1 processador ("Nucleos: 1 de 1"); o Surface tem 2 nucleos/4 threads. FER_SMP=2 liga dois (testado sem KVM).
+#   - sem TSC invariante ("[TEMPO] relogio sob demanda indisponivel ... PIT a 1000 Hz"): o QEMU esconde o invtsc por
+#     padrao. Com KVM, FER_CPU="host,migratable=no,+invtsc" o expoe e o kernel usa o relogio sob demanda, como no Surface.
 exec qemu-system-x86_64 \
   -machine pc \
   -cpu "$CPU" \
+  -smp "${FER_SMP:-1}" \
   -m "${FER_MEM:-1G}" \
   "${ARGS[@]}" \
   -drive file="$DISK",format=raw,if=ide,index=0 \

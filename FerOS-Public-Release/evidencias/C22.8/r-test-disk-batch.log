@@ -1,0 +1,14 @@
+python3 tools/qemu/test-disk-batch.py
+== boot 'um-setor' fer.disk.batch=1
+  ok: um-setor: autotestes do kernel SELFTEST COMPLETE: 78/78
+  ok: um-setor: arquivo de 6 MiB em 4084 ms
+  um-setor: 26462 idas ao driver, 26462 setores (1.0 por ida)
+== boot 'lote' (padrao)
+  ok: lote: autotestes do kernel SELFTEST COMPLETE: 78/78
+  ok: lote: arquivo de 6 MiB em 2951 ms
+  lote: 2654 idas ao driver, 26462 setores (10.0 por ida)
+  ok: o lote leva 10.0 setores por ida (mais de 4)
+  ok: arquivo de 6 MiB: 4084 ms -> 2951 ms (28% menos)
+== idas ao driver: 26462 -> 2654
+
+DISCO EM LOTE: TUDO OK

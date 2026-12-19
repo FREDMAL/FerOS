@@ -35,7 +35,8 @@ checks = {
         'c3174_inherited_priority_lifts_a_mutex_holder_into_real_time', 'c3174_timed_wait_queue_wakes_at_the_deadline']),
     'preempcao por prioridade entre processadores': 'fn make_room_for_priority(p: u8)' in kernel and 'static RUN_PRIO' in kernel and 'fn preempt_wanted(me: usize)' in kernel,
     'interface nunca toma o processador do tempo real': 'B_FIRST_REAL_TIME_PRIORITY;\n    let pick' in kernel,
-    'tempo de CPU contabilizado por thread': 'g.sched.account(i, now_us().saturating_sub(t_run));' in kernel,
+    # C22.9: o mesmo tempo também vai para o processo (o Monitor mostra quem gasta)
+    'tempo de CPU contabilizado por thread': ('g.sched.account(i, now_us().saturating_sub(t_run));' in kernel) or ('let ran_us = now_us().saturating_sub(t_run);' in kernel and 'g.sched.account(i, ran_us);' in kernel),
     # kernel kit
     'Kernel Kit (kobj) registrado no kernel': 'pub mod kobj;' in (Path(__file__).resolve().parents[2] / "kernel/src/lib.rs").read_text(),
     'semaforos: FIFO estrito, delete acorda, contagem do BeOS': 'pub fn try_acquire' in sem and 'sem furar a fila' in sem and 'get_sem_count' in sem,

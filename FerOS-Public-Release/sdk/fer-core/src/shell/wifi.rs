@@ -146,6 +146,8 @@ impl Shell {
     pub fn wifi_state(&mut self, s: pw::State) {
         let w = &mut self.settings.wifi;
         let changed = w.state != Some(s.state) || w.ssid != s.ssid || w.ip != s.ip;
+        // C22.9: o sinal mudou de faixa: só o ícone da barra de status muda (antes o ícone ficava velho)
+        let bars_changed = pw::bars(w.rssi) != pw::bars(s.rssi);
         let was_online = w.state == Some(pw::S_ONLINE);
         let old_ssid = w.ssid.clone();
         w.state = Some(s.state);
@@ -160,7 +162,7 @@ impl Shell {
             self.push_notice("Wi-Fi conectado", &format!("{ssid} · IP {}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]));
         }
         if was_online && s.state != pw::S_ONLINE { self.push_notice("Wi-Fi desconectado", if old_ssid.is_empty() { "Sem rede" } else { &old_ssid }); }
-        if changed { self.dirty = true; }
+        if changed { self.dirty = true; } else if bars_changed { let r = self.status_icons_rect(); self.request_redraw_rect(r); }
     }
     pub fn wifi_net(&mut self, n: pw::Net) {
         let w = &mut self.settings.wifi;

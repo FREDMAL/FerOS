@@ -43,7 +43,8 @@ const THUMB_PX: u32 = fer_core::shell::THUMB_SIDE as u32;
 const JPEG_PIXEL_CAP: u64 = 60_000_000;
 
 fn send(to: u32, kind: u16, p: &[u8]) -> bool {
-    for _ in 0..50 { if sys::send(to, kind, p) >= 0 { return true; } sys::sleep_ms(0); }
+    // C27: comando à interface pela IDA dela (os eventos dela vêm pela nossa volta)
+    for _ in 0..50 { if fer_rt::rodovia::mandar(to, kind, p) >= 0 { return true; } sys::sleep_ms(0); }
     false
 }
 fn to_parent(m: &FromApp) { let (k, p) = m.encode(); let _ = send(parent(), k, &p); }
@@ -281,8 +282,8 @@ fn main() -> u8 {
     };
     let (w, h, unix) = cfg;
     println!("[arquivos] a interface esta no endpoint {}", parent());
-    let _ = sys::send(parent(), app_protocol::KIND_HELLO, &[app_protocol::VERSION]);
-    let _ = sys::send(parent(), app_protocol::KIND_TITLE, "Arquivos".as_bytes());
+    let _ = fer_rt::rodovia::mandar(parent(), app_protocol::KIND_HELLO, &[app_protocol::VERSION]);
+    let _ = fer_rt::rodovia::mandar(parent(), app_protocol::KIND_TITLE, "Arquivos".as_bytes());
     let side = (w.max(h) as u32).min(MAX_SIDE);
     let extra = mailbox_rows(side);
     let (px, _) = match sys::app_surface_alloc(side, side + extra) {
@@ -302,6 +303,7 @@ fn main() -> u8 {
     rpc.submit(Op::Drives, After::Drives);
     let (mut visible, mut force, mut last, mut thumb_next) = (true, true, sys::time_ms(), 0u64);
     let mut last_frame = 0u64;
+    let mut take_clip = true;
     prio(true);
     loop {
         // mensagens da interface (as guardadas durante uma espera primeiro)
@@ -325,8 +327,14 @@ fn main() -> u8 {
                 Some(ToApp::Visible(v)) => { visible = v; if v { force = true; } prio(v); }
                 Some(ToApp::FsDone(s)) => rpc.on_done(s),
                 Some(ToApp::DrivesChanged) => rpc.submit(Op::Drives, After::Drives),
+                Some(ToApp::Event { code: fer_core::webproto::EV_CLIP, .. }) => take_clip = true, // C27.5
+                Some(ToApp::Event { code: fer_core::webproto::EV_STYLE, arg }) => { app.shell.set_style(arg as u8); force = true; println!("[arquivos] estilo: {}", fer_core::theme::key(arg as u8)); } // C32
                 Some(ToApp::Event { .. }) | None => {}
             }
+        }
+        // C27.5: "Copiar" do Vídeos: os caminhos entram na área de transferência daqui (ao abrir e a cada aviso)
+        if core::mem::take(&mut take_clip) {
+            if let Ok((_, d)) = rpc.call(Op::Ctl { code: fp::CTL_CLIP_TAKE, a0: 0, a1: 0, data: Vec::new() }) { app.clip_in(&String::from_utf8_lossy(&d)); }
         }
         let now = sys::time_ms();
         let dt = now.saturating_sub(last) as f32 / 1000.0;

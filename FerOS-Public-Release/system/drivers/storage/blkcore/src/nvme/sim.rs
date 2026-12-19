@@ -30,6 +30,10 @@ pub struct SimNvme {
     pub writes: u32,
     pub reads: u32,
     pub vwc: bool,
+    /// C22.8: MDTS do Identify (0 = sem limite).
+    pub mdts: u8,
+    /// C22.8: maior comando de E/S recebido (bytes).
+    pub max_seen: usize,
     /// O firmware deixou o controlador ligado (o driver tem de desligar antes de reconfigurar).
     pub firmware_left_enabled: bool,
     pub log: Vec<&'static str>,
@@ -40,7 +44,7 @@ impl SimNvme {
         SimNvme {
             mem: std::vec![0; super::DMA_BYTES], pa: 0x1_2340_0000, disk: std::vec![0; (blocks << lbads) as usize], lbads, mqes: 255, dstrd: 0,
             cc: 0, csts: 0, aqa: 0, asq: 0, acq: 0, intms: 0, sq: [(0, 0, 0); 2], cq: [(0, 0, 0, true); 2], time: 0, ready_after: 3,
-            reads_since_en: 0, never_ready: false, flushes: 0, writes: 0, reads: 0, vwc: true, firmware_left_enabled: false, log: Vec::new(),
+            reads_since_en: 0, never_ready: false, flushes: 0, writes: 0, reads: 0, vwc: true, mdts: 5, max_seen: 0, firmware_left_enabled: false, log: Vec::new(),
         }
     }
     fn at(&self, pa: u64, len: usize) -> usize {
@@ -75,7 +79,8 @@ impl SimNvme {
             self.sq[q].2 = (head + 1) % size;
             let (op, cid, nsid) = (w[0] & 0xFF, (w[0] >> 16) as u16, w[1]);
             let prp1 = w[6] as u64 | (w[7] as u64) << 32;
-            let st = if q == 0 { self.admin(op, nsid, prp1, &w) } else { self.io(op, nsid, prp1, &w) };
+            let prp2 = w[8] as u64 | (w[9] as u64) << 32;
+            let st = if q == 0 { self.admin(op, nsid, prp1, &w) } else { self.io(op, nsid, (prp1, prp2), &w) };
             self.complete(q, cid, st);
         }
     }
@@ -92,6 +97,7 @@ impl SimNvme {
                         model[..20].copy_from_slice(b"KBG30ZPZ128G TOSHIBA");
                         self.mem[o + 24..o + 64].copy_from_slice(&model);
                         self.mem[o + 525] = self.vwc as u8;
+                        self.mem[o + 77] = self.mdts;
                         0
                     }
                     2 => { self.mem[o..o + 4].copy_from_slice(&1u32.to_le_bytes()); 0 }
@@ -130,7 +136,22 @@ impl SimNvme {
         }
     }
 
-    fn io(&mut self, op: u32, nsid: u32, prp1: u64, w: &[u32]) -> u16 {
+    /// Páginas de uma transferência de `len` bytes pelos PRPs (PRP1, PRP2 página ou lista), como a especificação manda.
+    fn pages(&self, (prp1, prp2): (u64, u64), len: usize) -> Vec<u64> {
+        assert_eq!(prp1 % 4096, 0, "o driver usa PRP1 alinhado");
+        let n = len.div_ceil(4096);
+        let mut v = std::vec![prp1];
+        if n == 2 { v.push(prp2); }
+        if n > 2 {
+            assert_eq!(prp2 % 8, 0);
+            assert!(n - 1 <= 512, "lista de PRPs maior que uma pagina");
+            for k in 0..n - 1 { v.push(self.rd32(prp2 + 8 * k as u64) as u64 | (self.rd32(prp2 + 8 * k as u64 + 4) as u64) << 32); }
+        }
+        for &p in &v { assert_eq!(p % 4096, 0, "entrada de PRP desalinhada"); self.at(p, 4096.min(len)); }
+        v
+    }
+
+    fn io(&mut self, op: u32, nsid: u32, prp: (u64, u64), w: &[u32]) -> u16 {
         if nsid != 1 { return 0x0B; }
         let bs = 1usize << self.lbads;
         match op {
@@ -138,13 +159,20 @@ impl SimNvme {
             0x01 | 0x02 => {
                 let slba = w[10] as u64 | (w[11] as u64) << 32;
                 let n = (w[12] & 0xFFFF) as u64 + 1;
-                assert!(n as usize * bs <= 4096, "o driver manda no maximo uma pagina (so PRP1)");
-                if slba + n > self.blocks() { return 0x80; } // LBA fora do namespace
-                let o = self.at(prp1, n as usize * bs);
-                let d = slba as usize * bs;
                 let len = n as usize * bs;
-                if op == 0x02 { self.reads += 1; let src = self.disk[d..d + len].to_vec(); self.mem[o..o + len].copy_from_slice(&src); }
-                else { self.writes += 1; let src = self.mem[o..o + len].to_vec(); self.disk[d..d + len].copy_from_slice(&src); }
+                if self.mdts != 0 { assert!(len <= 4096 << self.mdts, "comando maior que o MDTS"); }
+                if slba + n > self.blocks() { return 0x80; } // LBA fora do namespace
+                self.max_seen = self.max_seen.max(len);
+                let pages = self.pages(prp, len);
+                let d = slba as usize * bs;
+                if op == 0x02 { self.reads += 1; } else { self.writes += 1; }
+                for (k, pa) in pages.into_iter().enumerate() {
+                    let a = k * 4096;
+                    let m = (len - a).min(4096);
+                    let o = self.at(pa, m);
+                    if op == 0x02 { let src = self.disk[d + a..d + a + m].to_vec(); self.mem[o..o + m].copy_from_slice(&src); }
+                    else { let src = self.mem[o..o + m].to_vec(); self.disk[d + a..d + a + m].copy_from_slice(&src); }
+                }
                 0
             }
             _ => 0x01,

@@ -5,7 +5,7 @@ import os, re, subprocess, sys, time
 OUT = "build/iommu"; os.makedirs(OUT, exist_ok=True)
 log = f"{OUT}/serial.log"
 if os.path.exists(log): os.remove(log)
-iso = next(f"build/{f}" for f in sorted(os.listdir("build")) if f.endswith(".iso"))
+iso = subprocess.run(["bash", "tools/qemu/iso-autotestes.sh"], check=True, capture_output=True, text=True).stdout.strip()  # C27.4
 q = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35,kernel-irqchip=split", "-device", "intel-iommu,intremap=on", "-cpu", "max",
                       "-accel", "tcg,thread=multi", "-m", "1024M", "-smp", "2", "-cdrom", iso, "-boot", "d", "-display", "none",
                       "-serial", f"file:{log}", "-no-reboot", "-monitor", "none"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

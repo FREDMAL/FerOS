@@ -1,0 +1,40 @@
+python3 tools/qemu/test-selfheal.py
+== ISO de teste: build/selfheal/teste.iso (fer.test.disk_crash=400 fer.test.crash=acpi,net,usb,audio,input,toque)
+  ok: driver de disco: caiu de proposito e o kernel o recriou (5 ms)
+  ok: a queda foi a do teste (pedido 400)
+  ok: autotestes do kernel todos ok DEPOIS da queda do disco: [FER] SELFTEST COMPLETE: 78/78
+  ok: a interface subiu
+  ok: acpi-svc lancado pela interface (bateria e botoes fora dela)
+  ok: a interface respondeu a todos os 41 pulsos durante as quedas (0 sem resposta)
+  ok: acpi-svc caiu e foi recriado em 117 ms
+  ok: o acpi-svc recriado subiu de novo
+  ok: net-svc caiu e foi recriado em 104 ms
+  ok: o net-svc recriado subiu de novo
+  ok: a rede recriada pegou IP de novo (DHCP)
+  ok: usb-svc lancado pela interface (driver USB fora dela)
+  ok: o usb-svc achou o pendrive
+  ok: usb-svc caiu e foi recriado em 387 ms
+  ok: o pendrive voltou depois da queda (montado de novo pelo usb-svc recriado)
+  ok: a interface listou o pendrive e leu o LEIAME.TXT pelo usb-svc antes e depois da queda (2 vez(es))
+  ok: a interface gravou 300 KiB no pendrive pelo usb-svc e leu de volta igual (2 vez(es))
+  ok: audio-svc lancado pela interface (som fora dela)
+  ok: o audio-svc ligou o HD Audio
+  ok: audio-svc caiu e foi recriado em 163 ms
+  ok: o audio-svc recriado ligou o som de novo
+  ok: a musica tocou pelo audio-svc (fluxo pela area compartilhada) antes e depois da queda: posicoes [0.41, 0.4] s
+  ok: input-svc lancado pela interface (toque e sensor fora dela)
+  ok: input-svc caiu e foi recriado em 321 ms
+  ok: o input-svc recriado subiu de novo
+  ok: toque pelo anel: 13 gestos gerados, interface recebeu 13 TOCA e 13 SOLTA, sempre alternando
+  ok: cada TOCA chega onde o dedo encostou (x=20000), nao no ultimo movimento: ['20000']
+  ok: arrastos de meio segundo sem 'soltou' do painel (7): quem solta e o input-svc; a interface nunca soltou no meio
+   intervalos maximos entre movimentos nos arrastos (ms): [4, 1, 33, 16, 41, 16, 15, 27, 17, 16, 24, 15, 23]
+  ok: arrasto continuo: mediana do maior intervalo entre movimentos 16 ms (ate 60 ms)
+  ok: toque acima da interface na fila do processador (prioridade 100)
+  ok: a interface responde no fim
+  ok: a interface nunca caiu (o kernel nao precisou recria-la)
+  ok: sem PANIC
+== travadas do laco da interface depois do primeiro quadro: 0; pior 0 ms
+    [fer] travada: shell.render (inicio/bloqueio) 342 ms
+
+AUTO-RECUPERACAO: TUDO OK

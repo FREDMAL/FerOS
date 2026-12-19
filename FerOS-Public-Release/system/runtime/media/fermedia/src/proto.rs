@@ -134,6 +134,9 @@ pub struct Opened {
     pub n: u8,
     pub base: u64,
     pub desc: SurfDesc,
+    /// C27.5: número desta geração de superfícies (0 = motor antigo). Um quadro com outro número é de um arranjo que já
+    /// não vale (outro vídeo, ou NV12 de antes de cair para o software) e não pode ser lido com este `desc`.
+    pub serial: u8,
 }
 
 fn codec_id(c: crate::caps::Codec) -> u8 { use crate::caps::Codec::*; match c { H264 => 1, Vp8 => 2, Vp9 => 3, Hevc => 4, Av1 => 5 } }
@@ -159,6 +162,7 @@ impl Opened {
         m.extend_from_slice(&d.uv_off.to_le_bytes());
         m.extend_from_slice(&d.v_off.to_le_bytes());
         m.extend_from_slice(&d.size.to_le_bytes());
+        m.push(self.serial);
         m
     }
     pub fn decode(p: &[u8]) -> Option<Opened> {
@@ -167,7 +171,7 @@ impl Opened {
         Some(Opened {
             codec: codec_of(p[0])?, engine: if p[1] == 1 { EngineKind::Gpu } else { EngineKind::Cpu }, has_audio: p[2] != 0, n: p[3],
             width: le32(p, 4), height: le32(p, 8), secs: f32::from_le_bytes(p[12..16].try_into().unwrap()), fps: f32::from_le_bytes(p[16..20].try_into().unwrap()),
-            base: le64(p, 20), desc,
+            base: le64(p, 20), desc, serial: p.get(53).copied().unwrap_or(0),
         })
     }
 }
@@ -175,10 +179,12 @@ impl Opened {
 /// Quadro pronto: superfície `idx` (geração `gen`) no endereço compartilhado `va`, exibir em `pts_us`.
 /// C3.177: `gtt` = endereço gráfico (GGTT) da superfície, se ela está mapeada para o plano de vídeo por hardware (0 = não).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Frame { pub idx: u8, pub gen: u16, pub pts_us: i64, pub va: u64, pub gtt: u32 }
+pub struct Frame { pub idx: u8, pub gen: u16, pub pts_us: i64, pub va: u64, pub gtt: u32, /// C27.5: ver [`Opened::serial`].
+    pub serial: u8 }
 impl Frame {
-    pub fn encode(&self) -> [u8; 23] {
-        let mut m = [0u8; 23];
+    pub fn encode(&self) -> [u8; 24] {
+        let mut m = [0u8; 24];
+        m[23] = self.serial;
         m[19..23].copy_from_slice(&self.gtt.to_le_bytes());
         m[0] = self.idx;
         m[1..3].copy_from_slice(&self.gen.to_le_bytes());
@@ -186,7 +192,7 @@ impl Frame {
         m[11..19].copy_from_slice(&self.va.to_le_bytes());
         m
     }
-    pub fn decode(p: &[u8]) -> Option<Frame> { (p.len() >= 19).then(|| Frame { idx: p[0], gen: le16(p, 1), pts_us: le64(p, 3) as i64, va: le64(p, 11), gtt: if p.len() >= 23 { le32(p, 19) } else { 0 } }) }
+    pub fn decode(p: &[u8]) -> Option<Frame> { (p.len() >= 19).then(|| Frame { idx: p[0], gen: le16(p, 1), pts_us: le64(p, 3) as i64, va: le64(p, 11), gtt: if p.len() >= 23 { le32(p, 19) } else { 0 }, serial: p.get(23).copied().unwrap_or(0) }) }
 }
 
 /// Estado do motor (resposta ao HELLO): `[estado da GPU, janela de E/S (u64), bytes (u32), texto...]`.
@@ -211,10 +217,14 @@ pub const GPU_FAILED: u8 = 3;
 pub const GPU_DISABLED: u8 = 4;
 
 /// Pedido/resposta de bloco do pendrive: `[bloco u32, janela u64, bytes u32]` (janela = onde escrever, compartilhada).
-pub fn encode_read(block: u32, window: u64) -> [u8; 12] { let mut m = [0u8; 12]; m[..4].copy_from_slice(&block.to_le_bytes()); m[4..].copy_from_slice(&window.to_le_bytes()); m }
-pub fn decode_read(p: &[u8]) -> Option<(u32, u64)> { (p.len() >= 12).then(|| (le32(p, 0), le64(p, 4))) }
-pub fn encode_read_done(block: u32, len: u32) -> [u8; 8] { let mut m = [0u8; 8]; m[..4].copy_from_slice(&block.to_le_bytes()); m[4..].copy_from_slice(&len.to_le_bytes()); m }
-pub fn decode_read_done(p: &[u8]) -> Option<(u32, u32)> { (p.len() >= 8).then(|| (le32(p, 0), le32(p, 4))) }
+/// Pedido de um bloco do arquivo. C27.7: com o número do pedido (`seq`), que a resposta repete: um bloco pedido de
+/// novo (o anterior demorou) não confunde mais a resposta "0 bytes" do pedido cancelado com a do novo. Era isso que,
+/// depois de uma demora do pendrive, fazia toda leitura seguinte falhar na hora (e a imagem ficar verde).
+pub fn encode_read(block: u32, window: u64, seq: u32) -> [u8; 16] { let mut m = [0u8; 16]; m[..4].copy_from_slice(&block.to_le_bytes()); m[4..12].copy_from_slice(&window.to_le_bytes()); m[12..].copy_from_slice(&seq.to_le_bytes()); m }
+pub fn decode_read(p: &[u8]) -> Option<(u32, u64, u32)> { (p.len() >= 12).then(|| (le32(p, 0), le64(p, 4), if p.len() >= 16 { le32(p, 12) } else { 0 })) }
+/// Resposta: bloco, bytes lidos (0 = não conseguiu) e o número do pedido.
+pub fn encode_read_done(block: u32, len: u32, seq: u32) -> [u8; 12] { let mut m = [0u8; 12]; m[..4].copy_from_slice(&block.to_le_bytes()); m[4..8].copy_from_slice(&len.to_le_bytes()); m[8..].copy_from_slice(&seq.to_le_bytes()); m }
+pub fn decode_read_done(p: &[u8]) -> Option<(u32, u32, u32)> { (p.len() >= 8).then(|| (le32(p, 0), le32(p, 4), if p.len() >= 12 { le32(p, 8) } else { 0 })) }
 
 /// Texto em mensagens de até 64 bytes (cortado em fronteira de caractere).
 pub fn text_chunks(s: &str) -> Vec<Vec<u8>> {
@@ -259,18 +269,19 @@ mod tests {
         // pedaço fora de ordem: descarta e espera recomeçar
         assert_eq!(b.push(&parts[1]), None);
 
-        let o = Opened { codec: Codec::H264, engine: EngineKind::Gpu, width: 1920, height: 1080, secs: 12.5, fps: 29.97, has_audio: true, n: 6, base: 0x80_6000_0000, desc: SurfDesc::nv12_linear(1920, 1080) };
+        let o = Opened { codec: Codec::H264, engine: EngineKind::Gpu, width: 1920, height: 1080, secs: 12.5, fps: 29.97, has_audio: true, n: 6, base: 0x80_6000_0000, desc: SurfDesc::nv12_linear(1920, 1080), serial: 7 };
         let e = o.encode();
         assert!(e.len() <= 64);
         assert_eq!(Opened::decode(&e), Some(o));
-        let f = Frame { idx: 5, gen: 777, pts_us: -40_000, va: 0x81_0000_3000, gtt: 0x8040_0000 };
+        let f = Frame { idx: 5, gen: 777, pts_us: -40_000, va: 0x81_0000_3000, gtt: 0x8040_0000, serial: 9 };
         assert_eq!(Frame::decode(&f.encode()[..19]).map(|g| g.gtt), Some(0), "motor antigo: sem endereco grafico");
         let st = encode_state(GPU_READY, 0x81_0000_0000, 1 << 20, "HD Graphics 615: VDBox pronto, autoteste do anel ok");
         assert!(st.len() <= 64);
         assert_eq!(decode_state(&st).map(|x| (x.0, x.1, x.2)), Some((GPU_READY, 0x81_0000_0000, 1 << 20)));
         assert_eq!(Frame::decode(&f.encode()), Some(f));
         assert_eq!(decode_release(&encode_release(3, 65535)), Some((3, 65535)));
-        assert_eq!(decode_read(&encode_read(9, 0x80_7000_0000)), Some((9, 0x80_7000_0000)));
+        assert_eq!(decode_read(&encode_read(9, 0x80_7000_0000, 77)), Some((9, 0x80_7000_0000, 77)));
+        assert_eq!(decode_read_done(&encode_read_done(9, 1 << 20, 78)), Some((9, 1 << 20, 78)));
         let t = text_chunks(&"ç".repeat(40));
         assert!(t.iter().all(|c| c.len() <= 64 && core::str::from_utf8(c).is_ok()));
     }

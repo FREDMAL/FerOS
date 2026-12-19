@@ -1,0 +1,19 @@
+python3 tools/qemu/test-uefi-loader.py
+  ok   carregador compilado: + carregador UEFI do FerOS: build/FERLOAD.EFI (32256 bytes)
+== 1. carregador do FerOS sobe o slot A direto
+  ok   mensagem do carregador (sem GRUB no caminho)
+  ok   o GRUB nao rodou
+  ok   linha do kernel montada pelo carregador: [BOOT] carregador: FerOS UEFI (C22.8); linha do kernel: fer.slot=A fer.selftest=
+  ok   framebuffer da GOP entregue ao kernel: [PANEL] modo ativo do firmware: 1280x800
+  ok   mapa EFI aceito: pool automatico de frames 628 MiB
+  ok   a interface subiu
+  ok   sem PANIC
+  ok   boot confirmado pelo FerOS: contador do carregador zerado no grubenv
+== 2. versao nova sem kernel no slot B: o carregador passa ao GRUB
+  ok   carregador passou ao GRUB quando o slot B nao tem kernel
+  ok   o FerOS subiu pelo GRUB de reserva
+== 3. duas falhas seguidas do carregador: GRUB
+  ok   carregador passou ao GRUB depois de 2 boots sem confirmacao
+  ok   o FerOS subiu pelo GRUB (carregador: GRUB)
+
+CARREGADOR UEFI: TUDO OK

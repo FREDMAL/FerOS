@@ -15,6 +15,9 @@ use alloc::vec::Vec;
 use opus1::multistream::MultistreamDecoder;
 use opus1::SampleRate;
 
+/// C27.6: codecs de áudio em Matroska que o Fer decodifica.
+pub fn toca(codec: &str) -> bool { matches!(codec, "A_OPUS" | "A_VORBIS" | "A_AAC" | "A_AC3" | "A_EAC3" | "A_MPEG/L3") }
+
 enum Codec {
     Opus { dec: MultistreamDecoder, head: Head, pcm: Vec<f32>, gain: f32 },
     Vorbis(Box<Vorbis>),
@@ -40,6 +43,8 @@ pub struct MkvAudio {
     pub secs: f32,
     pub errors: u32,
     want_seek: Option<f32>,
+    /// C27.7: mistura de cinema (só com mais de 2 canais).
+    cinema: crate::cinema::Cinema,
 }
 
 fn rd(s: &mut dyn Source, off: u64, buf: &mut [u8]) -> usize {
@@ -106,7 +111,7 @@ pub fn open(s: &mut dyn Source) -> Option<(Meta, MkvAudio)> {
     m.sample_rate = rate;
     let st = MkvAudio {
         codec, frames: idx.frames, pos, next: 0, raw: Vec::new(), pending: Vec::new(), pending_at: 0, gpos: 0, skip_to, end,
-        rate, channels: 2, secs, errors: 0, want_seek: None,
+        rate, channels: 2, secs, errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova(),
     };
     Some((m, st))
 }
@@ -136,12 +141,13 @@ impl MkvAudio {
                     self.gpos += n;
                     let from = self.skip_to.max(start).min(self.gpos);
                     let to = if self.end > 0 { self.gpos.min(self.end) } else { self.gpos };
-                    (wl, wr) = crate::vorbis::downmix_weights(ch);
+                    (wl, wr) = crate::cinema::pesos(ch);
                     for i in (from - start) as usize..to.max(from).saturating_sub(start) as usize {
                         let fr = &pcm[i * ch..i * ch + ch];
                         let (l, r) = mix(fr.len(), |c| fr[c], &wl, &wr);
-                        self.pending.push(opus::to16(l * *gain));
-                        self.pending.push(opus::to16(r * *gain));
+                        let (l, r) = if ch > 2 { self.cinema.sai(l * *gain, r * *gain) } else { (opus::to16(l * *gain), opus::to16(r * *gain)) };
+                        self.pending.push(l);
+                        self.pending.push(r);
                     }
                 }
                 Codec::Vorbis(v) => {
@@ -151,12 +157,13 @@ impl MkvAudio {
                     let from = self.skip_to.max(start).min(self.gpos);
                     let to = if self.end > 0 { self.gpos.min(self.end) } else { self.gpos };
                     let ch = v.channels;
-                    (wl, wr) = crate::vorbis::downmix_weights(ch);
+                    (wl, wr) = crate::cinema::pesos(ch);
                     let o = &v.out;
                     for i in (from - start) as usize..to.max(from).saturating_sub(start) as usize {
                         let (l, r) = mix(ch, |c| o[c][i], &wl, &wr);
-                        self.pending.push(opus::to16(l));
-                        self.pending.push(opus::to16(r));
+                        let (l, r) = if ch > 2 { self.cinema.sai(l, r) } else { (opus::to16(l), opus::to16(r)) };
+                        self.pending.push(l);
+                        self.pending.push(r);
                     }
                 }
             }
@@ -211,11 +218,11 @@ impl MkvAudio {
             },
             Codec::Vorbis(v) => Codec::Vorbis(Box::new(v.clone_tables())),
         };
-        Some(MkvAudio { codec, frames: self.frames.clone(), pos: self.pos.clone(), next: 0, raw: Vec::new(), pending: Vec::new(), pending_at: 0, gpos: 0, skip_to: 0, end: self.end, rate: self.rate, channels: 2, secs: self.secs, errors: 0, want_seek: None })
+        Some(MkvAudio { codec, frames: self.frames.clone(), pos: self.pos.clone(), next: 0, raw: Vec::new(), pending: Vec::new(), pending_at: 0, gpos: 0, skip_to: 0, end: self.end, rate: self.rate, channels: 2, secs: self.secs, errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova() })
     }
 }
 
-fn mix(ch: usize, at: impl Fn(usize) -> f32, wl: &[f32; 8], wr: &[f32; 8]) -> (f32, f32) {
+pub(crate) fn mix(ch: usize, at: impl Fn(usize) -> f32, wl: &[f32; 8], wr: &[f32; 8]) -> (f32, f32) {
     match ch {
         1 => (at(0), at(0)),
         2 => (at(0), at(1)),

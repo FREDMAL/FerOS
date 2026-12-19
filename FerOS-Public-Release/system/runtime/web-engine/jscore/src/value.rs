@@ -21,9 +21,19 @@ pub enum Value {
     /// Símbolo: a chave interna única (nunca colide com um nome escrito) e a descrição vem depois de `\0`.
     Sym(Rc<str>),
     Obj(Oid),
+    /// C31: `BigInt` (imutável; compartilhado).
+    Big(Rc<crate::bigint::BigInt>),
 }
 
+/// C31: chave do "buraco" de array (`new Array(3)`, `[1, , 3]`, `a[10] = x` além do fim): `map`/`forEach` & cia.
+/// pulam; ler dá `undefined`. Só existe dentro do `Vec` de um array.
+pub const HOLE: &str = "\0hole\0";
+
 impl Value {
+    pub fn hole() -> Value { Value::Sym(Rc::from(HOLE)) }
+    #[inline] pub fn is_hole(&self) -> bool { matches!(self, Value::Sym(k) if &**k == HOLE) }
+    /// O valor visto de fora (buraco = `undefined`).
+    #[inline] pub fn unhole(self) -> Value { if self.is_hole() { Value::Undef } else { self } }
     pub fn str(s: &str) -> Value { Value::Str(Rc::from(s)) }
     pub fn is_nullish(&self) -> bool { matches!(self, Value::Undef | Value::Null) }
     pub fn as_obj(&self) -> Option<Oid> { if let Value::Obj(o) = self { Some(*o) } else { None } }
@@ -34,6 +44,7 @@ impl Value {
             Value::Num(n) => *n != 0.0 && !n.is_nan(),
             Value::Str(s) => !s.is_empty(),
             Value::Sym(_) | Value::Obj(_) => true,
+            Value::Big(b) => !b.is_zero(),
         }
     }
 }
@@ -48,10 +59,16 @@ impl PartialEq for Value {
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Sym(a), Value::Sym(b)) => Rc::ptr_eq(a, b) || a == b,
             (Value::Obj(a), Value::Obj(b)) => a == b,
+            (Value::Big(a), Value::Big(b)) => a == b,
             _ => false,
         }
     }
 }
+
+/// C31: descrição de um símbolo (`None` em `Symbol()`, sem descrição; a chave guarda `\u{1}` nesse caso).
+pub fn sym_description(k: &str) -> Option<&str> { let d = k.split('\0').nth(1).unwrap_or(""); if d == "\u{1}" { None } else { Some(d) } }
+/// `String(símbolo)`: `Symbol(descrição)`.
+pub fn sym_text(k: &str) -> String { format!("Symbol({})", sym_description(k).unwrap_or("")) }
 
 /// Texto → número (ToNumber de string): espaços nas pontas, vazio = 0, `0x`/`0o`/`0b`, `Infinity`.
 pub fn str_to_num(s: &str) -> f64 {

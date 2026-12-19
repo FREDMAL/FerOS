@@ -19,7 +19,8 @@ def check(ok, msg):
 
 check("fn fetch(st: &mut Stack" not in svc and "struct Job {" in svc and "fn step(&mut self, st: &mut Stack" in svc, "net-svc sem GET bloqueante: pedidos são máquinas de estado")
 check("self.run.len() < MAX_PARALLEL" in svc and "pub const MAX_PARALLEL: usize" in lib, "vários pedidos ao mesmo tempo (MAX_PARALLEL)")
-check("jobs.queue.push((req, from))" in svc and "sleep_ms(if jobs.busy() { 0 }" in svc, "K_REQ entra na fila sem esperar; o laço não dorme com pedidos andando")
+# C22.9: com pedidos andando o laço só dorme (1 ms) quando a rede está quieta há várias rodadas (antes girava a 98%)
+check("jobs.queue.push((req, from))" in svc and ("sleep_ms(if jobs.busy() { 0 }" in svc or "sleep_ms(if jobs.busy() { if quiet { 1 } else { 0 } }" in svc), "K_REQ entra na fila sem esperar; o laço não dorme com pedidos andando (só 1 ms com a rede quieta)")
 check("pub const MODE_FETCH: u8 = 4;" in lib and "FetchSpec::decode" in svc and "body_path(req.id)" in svc and "build_request_ex" in svc, "MODE_FETCH com método, tipo e corpo")
 check("np::body_path(r.id)" in gui and "np::cache_path(d.id)" in gui and "sys::unlink(&p)" in gui, "GUI grava o corpo do fetch e apaga a resposta depois de ler")
 check("inflight: Vec<(u32, u8)>" in br and "fn has_slot" in br and "fetch_q" in js, "navegador com vários pedidos em andamento e fila de fetch")

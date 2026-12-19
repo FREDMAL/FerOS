@@ -15,12 +15,18 @@ const FINE_FILE: &str = "/downloads/travadas-curtas.txt";
 
 pub struct Stalls { lines: Vec<String>, dirty: bool, last_save: u64, worst: u64, count: u32, events: Vec<(String, u64)>, fine: Vec<String>, fine_n: u32, fine_dirty: bool,
     /// C18: latencias medidas pelo kernel (trabalhador de arquivos, trava global, semaforos, portas): as mais recentes.
-    lat: Vec<String>, lat_seq: u64, lat_total: u64 }
+    lat: Vec<String>, lat_seq: u64, lat_total: u64,
+    /// C27.3: há latências novas ainda não gravadas, e quando o arquivo foi gravado pela última vez.
+    lat_dirty: bool, lat_saved: u64 }
 /// C18: `/downloads/latencias.txt` (as linhas `[LAT]` que no QEMU saem no serial; no aparelho, so aqui).
 const LAT_FILE: &str = "/downloads/latencias.txt";
 const LAT_KEEP: usize = 40;
+/// C27.3: o arquivo de latências é regravado no máximo a cada 60 s. Regravar a cada 3 s se alimentava sozinho: gravar
+/// o arquivo num disco lento (o IDE do QEMU com KVM, um cartão SD) passava de 16 ms, o kernel anotava uma latência nova
+/// por isso, e 3 s depois o arquivo era regravado de novo, para sempre (a interface ficava 99% ocupada gravando).
+const LAT_SAVE_EVERY_MS: u64 = 60_000;
 impl Stalls {
-    pub fn new() -> Stalls { Stalls { lines: Vec::new(), dirty: false, last_save: 0, worst: 0, count: 0, events: Vec::new(), fine: Vec::new(), fine_n: 0, fine_dirty: false, lat: Vec::new(), lat_seq: 0, lat_total: 0 } }
+    pub fn new() -> Stalls { Stalls { lines: Vec::new(), dirty: false, last_save: 0, worst: 0, count: 0, events: Vec::new(), fine: Vec::new(), fine_n: 0, fine_dirty: false, lat: Vec::new(), lat_seq: 0, lat_total: 0, lat_dirty: false, lat_saved: 0 } }
     pub fn note(&mut self, what: &str, started: u64) {
         let now = sys::time_ms();
         let d = now.saturating_sub(started);
@@ -42,11 +48,21 @@ impl Stalls {
         }
     }
     /// C18: busca as latencias novas do kernel; se houver, regrava `/downloads/latencias.txt`.
-    fn pull_kernel_latencies(&mut self, _now: u64) {
+    fn pull_kernel_latencies(&mut self, now: u64) {
         let mut buf = [0u8; 4096];
         let n = sys::lat_read(&mut buf, self.lat_seq);
-        if n <= 0 { return; }
-        let text = core::str::from_utf8(&buf[..n as usize]).unwrap_or("");
+        if n > 0 { self.lat_dirty = true; }
+        if !self.lat_dirty || (self.lat_saved != 0 && now.saturating_sub(self.lat_saved) < LAT_SAVE_EVERY_MS) {
+            if n > 0 { self.absorb_latencies(&buf[..n as usize]); }
+            return;
+        }
+        if n > 0 { self.absorb_latencies(&buf[..n as usize]); }
+        self.lat_dirty = false;
+        self.lat_saved = now.max(1);
+        self.save_latencies();
+    }
+    fn absorb_latencies(&mut self, buf: &[u8]) {
+        let text = core::str::from_utf8(buf).unwrap_or("");
         for l in text.lines() {
             let Some((num, msg)) = l.split_once('\t') else { continue };
             if let Ok(v) = num.parse::<u64>() { self.lat_seq = self.lat_seq.max(v); }
@@ -54,6 +70,8 @@ impl Stalls {
             if self.lat.len() >= LAT_KEEP { self.lat.remove(0); }
             self.lat.push(String::from(msg));
         }
+    }
+    fn save_latencies(&mut self) {
         let mut t = format!("Latencias medidas pelo kernel acima do limite (C18): a interface esperando arquivos > 16 ms, outros > 100 ms,
 trava global > 16 ms, semaforos/portas > 16 ms. {} desde o boot; as {} mais recentes:
 ", self.lat_total, LAT_KEEP);

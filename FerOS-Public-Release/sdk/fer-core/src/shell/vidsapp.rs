@@ -1,7 +1,7 @@
 //! **Vídeos em processo próprio, lado do app** (C3.187). O processo `vids-app.fer` cria um [`VidsApp`]: um shell sem
 //! papel de parede, sem tela de bloqueio e sem bloqueio por inatividade, com a janela do Vídeos (a biblioteca) em tela
 //! cheia. Ele varre as pastas e os pendrives, lê duração/resolução de cada arquivo, faz as capas com um quadro do vídeo
-//! e guarda favoritos e vistos (`/downloads/videos.cfg`).
+//! e guarda favoritos e vistos (`/config/videos.cfg`).
 //!
 //! O player é da interface: tocar vira pedido (`take_ctl`, `CTL_PLAY`), e o que acontece no player dela (anterior,
 //! próximo, estrela, um vídeo aberto pelo Arquivos) chega como acontecimento (`event`) com o vídeo atual.
@@ -49,7 +49,7 @@ impl VidsApp {
         }
         self.down = down;
     }
-    pub fn key(&mut self, k: Key) { if k != Key::Escape { self.shell.key(k); } }
+    pub fn key(&mut self, k: Key) { if k != Key::Escape || self.shell.vids.pick.multi { self.shell.key(k); } }
     pub fn close_step(&mut self) { self.out.push(FromApp::CloseWindow); }
     /// Um acontecimento do player da interface (`EV_*`) e o vídeo que ela está tocando.
     pub fn event(&mut self, code: u8, arg: i8, current: Option<String>) {
@@ -57,6 +57,7 @@ impl VidsApp {
         match code {
             wp::EV_VIDS_STEP => { if current.is_some() { s.vids.cur = current; } s.vids_step(arg.signum() as i32); }
             wp::EV_VIDS_FAV => { if let Some(p) = current { s.vids_toggle_fav(&p); } }
+            wp::EV_VIDS_RESCAN => s.vids.scan_req = true, // C27.5
             wp::EV_VIDS_PLAYED => { if let Some(p) = current { s.vids_note_played(&p); } }
             _ => {}
         }
@@ -125,6 +126,9 @@ mod tests {
         let c = app.shell.vids_hit_rect(VHit::Card(0)).expect("cartão");
         app.pointer(c.cx(), c.cy(), true); app.pointer(c.cx(), c.cy(), false);
         app.update(1.0 / 60.0);
+        assert!(app.take_ctl().is_empty(), "C27.5: um toque só seleciona");
+        app.pointer(c.cx(), c.cy(), true); app.pointer(c.cx(), c.cy(), false);
+        app.update(1.0 / 60.0);
         let ops = app.take_ctl();
         assert!(matches!(&ops[..], [Op::Ctl { code: fp::CTL_PLAY, .. }]), "{ops:?}");
         assert!(app.shell.take_video_cmd().is_none() && !app.shell.vids.player, "o processo não abre o player");
@@ -150,5 +154,44 @@ mod tests {
         assert!(host.take_remote_messages(RemoteApp::Videos).iter().any(|(k, p)| ToApp::decode(*k, p) == Some(ToApp::Visible(false))));
         // caminho estranho para tocar é recusado
         assert!(ctl(&mut host, Op::Ctl { code: fp::CTL_PLAY, a0: 0, a1: 0, data: b"../x.mp4".to_vec() }).0 < 0);
+    }
+    /// C27.5: segurar no Vídeos separado, copiar (chega ao Arquivos separado) e excluir (a interface apaga e ele varre).
+    #[test]
+    fn c275_copiar_e_excluir_do_processo_chegam_ao_arquivos_e_a_interface() {
+        let mut host = Shell::new(1280, 800);
+        host.remote_set_available(RemoteApp::Videos, true);
+        host.set_files_app_available(true);
+        let mut app = VidsApp::new(1280, 800);
+        for p in ["/videos/a.mp4", "/usb/PEN/b.mp4"] { app.shell.vids_add(meta(p)); }
+        app.shell.vids_scan_done();
+        app.update(1.0 / 60.0);
+        app.render();
+        let c = app.shell.vids_hit_rect(VHit::Card(0)).expect("cartão");
+        app.pointer(c.cx(), c.cy(), true);
+        for _ in 0..40 { app.update(1.0 / 60.0); }
+        app.pointer(c.cx(), c.cy(), false);
+        app.render();
+        app.key(Key::Escape); // fecha o menu; a seleção continua
+        assert!(app.shell.vids.pick.multi);
+        let body = win::body_rect(1280.0, 800.0, app.shell.u);
+        let bar = super::super::vids::sel::sel_bar(&super::super::vids::lay(body, app.shell.u), app.shell.u);
+        for r in [bar[1].0, bar[2].0] { app.pointer(r.cx(), r.cy(), true); app.pointer(r.cx(), r.cy(), false); app.render(); } // tudo, copiar
+        let ops = app.take_ctl();
+        assert!(matches!(&ops[..], [Op::Ctl { code: fp::CTL_CLIP, .. }]), "{ops:?}");
+        for op in ops { assert_eq!(ctl(&mut host, op).0, 0); }
+        let text = host.files_take_clip();
+        assert_eq!(text, "/videos/a.mp4\n/usb/PEN/b.mp4");
+        assert!(host.files_take_clip().is_empty(), "uma vez só");
+        let mut files = super::super::filesapp::FilesApp::new(1280, 800);
+        files.clip_in(&text);
+        assert_eq!(files.shell.files_clip_names().unwrap(), (alloc::vec!["/videos/a.mp4".into(), "/usb/PEN/b.mp4".into()], false));
+        // excluir: caminhos estranhos não passam
+        assert!(ctl(&mut host, Op::Ctl { code: fp::CTL_VIDS_DELETE, a0: 0, a1: 0, data: b"../x".to_vec() }).0 < 0 && !host.fs_busy());
+        assert_eq!(ctl(&mut host, Op::Ctl { code: fp::CTL_VIDS_DELETE, a0: 0, a1: 0, data: b"/videos/a.mp4".to_vec() }).0, 0);
+        assert!(host.fs_busy());
+        assert!(ctl(&mut host, Op::Ctl { code: fp::CTL_VIDS_DELETE, a0: 0, a1: 0, data: b"/videos/a.mp4".to_vec() }).0 < 0, "uma de cada vez");
+        app.shell.vids.scan_req = false;
+        app.event(wp::EV_VIDS_RESCAN, 0, None);
+        assert!(app.shell.vids_wants_scan());
     }
 }

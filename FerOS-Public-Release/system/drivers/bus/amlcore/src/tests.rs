@@ -614,7 +614,7 @@ mod bateria {
     }
 
     // ---- funcoes puras ----
-    fn u(state: u32, rate: u32, rem: u32, volt: u32, design: u32, full: u32) -> (Info, Bst) { (Info { design, full }, Bst { state, rate, remaining: rem, volt }) }
+    fn u(state: u32, rate: u32, rem: u32, volt: u32, design: u32, full: u32) -> (Info, Bst) { (Info { design, full, ..Default::default() }, Bst { state, rate, remaining: rem, volt }) }
 
     #[test]
     fn evaluate_rejects_garbage_and_never_invents_a_percentage() {
@@ -659,11 +659,52 @@ mod bateria {
 
     #[test]
     fn icon_levels_match_the_status_bar_spec() {
-        let r = |pct: u8, state| Reading { pct, state, ac: None, critical: false, minutes: None, volt_mv: 0, rate: 0, remaining: 0, full: 0, design: 0, count: 1 };
+        let r = |pct: u8, state| Reading { pct, state, ac: None, critical: false, minutes: None, volt_mv: 0, rate: 0, remaining: 0, full: 0, design: 0, count: 1, unit_mah: false, design_mv: 0, cycles: None };
         assert_eq!(r(30, PowerState::Discharging).icon(), (30, false));
         assert_eq!(r(30, PowerState::Charging).icon(), (30, true));
         assert_eq!(r(30, PowerState::Idle).icon(), (30, true));
         assert_eq!(r(100, PowerState::Full).icon(), (100, true), "carregada com a tomada ligada: raio");
         assert_eq!(r(100, PowerState::Discharging).icon(), (100, false));
+    }
+}
+
+#[cfg(test)]
+mod c25_saude {
+    use crate::battery::*;
+    const U: u64 = 0xFFFF_FFFF;
+
+    #[test]
+    fn bix_e_bif_dao_unidade_tensao_e_ciclos() {
+        // _BIX do Surface Go (mWh): revisao 0, unidade 0, projeto 27500, cheia 25300, tecnologia 1, 7660 mV, ..., ciclos 142
+        let bix = [0, 0, 27_500, 25_300, 1, 7_660, 1_375, 275, 142, 100, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0];
+        let i = Info::parse(&bix, true).unwrap();
+        assert_eq!((i.design, i.full, i.unit_mah, i.design_mv, i.cycles), (27_500, 25_300, false, 7_660, Some(142)));
+        // ciclos "desconhecido" (0xFFFFFFFF) e _BIF sem ciclos (mAh)
+        let mut b2 = bix; b2[8] = U;
+        assert_eq!(Info::parse(&b2, true).unwrap().cycles, None);
+        let bif = [1, 3_600, 3_300, 1, 7_600, 360, 100, 1, 1, 0, 0, 0, 0];
+        let j = Info::parse(&bif, false).unwrap();
+        assert_eq!((j.design, j.full, j.unit_mah, j.design_mv, j.cycles), (3_600, 3_300, true, 7_600, None));
+        assert!(Info::parse(&[0, 1], false).is_none());
+    }
+
+    #[test]
+    fn saude_potencia_e_energia_em_mwh() {
+        let mwh = Info { design: 27_500, full: 25_300, unit_mah: false, design_mv: 7_660, cycles: Some(142) };
+        let r = evaluate(&[(mwh, Bst { state: 1, rate: 5_200, remaining: 18_000, volt: 7_900 })], Some(false)).unwrap();
+        assert_eq!(r.health_pct(), Some(92));
+        assert_eq!(r.power_mw(), Some(5_200));
+        assert_eq!(r.cycles, Some(142));
+        assert_eq!(r.to_mwh(r.remaining), 18_000);
+        // em mAh: taxa vira corrente; potencia = mA x V
+        let mah = Info { design: 3_600, full: 3_300, unit_mah: true, design_mv: 7_600, cycles: None };
+        let r = evaluate(&[(mah, Bst { state: 1, rate: 600, remaining: 2_000, volt: 8_000 })], Some(false)).unwrap();
+        assert_eq!(r.power_mw(), Some(4_800));
+        assert_eq!(r.to_mwh(2_000), 15_200, "pela tensao de projeto");
+        assert_eq!(r.health_pct(), Some(92));
+        // sem projeto: sem saude; taxa 0 ou desconhecida: sem potencia
+        let r = evaluate(&[(Info { full: 3_000, ..Default::default() }, Bst { state: 2, rate: 0, remaining: 1_000, volt: 7_500 })], Some(true)).unwrap();
+        assert_eq!(r.health_pct(), None, "sem projeto, saude desconhecida (e nao 100% falso)");
+        assert_eq!(r.power_mw(), None);
     }
 }

@@ -152,62 +152,134 @@ struct Rem {
     held: Option<RFrame>, ov_on: bool,
     /// C3.180: bloco do arquivo que o motor pediu, lido aos pedaços (`READ_SLICE` por volta do laço) em vez de 1 MiB de uma
     /// vez: no Surface Go a leitura inteira do pendrive parava a interface ~55 ms a cada poucos segundos de vídeo.
-    rd: Option<(u32, u64, usize)>,
+    /// C27.7: com o número do pedido (a resposta o repete) e os erros de leitura seguidos.
+    rd: Option<Leitura>,
     /// C3.181: último pulo pedido ao motor (instante, hora em ms). Quadros que já estavam a caminho antes dele, bem à
     /// frente do alvo, são devolvidos (ao voltar arrastando, apareceriam depois do quadro certo).
     seek_guard: Option<(f64, u64)>,
     diag_stale: u32,
 }
 
+/// C27.7: `fer.test.video.estol=1` (tools/qemu/test-video-disco.py --pendrive --estol): o pendrive "trava" no 5º bloco
+/// pedido pelo motor por 6 s (mais que o prazo de pedir de novo, 4 s) e depois falha 5 vezes seguidas. Até a C27.6 isso
+/// bastava para nenhuma leitura terminar mais (e a imagem ficar verde); o vídeo tem de seguir sem perder amostra.
+/// 0 desligado, 1 armado, 2 parado, 3 errando, 4 acabou, 5 relatado.
+pub static ESTOL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static ESTOL_ATE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static ESTOL_ERROS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static ESTOL_RECV: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// C27.7: o bloco pedido pelo motor em leitura: bloco, janela, bytes já lidos, número do pedido, erros seguidos.
+#[derive(Clone, Copy)]
+struct Leitura { block: u32, win: u64, got: usize, seq: u32, erros: u8 }
+/// C27.7: erros seguidos do pendrive num mesmo bloco antes de responder "não consegui" (cada um espera a volta seguinte).
+const ERROS_LEITURA: u8 = 4;
+
 /// C3.180: quanto do bloco pedido pelo motor é lido do pendrive por volta do laço (~14 ms no Surface Go).
 const READ_SLICE: usize = 256 * 1024;
+/// C22.9: pedaço de leitura do pendrive entre uma conferência do prazo e outra.
+const USB_CHUNK: usize = 32 * 1024;
 
 impl Rem {
     /// Lê o próximo pedaço do bloco pedido; quando termina (ou o arquivo acaba), avisa o motor.
-    fn serve_read(&mut self, eng: &Engine, usb: &mut Usb) {
-        let Some((block, win, got)) = self.rd else { return };
+    fn serve_read(&mut self, eng: &Engine, usb: &mut Usb, deadline: Option<u64>) {
+        let Some(Leitura { block, win, got, seq, erros }) = self.rd else { return };
         let total = fp::IO_BLOCK as usize;
         // SEGURANCA: `win` foi conferido igual a janela de E/S que o motor anunciou, com pelo menos IO_BLOCK bytes
         let dst = unsafe { core::slice::from_raw_parts_mut(win as *mut u8, total) };
         let off = block as u64 * fp::IO_BLOCK;
         let mut n = got;
-        let stop = match &mut self.data {
+        // C27.7: teste do pendrive que trava e falha (`ESTOL`)
+        if matches!(self.data, Data::Usb { .. }) {
+            use core::sync::atomic::Ordering::Relaxed;
+            let agora = sys::time_ms();
+            match ESTOL.load(Relaxed) {
+                1 if block >= 4 => { ESTOL.store(2, Relaxed); ESTOL_ATE.store(agora + 6_000, Relaxed); fer_rt::println!("[vteste] estol: bloco {} do pendrive parado por 6 s", block); return; }
+                2 if agora < ESTOL_ATE.load(Relaxed) => return,
+                2 | 3 => {
+                    ESTOL.store(3, Relaxed);
+                    let k = ESTOL_ERROS.fetch_add(1, Relaxed) + 1;
+                    if k >= 5 { ESTOL.store(4, Relaxed); ESTOL_RECV.store(self.diag_recv, Relaxed); fer_rt::println!("[vteste] estol: fim (6 s parado e 5 erros de leitura no bloco {})", block); }
+                    let erros = erros + 1;
+                    if erros >= ERROS_LEITURA { self.rd = None; eng.send(fp::K_READ_DONE, &fp::encode_read_done(block, 0, seq)); }
+                    else { self.rd = Some(Leitura { block, win, got, seq, erros }); }
+                    return;
+                }
+                4 if self.diag_recv >= ESTOL_RECV.load(Relaxed) + 50 => { ESTOL.store(5, Relaxed); fer_rt::println!("[vteste] estol: o video seguiu ({} quadros novos do FerMedia depois do estol)", self.diag_recv - ESTOL_RECV.load(Relaxed)); }
+                _ => {}
+            }
+        }
+        // C27.7: `Some(true)` = bloco inteiro; `Some(false)` = não deu (erro repetido); `None` = continua na próxima volta.
+        // Antes, um erro do pendrive no meio do bloco respondia com o que já tinha sido lido, como se fosse o fim do
+        // arquivo: o motor guardava o bloco pela metade e as amostras daquele trecho nunca mais vinham
+        let mut erro = false;
+        let fim = match &mut self.data {
             Data::Mem(v) => {
                 let start = (off as usize).min(v.len());
                 let take = (v.len() - start).min(total);
                 dst[..take].copy_from_slice(&v[start..start + take]);
                 n = take;
-                true
+                Some(true)
             }
             Data::Usb { len, .. } => {
                 let want = (total as u64).min(len.saturating_sub(off)) as usize;
                 let end = (got + READ_SLICE).min(want);
-                let mut eof = false;
+                // C22.9: em pedaços de 32 KiB até o prazo da volta (o primeiro sempre vai: a leitura nunca para de andar).
+                // Os 256 KiB de uma vez (até ~15 ms no pendrive) passavam da borda do vblank seguinte.
                 while n < end {
-                    match usb.u_read_at(&self.path, off + n as u64, &mut dst[n..end]) { Ok(0) | Err(_) => { eof = true; break } Ok(k) => n += k }
+                    let e = (n + USB_CHUNK).min(end);
+                    match usb.u_read_at(&self.path, off + n as u64, &mut dst[n..e]) {
+                        // C27.7: o cliente USB está num pedido de outra parte da interface (o som do filme lendo o mesmo
+                        // pendrive): não é erro; continua na próxima volta
+                        Err(usb::OCUPADO) => break,
+                        Ok(0) | Err(_) => { erro = true; break }
+                        Ok(k) => n += k,
+                    }
+                    if deadline.is_some_and(|d| fer_rt::kernel_kit::system_time() >= d) { break; }
                 }
-                eof || n >= want
+                if n >= want { Some(true) } else { None }
             }
             // C22.5: disco do sistema: em pedaços de `READ_SLICE` por volta do laço, como o pendrive
             Data::File(k) => {
                 let want = (total as u64).min(mp3core::Source::len(k).saturating_sub(off)) as usize;
                 let end = (got + READ_SLICE).min(want);
-                let mut eof = false;
-                if n < end { let r = k.read_direct(off + n as u64, &mut dst[n..end]); if r == 0 { eof = true; } n += r; }
-                eof || n >= want
+                if n < end { let r = k.read_direct(off + n as u64, &mut dst[n..end]); if r == 0 { erro = true; } n += r; }
+                if n >= want { Some(true) } else { None }
             }
         };
-        if stop { self.rd = None; eng.send(fp::K_READ_DONE, &fp::encode_read_done(block, n as u32)); }
-        else { self.rd = Some((block, win, n)); }
+        let erros = if erro { erros + 1 } else { 0 };
+        let fim = if fim.is_none() && erros >= ERROS_LEITURA { fer_rt::println!("[fer] video: bloco {} do arquivo nao leu ({} erros seguidos)", block, erros); Some(false) } else { fim };
+        match fim {
+            Some(ok) => { self.rd = None; eng.send(fp::K_READ_DONE, &fp::encode_read_done(block, if ok { n as u32 } else { 0 }, seq)); }
+            None => self.rd = Some(Leitura { block, win, got: n, seq, erros }),
+        }
     }
     /// Fechando/trocando de vídeo no meio de uma leitura: o motor não fica esperando.
     fn abort_read(&mut self, eng: &Engine) {
-        if let Some((block, _, _)) = self.rd.take() { eng.send(fp::K_READ_DONE, &fp::encode_read_done(block, 0)); }
+        if let Some(l) = self.rd.take() { eng.send(fp::K_READ_DONE, &fp::encode_read_done(l.block, 0, l.seq)); }
     }
 }
 
+/// C22.9: como o laço quer que o quadro seja escolhido nesta volta (vídeo preso ao vblank).
+#[derive(Clone, Copy, Debug)]
+pub struct Pick {
+    /// `false` = esta volta não é a do vblank: o quadro não troca (as mensagens e a decodificação continuam).
+    pub now: bool,
+    /// Relógio fino do áudio (s), se houver; o do shell vale se ele estiver longe (pulo, pausa).
+    pub smooth: Option<f64>,
+    /// Somado ao relógio na escolha (s): centra a borda dos quadros entre dois vblanks (cadência estável).
+    pub bias: f64,
+    /// Adiar a leitura de blocos do pendrive para depois da cópia (`late_work`).
+    pub defer_io: bool,
+}
+impl Default for Pick { fn default() -> Pick { Pick { now: true, smooth: None, bias: 0.0, defer_io: false } } }
+
 #[derive(Default)]
-pub struct VideoPlay { cur: Option<Cur>, rem: Option<Rem>, engine: Engine }
+pub struct VideoPlay { cur: Option<Cur>, rem: Option<Rem>, engine: Engine, pick: Pick,
+    /// C22.9: o último quadro escolhido nesta volta: (pts, relógio usado na escolha) — para a cadência e o centro da fase.
+    pub picked: Option<(f64, f64)>,
+    /// C22.9: prazo (µs do sistema) da leitura de blocos do pendrive nesta volta; `None` = a fatia inteira.
+    io_deadline: Option<u64> }
 
 impl VideoPlay {
     /// C21: vigia do `media-svc`. Se ele caiu, esquece o motor (o vídeo em andamento para com aviso) e deixa a próxima
@@ -260,7 +332,10 @@ impl Engine {
         let Some(ep) = self.ep else { self.outbox.borrow_mut().clear(); return };
         let mut q = self.outbox.borrow_mut();
         while let Some((k, p)) = q.front() {
-            if sys::send(ep, *k, p) < 0 { return; }
+            // C27: o bloco lido é a RESPOSTA ao `K_READ` do FerMedia (vai pela volta dele, no lugar reservado); o resto
+            // são comandos pela ida dele
+            let r = if *k == fp::K_READ_DONE { fer_rt::rodovia::responder(ep, *k, p) } else { fer_rt::rodovia::mandar(ep, *k, p) };
+            if r < 0 { return; }
             q.pop_front();
         }
     }
@@ -323,6 +398,15 @@ fn has_video_track(s: &mut dyn Source) -> bool {
 
 impl VideoPlay {
     pub fn new() -> VideoPlay { VideoPlay::default() }
+    /// C22.9: como escolher o quadro nesta volta (o laço chama antes de `service`).
+    pub fn set_pick(&mut self, p: Pick) { self.pick = p; self.picked = None; }
+    pub fn set_io_deadline(&mut self, d: Option<u64>) { self.io_deadline = d; }
+    /// C22.9: quadros prontos esperando a vez (diagnóstico do ritmo).
+    pub fn ready_len(&self) -> usize { self.rem.as_ref().map_or(0, |r| r.ready.len()) + self.cur.as_ref().map_or(0, |c| c.ready.len()) }
+    /// C22.9: trabalho que pode esperar a cópia do quadro: a leitura dos blocos do pendrive pedidos pelo motor.
+    pub fn late_work(&mut self, usb: &mut Usb) {
+        if let Some(r) = self.rem.as_mut() { r.serve_read(&self.engine, usb, self.io_deadline); }
+    }
     pub fn active(&self) -> bool { self.cur.is_some() || self.rem.is_some() }
 
     /// `decode = false` (C3.123: o laço está em interação e o quadro costuma ser pesado): atende só os comandos
@@ -419,18 +503,22 @@ impl VideoPlay {
                     c.ended = false;
                     c.last_seek_ms = sys::time_ms();
                     // o quadro de destino aparece mesmo pausado
-                        Self::show_next(c, shell, usb, t as f64 + 1e-3, true, false);
+                        Self::show_next(c, shell, usb, t as f64 + 1e-3, true, false, true);
                 },
                 VideoCmd::Close => self.cur = None,
             }
         }
         if self.rem.is_some() { self.service_remote(shell, usb); return; }
         if self.engine.ep.is_some() { self.drain_engine(); }
-        let Some(c) = self.cur.as_mut() else { return };
+        if self.cur.is_none() { return; }
         // C3.181: parado (pausa, arraste da barra), o quadro do instante parado continua chegando
         let Some((t, live)) = shell.video_clock().map(|t| (t, true)).or_else(|| shell.video_still().map(|t| (t, false))) else { return };
-        // C3.124: mesmo sem decodificar nesta volta, o quadro da hora sai da fila de prontos (o vídeo não para)
-        Self::show_next(c, shell, usb, t as f64, decode, live);
+        // C3.124: mesmo sem decodificar nesta volta, o quadro da hora sai da fila de prontos (o vídeo não para).
+        // C22.9: preso ao vblank, o quadro só troca na volta do vblank (`pick.now`), pelo relógio fino
+        let tp = { let t = t; let live = live; let p = self.pick; let base = t as f64; if !live { base } else { (match p.smooth { Some(s) if (s - base).abs() < 0.25 => s, _ => base }) + p.bias } };
+        let select = !live || self.pick.now;
+        let c = self.cur.as_mut().unwrap();
+        if let Some(pts) = Self::show_next(c, shell, usb, tp, decode, live, select) { self.picked = Some((pts, tp)); }
     }
 
     /// C3.126: sem vídeo aberto, o que o motor ainda mandar é respondido "vazio" (ele nunca fica esperando um bloco).
@@ -439,7 +527,7 @@ impl VideoPlay {
         while let Some(m) = crate::ipc::next_media() {
             let (k, p) = crate::ipc::parts(&m);
             match k {
-                fp::K_READ => if let Some((block, _)) = fp::decode_read(p) { self.engine.send(fp::K_READ_DONE, &fp::encode_read_done(block, 0)); },
+                fp::K_READ => if let Some((block, _, seq)) = fp::decode_read(p) { self.engine.send(fp::K_READ_DONE, &fp::encode_read_done(block, 0, seq)); },
                 fp::K_FRAME => if let Some(f) = fp::Frame::decode(p) { self.engine.send(fp::K_RELEASE, &fp::encode_release(f.idx, f.gen)); },
                 _ => {}
             }
@@ -450,19 +538,24 @@ impl VideoPlay {
     fn service_remote(&mut self, shell: &mut Shell, usb: &mut Usb) {
         crate::ipc::pump();
         let eng = &self.engine;
+        let io_deadline = self.io_deadline;
         let Some(r) = self.rem.as_mut() else { return };
         let mut failed = false;
         while let Some(m) = crate::ipc::next_media() {
             let (k, p) = crate::ipc::parts(&m);
             match k {
-                fp::K_READ => if let Some((block, win)) = fp::decode_read(p) {
+                fp::K_READ => if let Some((block, win, seq)) = fp::decode_read(p) {
                     // bloco do arquivo para a janela compartilhada (só a janela que o motor anunciou). C3.180: lido aos
                     // pedaços, uma fatia por volta do laço (`serve_read`), sem parar a interface
                     if win == eng.io && eng.io_len >= fp::IO_BLOCK as usize {
-                        r.abort_read(eng);
-                        r.rd = Some((block, win, 0));
+                        // C27.7: o mesmo bloco pedido de novo (o motor achou que demorou): continua de onde parou, com o
+                        // número novo. Antes a leitura era cancelada e recomeçava do zero, e a resposta do cancelamento
+                        // era tomada como a do pedido novo
+                        let mesmo = r.rd.is_some_and(|l| l.block == block && l.win == win);
+                        if mesmo { if let Some(l) = r.rd.as_mut() { l.seq = seq; } }
+                        else { r.abort_read(eng); r.rd = Some(Leitura { block, win, got: 0, seq, erros: 0 }); }
                     } else {
-                        eng.send(fp::K_READ_DONE, &fp::encode_read_done(block, 0));
+                        eng.send(fp::K_READ_DONE, &fp::encode_read_done(block, 0, seq));
                     }
                 },
                 fp::K_OPENED => if let Some(o) = Opened::decode(p) {
@@ -477,6 +570,8 @@ impl VideoPlay {
                 fp::K_FRAME => if let (Some(f), Some(o)) = (fp::Frame::decode(p), r.opened.as_ref()) {
                     let pts = f.pts_us as f64 / 1e6;
                     let stale = r.seek_guard.is_some_and(|(tg, at)| sys::time_ms().saturating_sub(at) < 800 && pts > tg + 1.5);
+                    // C27.5: quadro de outra geração de superfícies (arranjo ou vídeo anterior): devolve sem olhar
+                    if f.serial != o.serial { r.diag_refused += 1; eng.send(fp::K_RELEASE, &fp::encode_release(f.idx, f.gen)); continue; }
                     if stale { r.diag_stale += 1; eng.send(fp::K_RELEASE, &fp::encode_release(f.idx, f.gen)); }
                     else if shm_view(&o.desc, f.va).is_some() { r.diag_recv += 1; r.diag_last_recv_pts = f.pts_us as f64 / 1e6; r.ready.push(f.pts_us as f64 / 1e6, RFrame { idx: f.idx, gen: f.gen, va: f.va, gtt: f.gtt }); }
                     else { r.diag_refused += 1; eng.send(fp::K_RELEASE, &fp::encode_release(f.idx, f.gen)); }
@@ -487,8 +582,9 @@ impl VideoPlay {
                 _ => {}
             }
         }
-        // C3.180: um pedaço do bloco que o motor pediu (o resto nas proximas voltas)
-        r.serve_read(eng, usb);
+        // C3.180: um pedaço do bloco que o motor pediu (o resto nas proximas voltas). C22.9: na volta do vblank, depois
+        // da cópia do quadro (`late_work`): a leitura do pendrive (~14 ms) não atrasa a imagem
+        if !self.pick.defer_io { r.serve_read(eng, usb, io_deadline); }
         if failed && r.opened.is_none() {
             // o motor recusou: tenta decodificar aqui (formatos que só a GUI conhece, ou só áudio)
             let r = self.rem.take().unwrap();
@@ -512,6 +608,7 @@ impl VideoPlay {
             }
             return;
         }
+        let pick = self.pick;
         let Some(r) = self.rem.as_mut() else { return };
         let eng = &self.engine;
         let Some(o) = r.opened else { return };
@@ -533,9 +630,14 @@ impl VideoPlay {
                 now, r.path, if o.engine == fp::EngineKind::Gpu { "GPU (VDBox)" } else { "CPU (software)" }, o.width, o.height, o.desc.layout, t,
                 r.diag_recv, r.diag_refused, r.diag_last_recv_pts, r.frames, r.diag_last_shown_pts, r.ready.len(), (t as f64 - r.diag_last_shown_pts) * 1000.0,
                 if shell.video_plane().is_some() { "sim" } else { "nao (RGB pelo canvas)" },
-                if r.ov_on { "MOSTRANDO (a CPU nao toca nos pixels)" } else if r.last.as_ref().is_some_and(|l| l.1.gtt != 0) { "superficies prontas na GGTT, plano desligado" } else { "desligado (overlay=1 em /downloads/video.cfg liga)" }, r.diag_stale));
+                if r.ov_on { "MOSTRANDO (a CPU nao toca nos pixels)" } else if r.last.as_ref().is_some_and(|l| l.1.gtt != 0) { "superficies prontas na GGTT, plano desligado" } else { "desligado (overlay=1 em /config/video.cfg liga)" }, r.diag_stale));
         }
-        let show = r.ready.take_due(t as f64, |f| eng.send(fp::K_RELEASE, &fp::encode_release(f.idx, f.gen)));
+        // C22.9: preso ao vblank, o quadro só troca na volta do vblank, escolhido pelo relógio fino mais o ajuste de fase
+        let tp = if !live { t as f64 } else { (match pick.smooth { Some(s) if (s - t as f64).abs() < 0.25 => s, _ => t as f64 }) + pick.bias };
+        let show = if !live || pick.now { r.ready.take_due(tp, |f| eng.send(fp::K_RELEASE, &fp::encode_release(f.idx, f.gen))) } else { None };
+        if let Some((pts, _)) = show.as_ref() { self.picked = Some((*pts, tp)); }
+        let Some(r) = self.rem.as_mut() else { return };
+        let eng = &self.engine;
         if let Some((pts, f)) = show {
             r.frames += 1;
             if r.frames == 1 {
@@ -633,10 +735,11 @@ impl VideoPlay {
     /// Decodificar e mostrar ficam separados: a interface só compõe quadros que já estavam prontos.
     /// C3.181: `live = false` com o vídeo parado em `t` (pausa, arraste da barra): mostra o quadro de `t` sem
     /// declarar fim nem saltar para alcançar o som.
-    fn show_next(c: &mut Cur, shell: &mut Shell, usb: &mut Usb, t: f64, decode: bool, live: bool) {
-        if live && c.ended && c.ready.is_empty() { shell.video_ended(&c.path); return; }
-        let Some((path, w, h)) = shell.video_view() else { return };
-        if path != c.path { return; }
+    fn show_next(c: &mut Cur, shell: &mut Shell, usb: &mut Usb, t: f64, decode: bool, live: bool, select: bool) -> Option<f64> {
+        if live && c.ended && c.ready.is_empty() { shell.video_ended(&c.path); return None; }
+        let Some((path, w, h)) = shell.video_view() else { return None };
+        if path != c.path { return None; }
+        let mut picked = None;
         // C3.114: um único passo de demux/decodificação por chamada.
         // Isso limita o trabalho consecutivo no laço da GUI e mantém a fila de saída curta.
         c.st.set_late(t);
@@ -652,8 +755,9 @@ impl VideoPlay {
             c.ended = finished;
             if let Some((pts, f)) = frame { c.ready.push(pts, f); }
         }
-        let show = { let st = &mut c.st; c.ready.take_due(t, |f| st.recycle(f)) };
+        let show = if select { let st = &mut c.st; c.ready.take_due(t, |f| st.recycle(f)) } else { None };
         if let Some((pts, f)) = show {
+            picked = Some(pts);
             // atrasado mais de 150 ms por várias voltas seguidas: modo rápido (AV1 pula os filtros dos quadros que
             // ninguém usa de referência; imagem quase igual, bem mais leve)
             if live && t - pts > 0.15 { c.behind += 1; } else { c.behind = 0; }
@@ -703,5 +807,6 @@ impl VideoPlay {
             }
         }
         if live && c.ended && c.ready.is_empty() { shell.video_ended(&c.path); }
+        picked
     }
 }

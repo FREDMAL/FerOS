@@ -1,0 +1,19 @@
+[package]
+name = "fer-uefi-loader"
+version = "0.1.0"
+edition = "2021"
+description = "C22.8: carregador UEFI do FerOS (substitui o GRUB no disco instalado; o GRUB fica de reserva)"
+
+[[bin]]
+name = "ferload"
+path = "src/main.rs"
+test = true
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

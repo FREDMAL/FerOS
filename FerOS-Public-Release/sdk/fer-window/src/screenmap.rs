@@ -15,6 +15,8 @@ pub const F_OWNER: u32 = 1;
 pub const F_APP_FOCUS: u32 = 2;
 /// Alguma janela cobre o retângulo do vídeo da GUI: o vídeo vai pelo canvas (RGB), não direto à tela.
 pub const F_OVERLAY_COVERED: u32 = 4;
+/// C22.8: nenhuma janela de aplicativo: a GUI escreve direto na tela (zero cópia extra) e o servidor não compõe.
+pub const F_DIRECT: u32 = 8;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot { pub flags: u32, pub rects: alloc::vec::Vec<Rect> }
@@ -23,6 +25,8 @@ impl Snapshot {
     pub fn owner(&self) -> bool { self.flags & F_OWNER != 0 }
     pub fn app_focus(&self) -> bool { self.flags & F_APP_FOCUS != 0 }
     pub fn overlay_covered(&self) -> bool { self.flags & F_OVERLAY_COVERED != 0 }
+    /// C22.8: a GUI pode apresentar direto na tela (o servidor está sem janelas de aplicativo).
+    pub fn direct(&self) -> bool { self.flags & F_DIRECT != 0 }
     pub fn hit(&self, x: i32, y: i32) -> bool { self.rects.iter().any(|r| r.contains(x, y)) }
 }
 

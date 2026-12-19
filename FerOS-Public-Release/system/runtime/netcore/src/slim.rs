@@ -6,7 +6,7 @@
 //! leitura rápida. É isso que permite baixar a página INTEIRA, sem o antigo corte de 96 KiB.
 //!
 //! O que sai:
-//! * o código de `<script>` que não é JavaScript clássico (`type="module"`, JSON, modelos) e o que passar de
+//! * o código de `<script>` que não é JavaScript (JSON, modelos; C31: módulos ficam, o motor já os roda) e o que passar de
 //!   `MAX_JS` no total (o script inteiro sai, nunca pela metade) — o resto fica para o motor de JavaScript;
 //! * elementos inteiros `<noscript>`, `<template>`, `<svg>`, `<iframe>`, `<object>`, `<canvas>` (o parser os
 //!   pula até o `</nome` correspondente; aqui também, com a mesma regra);
@@ -197,7 +197,7 @@ impl Slim {
     }
 }
 
-/// A tag `<script …>` é de JavaScript clássico (sem `type`, ou um tipo JavaScript; `type="module"` não)?
+/// A tag `<script …>` é de JavaScript (sem `type`, um tipo JavaScript ou, desde a C31, `type="module"`)?
 fn classic_js(tag: &[u8]) -> bool {
     let t: Vec<u8> = tag.iter().map(u8::to_ascii_lowercase).collect();
     let Some(p) = t.windows(5).position(|w| w == b"type=") else { return true };
@@ -209,7 +209,7 @@ fn classic_js(tag: &[u8]) -> bool {
         _ => v.iter().take_while(|c| !c.is_ascii_whitespace() && **c != b'>').copied().collect(),
     };
     let v = core::str::from_utf8(&v).unwrap_or("").trim();
-    matches!(v, "" | "text/javascript" | "application/javascript" | "application/x-javascript" | "text/ecmascript" | "application/ecmascript" | "text/jscript")
+    matches!(v, "" | "module" | "text/javascript" | "application/javascript" | "application/x-javascript" | "text/ecmascript" | "application/ecmascript" | "text/jscript")
 }
 
 /// Avança a procura de `pat` (que começa com '<', único no padrão) com o byte `c` (comparação sem caixa).
@@ -305,5 +305,11 @@ mod tests {
             b"<p>&lt;script&gt; literal</p><canvas>c</canvas><select><option>s</select>",
         ];
         for p in pages { assert_eq!(html::parse(&slim_all(p, 1)), html::parse(p), "{}", String::from_utf8_lossy(p)); }
+    }
+    /// C31: módulos ES embutidos agora rodam no motor: o código deles fica na página.
+    #[test]
+    fn c31_modulo_embutido_fica() {
+        let p = b"<p>a</p><script type=module>import { f } from './f.js'; f();</script><script type='application/ld+json'>{}</script>";
+        assert_eq!(slim_all(p, 7), b"<p>a</p><script type=module>import { f } from './f.js'; f();</script><script type='application/ld+json'></script>");
     }
 }

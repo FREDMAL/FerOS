@@ -25,8 +25,10 @@ pub const FRAME_MS: u64 = 16;
 pub const CALL_WAIT_MS: u64 = 20_000;
 
 pub fn parent() -> u32 { app_protocol::parent_endpoint() }
+/// C27: comando do app à interface, pela IDA dela (os eventos dela vêm pela nossa volta). A ida da interface só tem
+/// os comandos dos apps (os eventos dos serviços foram para a volta dela), então cheia é raro: tenta por até 50 ms.
 pub fn send(to: u32, kind: u16, p: &[u8]) -> bool {
-    for _ in 0..50 { if sys::send(to, kind, p) >= 0 { return true; } sys::sleep_ms(1); }
+    for _ in 0..50 { if fer_rt::rodovia::mandar(to, kind, p) >= 0 { return true; } sys::sleep_ms(1); }
     false
 }
 pub fn to_parent(m: &FromApp) { let (k, p) = m.encode(); let _ = send(parent(), k, &p); }
@@ -253,8 +255,8 @@ pub fn boot<A>(tag: &'static str, title: &str) -> Result<(usize, usize, u64, Sur
         if sys::time_ms().saturating_sub(t0) > 10_000 { println!("[{}] a interface nao mandou a configuracao", tag); return Err(2); }
         sys::sleep_ms(2);
     };
-    let _ = sys::send(parent(), app_protocol::KIND_HELLO, &[app_protocol::VERSION]);
-    let _ = sys::send(parent(), app_protocol::KIND_TITLE, title.as_bytes());
+    let _ = fer_rt::rodovia::mandar(parent(), app_protocol::KIND_HELLO, &[app_protocol::VERSION]);
+    let _ = fer_rt::rodovia::mandar(parent(), app_protocol::KIND_TITLE, title.as_bytes());
     let side = (w.max(h) as u32).min(MAX_SIDE);
     let extra = mailbox_rows(side);
     let (px, _) = match sys::app_surface_alloc(side, side + extra) {

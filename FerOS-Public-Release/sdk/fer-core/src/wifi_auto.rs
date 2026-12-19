@@ -13,7 +13,7 @@ use alloc::{format, string::String, vec::Vec};
 use netcore::proto::wifi as pw;
 
 /// Onde fica (fora de /downloads: não aparece na pasta Downloads do app Arquivos).
-pub const CFG_FILE: &str = "/config/wifi.cfg";
+pub const CFG_FILE: &str = "/config/wifi.cfg"; // igual a fer_rt::paths::WIFI
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WifiCfg { pub on: bool, pub ssid: String, pub pass: String }
@@ -60,6 +60,9 @@ pub struct AutoWifi {
     connect_at: Option<u64>,
     connect_tries: usize,
     dirty: bool,
+    /// C26: sono profundo: o rádio foi desligado pelo sistema (não pela pessoa). Enquanto dura, nada é religado e a
+    /// configuração não muda; ao acordar, liga de novo e volta para a rede guardada na hora.
+    sleeping: bool,
 }
 
 fn idle(s: u8) -> bool { s == pw::S_READY }
@@ -67,8 +70,22 @@ fn linked(s: u8) -> bool { s == pw::S_LINK || s == pw::S_ONLINE }
 
 impl AutoWifi {
     pub fn new(cfg: Option<WifiCfg>) -> AutoWifi {
-        AutoWifi { cfg: cfg.unwrap_or_default(), pending: None, enable_at: None, enable_tries: 0, connect_at: None, connect_tries: 0, dirty: false }
+        AutoWifi { cfg: cfg.unwrap_or_default(), pending: None, enable_at: None, enable_tries: 0, connect_at: None, connect_tries: 0, dirty: false, sleeping: false }
     }
+
+    /// C26: entra no sono profundo. `Some(Disable)` se o rádio estava ligado na configuração (o pedido vai direto ao
+    /// `net-svc`, sem passar por `on_user`: a escolha da pessoa continua "ligado").
+    pub fn sleep(&mut self) -> Option<WifiRequest> {
+        if self.sleeping { return None; }
+        self.sleeping = true;
+        self.cfg.on.then_some(WifiRequest::Disable)
+    }
+    /// C26: acorda: a próxima volta religa e reconecta sem esperar os intervalos de nova tentativa.
+    pub fn wake(&mut self) {
+        if !core::mem::take(&mut self.sleeping) { return; }
+        self.enable_at = None; self.enable_tries = 0; self.connect_at = None; self.connect_tries = 0;
+    }
+    pub fn sleeping(&self) -> bool { self.sleeping }
 
     /// Um pedido da pessoa (chave, rede escolhida, esquecer) a caminho do `net-svc`.
     pub fn on_user(&mut self, r: &WifiRequest, now: u64) {
@@ -88,6 +105,7 @@ impl AutoWifi {
     /// A cada volta, com o estado do Wi-Fi (`None` = o serviço ainda não respondeu) e a rede conectada. Devolve um
     /// pedido automático (ligar ou reconectar), se for a hora.
     pub fn tick(&mut self, state: Option<u8>, cur_ssid: &str, now: u64) -> Option<WifiRequest> {
+        if self.sleeping { return None; }
         let s = state?;
         // a rede pedida pela pessoa conectou: passa a ser a guardada
         if linked(s) {
@@ -135,6 +153,24 @@ mod tests {
     use super::*;
 
     fn cfg(on: bool, ssid: &str, pass: &str) -> WifiCfg { WifiCfg { on, ssid: ssid.into(), pass: pass.into() } }
+
+    #[test]
+    fn c26_sono_desliga_o_radio_sem_mudar_a_escolha_e_acordar_reconecta_na_hora() {
+        let mut a = AutoWifi::new(Some(cfg(true, "Casa", "segredo123")));
+        assert_eq!(a.sleep(), Some(WifiRequest::Disable));
+        assert_eq!(a.sleep(), None, "já dormindo");
+        // o rádio desligado não é religado durante o sono, e a configuração continua "ligado" (nada a gravar)
+        assert_eq!(a.tick(Some(pw::S_OFF), "", 1_000), None);
+        assert!(a.cfg.on && a.take_save().is_none());
+        a.wake();
+        assert_eq!(a.tick(Some(pw::S_OFF), "", 2_000), Some(WifiRequest::Enable));
+        assert_eq!(a.tick(Some(pw::S_READY), "", 4_000), Some(WifiRequest::Connect { ssid: "Casa".into(), pass: "segredo123".into() }));
+        // Wi-Fi desligado pela pessoa: o sono não pede nada
+        let mut b = AutoWifi::new(Some(cfg(false, "Casa", "x")));
+        assert_eq!(b.sleep(), None);
+        b.wake();
+        assert_eq!(b.tick(Some(pw::S_OFF), "", 1_000), None);
+    }
 
     #[test]
     fn c226_arquivo_ida_e_volta_com_espacos_e_acentos() {

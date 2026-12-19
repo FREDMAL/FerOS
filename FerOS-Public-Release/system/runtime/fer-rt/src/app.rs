@@ -60,7 +60,7 @@ impl AppManager {
         if sys::caps() & (1 << 4) == 0 { return Err(LaunchError::MissingSpawnCapability); }
         let (endpoint, pid) = sys::spawn(program, capabilities, send_mask).map_err(LaunchError::Kernel)?;
         // C3.185.1: "eu sou o seu pai": o app aprende o endpoint de verdade da interface
-        if endpoint != 0 { let _ = sys::send(endpoint, crate::app_protocol::KIND_PARENT, &[crate::app_protocol::VERSION]); }
+        if endpoint != 0 { let _ = crate::rodovia::mandar(endpoint, crate::app_protocol::KIND_PARENT, &[crate::app_protocol::VERSION]); }
         let process = AppProcess { program, from_file: false, pid, endpoint, capabilities };
         self.running.push(process);
         Ok(process)
@@ -95,7 +95,7 @@ impl AppManager {
         let _ = sys::close(fd as u64);
         let bytes = loaded.map_err(LaunchError::Kernel)?;
         let (endpoint, pid) = sys::spawn_image(&bytes, capabilities, send_mask).map_err(LaunchError::Kernel)?;
-        if endpoint != 0 { let _ = sys::send(endpoint, crate::app_protocol::KIND_PARENT, &[crate::app_protocol::VERSION]); }
+        if endpoint != 0 { let _ = crate::rodovia::mandar(endpoint, crate::app_protocol::KIND_PARENT, &[crate::app_protocol::VERSION]); }
         let process = AppProcess { program: 0, from_file: true, pid, endpoint, capabilities };
         self.running.push(process);
         self.running_files.push((pid, String::from(path)));
@@ -188,10 +188,12 @@ impl AppManager {
 
     /// Envia uma mensagem IPC ao aplicativo iniciado por este gerenciador.
     /// O kernel carimba o remetente e confere a mascara de destinos do processo.
+    /// C27: o que a interface manda ao app (toque, tecla, tamanho, "visível", "terminou o pedido") é EVENTO: vai pela
+    /// VOLTA do app. A ida dele fica livre para o que o app pede (e as respostas que ele espera dos serviços).
     pub fn send_to(&self, pid: u32, kind: u16, payload: &[u8]) -> Result<(), LaunchError> {
         let process = self.running.iter().find(|p| p.pid == pid).ok_or(LaunchError::Kernel(-3))?;
         if process.endpoint == 0 { return Err(LaunchError::Kernel(-13)); }
-        let result = sys::send(process.endpoint, kind, payload);
+        let result = crate::rodovia::avisar(process.endpoint, kind, payload);
         if result == 0 { Ok(()) } else { Err(LaunchError::Kernel(result)) }
     }
 

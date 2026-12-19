@@ -3,6 +3,12 @@
 //! subindo na versão atual e a próxima tentativa recomeça.
 use crate::grub::{self, Env};
 use crate::install::{mkdir_ok, mount_esp, read_file, write_file, InstallError, IO_CHUNK};
+
+/// C22.9: tamanho de cada passo das cópias locais (arquivo igual ao do slot em uso) e da conferência. Antes era o
+/// `IO_CHUNK` (256 KiB) e um passo é indivisível: em segundo plano, com orçamento de 64 KiB por volta, cada volta da
+/// interface ainda fazia 256 KiB de leitura e gravação (~27 ms no Surface Go). Em primeiro plano o laço faz vários
+/// passos por chamada, então o total por volta não muda.
+pub const LOCAL_STEP: usize = 64 * 1024;
 use crate::manifest::{FileEntry, Manifest};
 use crate::Block;
 use alloc::{format, string::{String, ToString}, vec::Vec};
@@ -110,6 +116,8 @@ pub struct Updater {
     /// C18: baixa e confere, mas NÃO arma o boot de teste: a versão fica pronta no slot livre até a pessoa mandar
     /// instalar (`install_staged`). É o que a atualização automática em segundo plano usa.
     pub stage_only: bool,
+    /// C22.8: pedaços que já estavam certos no slot de destino (de uma tentativa anterior interrompida).
+    pub resumed_parts: u32,
 }
 
 impl Updater {
@@ -124,7 +132,7 @@ impl Updater {
         let total = manifest.files.iter().map(|f| f.size).sum();
         Ok(Updater {
             target: grub::other(installed.slot), slot: installed.slot, current: installed.manifest.clone(), manifest, from_media,
-            phase: Phase::Prepare, fat: None, done_bytes: 0, total_bytes: total, fetched_bytes: 0, log: Vec::new(), stage_only: false,
+            phase: Phase::Prepare, fat: None, done_bytes: 0, total_bytes: total, fetched_bytes: 0, log: Vec::new(), stage_only: false, resumed_parts: 0,
         })
     }
 
@@ -149,7 +157,7 @@ impl Updater {
         let total = m.files.iter().map(|f| f.size).sum();
         Ok(Updater {
             target, slot: installed.slot, current: installed.manifest.clone(), manifest: m, from_media: false,
-            phase: Phase::Mount, fat: None, done_bytes: 0, total_bytes: total, fetched_bytes: 0, log: Vec::new(), stage_only: false,
+            phase: Phase::Mount, fat: None, done_bytes: 0, total_bytes: total, fetched_bytes: 0, log: Vec::new(), stage_only: false, resumed_parts: 0,
         })
     }
 
@@ -208,11 +216,16 @@ impl Updater {
                     let (fat, _) = mount_esp(disk)?;
                     self.fat = Some(fat);
                     let t = self.target;
-                    // o slot de destino pode ter uma versão velha (ou uma atualização interrompida): limpa
+                    // o slot de destino pode ter uma versão velha (ou uma atualização interrompida). C22.8: os arquivos que
+                    // esta versão também tem ficam (cada pedaço é conferido pelo SHA-256 antes de ser aproveitado: uma
+                    // queda de rede no meio não recomeça tudo do zero); o resto sai, e o boot.cfg/manifesto sempre (o
+                    // slot só volta a ser inicializável no fim, no Arm)
                     let dir = format!("/feros/{t}");
                     mkdir_ok(self.fat(), disk, "/feros")?;
                     mkdir_ok(self.fat(), disk, &dir)?;
-                    let old: Vec<String> = self.fat().list(disk, &dir)?.into_iter().filter(|e| !e.dir).map(|e| e.name).collect();
+                    let keep: Vec<String> = self.manifest.files.iter().map(|f| f.file.to_ascii_lowercase()).collect();
+                    let old: Vec<String> = self.fat().list(disk, &dir)?.into_iter().filter(|e| !e.dir).map(|e| e.name)
+                        .filter(|n| !keep.contains(&n.to_ascii_lowercase())).collect();
                     for n in old { self.fat().unlink(disk, &format!("{dir}/{n}"))?; }
                     self.fat().sync(disk)?;
                     self.log.push(format!("slot {t} limpo; {} a baixar", crate::human_size(self.download_bytes())));
@@ -221,17 +234,23 @@ impl Updater {
                 }
                 Phase::Fetch { file, part } => {
                     let Some(f) = self.manifest.files.get(file).cloned() else {
+                        if self.resumed_parts > 0 { self.log.push(format!("{} pedaço(s) aproveitados de uma tentativa anterior (conferidos pelo SHA-256)", self.resumed_parts)); }
                         self.done_bytes = 0;
                         self.phase = Phase::Verify { file: 0, off: 0, h: Sha256::new() };
                         continue;
                     };
                     let path = format!("/feros/{}/{}", self.target, f.file);
-                    if part == 0 { self.fat().create(disk, &path)?; }
+                    if part == 0 {
+                        // C22.8: um arquivo de uma tentativa anterior fica (os pedaços certos são aproveitados), a não ser
+                        // que esteja maior que o novo (sobraria lixo no fim)
+                        let size = self.fat().stat(disk, &path).ok().filter(|s| !s.0).map(|s| s.1);
+                        if size.is_none_or(|s| s > f.size) { self.fat().create(disk, &path)?; }
+                    }
                     if self.unchanged(&f) {
                         // igual ao do slot em uso: cópia local, sem rede
                         let from = format!("/feros/{}/{}", self.slot, f.file);
-                        let off = part as u64 * IO_CHUNK as u64;
-                        let n = (f.size - off).min(IO_CHUNK as u64) as usize;
+                        let off = part as u64 * LOCAL_STEP as u64;
+                        let n = (f.size - off).min(LOCAL_STEP as u64) as usize;
                         let mut buf = alloc::vec![0u8; n];
                         let got = self.fat().read(disk, &from, off, &mut buf)?;
                         if got != n { return Err(InstallError::Disk(format!("{from} menor que o manifesto"))); }
@@ -259,6 +278,22 @@ impl Updater {
                         }
                         // o disco não tem o que o manifesto diz (estragou?): baixa este pedaço
                     }
+                    // C22.8: já baixado numa tentativa anterior (interrompida)? Confere o SHA-256 do pedaço no destino
+                    {
+                        let off = part as u64 * chunk;
+                        let n = (f.size - off).min(chunk) as usize;
+                        if n > 0 && self.fat().stat(disk, &path).is_ok_and(|s| s.1 >= off + n as u64) {
+                            let mut buf = alloc::vec![0u8; n];
+                            let got = self.fat().read(disk, &path, off, &mut buf)?;
+                            if got == n && f.parts.get(part).is_some_and(|h| &crate::sha256_hex(&buf) == h) {
+                                self.done_bytes += n as u64;
+                                self.resumed_parts += 1;
+                                spent += n;
+                                self.phase = if part + 1 < parts { Phase::Fetch { file, part: part + 1 } } else { Phase::Fetch { file: file + 1, part: 0 } };
+                                continue;
+                            }
+                        }
+                    }
                     match src.chunk(&f, part, chunk) {
                         Poll::Pending => { self.phase = Phase::Fetch { file, part }; return Ok(Progress::Working); }
                         Poll::Ready(Err(e)) => return Err(InstallError::Media(format!("{}: {e}", f.file))),
@@ -279,7 +314,7 @@ impl Updater {
                 Phase::Verify { file, off, mut h } => {
                     let Some(f) = self.manifest.files.get(file).cloned() else { self.phase = Phase::Arm; continue; };
                     let path = format!("/feros/{}/{}", self.target, f.file);
-                    let n = ((f.size - off) as usize).min(IO_CHUNK);
+                    let n = ((f.size - off) as usize).min(if budget < IO_CHUNK { LOCAL_STEP } else { IO_CHUNK });
                     let mut buf = alloc::vec![0u8; n];
                     let got = self.fat().read(disk, &path, off, &mut buf)?;
                     if got != n { return Err(InstallError::Verify(format!("{} ficou menor no disco", f.file))); }
@@ -373,6 +408,51 @@ mod tests {
         assert_eq!(nothing.delivered, 0, "nada baixado de novo");
         let armed = read_installed(&mut d).unwrap();
         assert_eq!(armed.env.slot_var("fer_try"), Some('B'));
+    }
+
+    /// C22.8: a rede cai no meio (o aparelho no Wi-Fi): a 2ª tentativa aproveita os pedaços já gravados no slot livre
+    /// (conferidos pelo SHA-256) e baixa só o resto; um pedaço estragado no disco é baixado de novo.
+    #[test]
+    fn c228_atualizacao_interrompida_continua_de_onde_parou() {
+        struct Cut { media: MemMedia, left: u32, delivered: u64 }
+        impl Fetch for Cut {
+            fn chunk(&mut self, file: &FileEntry, index: usize, chunk: u64) -> Poll<Result<Vec<u8>, String>> {
+                if self.left == 0 { return Poll::Ready(Err("conexao cortada".into())); }
+                self.left -= 1;
+                let r = MediaFetch(&mut self.media).chunk(file, index, chunk);
+                if let Poll::Ready(Ok(v)) = &r { self.delivered += v.len() as u64; }
+                r
+            }
+        }
+        let (mut d, _) = installed_disk();
+        let inst = read_installed(&mut d).unwrap();
+        let gui2: Vec<u8> = (0..2_600_000u32).map(|i| (i * 13 % 251) as u8).collect();
+        let (text, m2) = media("20261204.1000", &gui2);
+        let pk = crate::manifest::public_key_of(&SECRET);
+        let mut u = Updater::new(&text, &pk, &inst, false, false).unwrap().staged();
+        let total_dl = u.download_bytes();
+        let mut cut = Cut { media: MemMedia { files: m2.files.clone() }, left: 2, delivered: 0 };
+        assert!(run_until_err(&mut u, &mut d, &mut cut).is_err(), "a rede caiu no 3º pedaço");
+        let first = cut.delivered;
+        assert!(first > 0 && first < total_dl);
+        // estraga um byte do 2º pedaço já gravado: esse tem que vir de novo
+        {
+            let (mut fat, _) = mount_esp(&mut d).unwrap();
+            let gname = Manifest::parse(&text).unwrap().files.iter().find(|f| f.size == gui2.len() as u64).unwrap().file.clone();
+            fat.write(&mut d, &format!("/feros/B/{gname}"), (1 << 20) + 5, b"Z").unwrap();
+            fat.sync(&mut d).unwrap();
+        }
+        let mut u2 = Updater::new(&text, &pk, &read_installed(&mut d).unwrap(), false, false).unwrap().staged();
+        let mut net = Net { media: m2, delivered: 0, pending_once: false };
+        run(&mut u2, &mut d, &mut net).unwrap();
+        assert_eq!(u2.resumed_parts, 1, "o 1º pedaço foi aproveitado; o 2º (estragado) veio de novo");
+        assert_eq!(net.delivered, total_dl - (1 << 20), "a 2ª tentativa baixou só o que faltava");
+        assert_eq!(read_installed(&mut d).unwrap().other.unwrap().build, "20261204.1000", "versão completa e conferida no slot B");
+    }
+
+    fn run_until_err(u: &mut Updater, d: &mut dyn Block, src: &mut dyn Fetch) -> Result<(), InstallError> {
+        for _ in 0..10_000 { if u.work(d, src, 256 * 1024)? == Progress::Done { return Ok(()); } }
+        panic!("nao terminou");
     }
 
     #[test]

@@ -58,7 +58,10 @@ struct Sw { port: Port, job: &'static AtomicPtr<Job> }
 struct ClientWin { id: u32, port: Port, area: Area, w: i32, h: i32, stride: usize, sw: Option<Sw>, dead: bool }
 
 /// A GUI entregou a tela.
-struct Owner { gui: Port, layer: Area, lw: i32, lh: i32, lstride: usize, fb_off: usize, pitch: usize, fmt: PixFmt, overlay: Option<Rect>, covered: bool, redamage: u32 }
+/// C22.8: `direct` = sem janela de aplicativo, a GUI escreve direto na tela e o servidor não compõe nada (custo zero).
+/// Ao sair do modo direto a camada pode estar velha: o servidor espera o primeiro dano da GUI (`layer_fresh`), no
+/// máximo até `wait_until` (µs do sistema).
+struct Owner { gui: Port, layer: Area, lw: i32, lh: i32, lstride: usize, fb_off: usize, pitch: usize, fmt: PixFmt, overlay: Option<Rect>, covered: bool, redamage: u32, direct: bool, layer_fresh: bool, wait_until: u64 }
 
 struct World {
     desk: Desktop,
@@ -169,7 +172,21 @@ impl World {
         if covered && !o.covered { o.redamage = 12; } // a GUI pode ter escrito o video por cima mais uma vez: repinta
         o.covered = covered;
         let focus_app = self.desk.focus.and_then(|f| self.desk.get(f)).is_some_and(|w| w.owner != SERVER);
-        let flags = screenmap::F_OWNER | if focus_app { screenmap::F_APP_FOCUS } else { 0 } | if covered { screenmap::F_OVERLAY_COVERED } else { 0 };
+        // C22.8: sem janela de aplicativo, a tela é da GUI (direto); com a primeira janela, composição de novo
+        let direct = !self.desk.wins.iter().any(|w| w.owner != SERVER);
+        if o.direct && !direct {
+            let full = Rect::new(0, 0, o.lw, o.lh);
+            self.desk.damage.add(full);
+            o.layer_fresh = false;
+            o.wait_until = kk::system_time() + 300_000;
+            println!("[app-server] janela de aplicativo: compondo de novo (a GUI vai para a camada)");
+        } else if !o.direct && direct {
+            println!("[app-server] nenhuma janela de aplicativo: a GUI escreve direto na tela (sem composicao)");
+        }
+        o.direct = direct;
+        let rects = if direct { alloc::vec::Vec::new() } else { rects };
+        let flags = screenmap::F_OWNER | if focus_app { screenmap::F_APP_FOCUS } else { 0 } | if covered { screenmap::F_OVERLAY_COVERED } else { 0 } | if direct { screenmap::F_DIRECT } else { 0 };
+        if direct { self.desk.take_damage(); }
         map.publish(flags, &rects);
     }
 }
@@ -236,9 +253,16 @@ impl Main {
             other => {
                 let mut w = lock(self.shared);
                 match other {
-                    ToServer::DesktopDamage { y0, y1 } => if let Some(o) = &w.owner {
+                    ToServer::DesktopDamage { y0, y1 } => if let Some(o) = w.owner.as_mut() {
+                        o.layer_fresh = true;
                         let r = Rect::new(0, y0 as i32, o.lw, y1 as i32 - y0 as i32);
-                        w.desk.damage.add(r);
+                        if !o.direct { w.desk.damage.add(r); }
+                    },
+                    // C22.8: só o retângulo que mudou
+                    ToServer::DesktopDamageRect { x0, y0, x1, y1 } => if let Some(o) = w.owner.as_mut() {
+                        o.layer_fresh = true;
+                        let r = Rect::new(x0 as i32, y0 as i32, x1 as i32 - x0 as i32, y1 as i32 - y0 as i32).intersect(&Rect::new(0, 0, o.lw, o.lh));
+                        if !o.direct && !r.is_empty() { w.desk.damage.add(r); }
                     },
                     ToServer::DesktopOverlay { r } => if let Some(o) = w.owner.as_mut() {
                         let new = (r.w > 0 && r.h > 0).then_some(r);
@@ -314,7 +338,7 @@ impl Main {
         }
         let map_id = self.map.as_ref().unwrap().id();
         let mut wd = lock(self.shared);
-        wd.owner = Some(Owner { gui, layer, lw: w, lh: h, lstride: stride, fb_off, pitch, fmt, overlay: None, covered: false, redamage: 0 });
+        wd.owner = Some(Owner { gui, layer, lw: w, lh: h, lstride: stride, fb_off, pitch, fmt, overlay: None, covered: false, redamage: 0, direct: false, layer_fresh: true, wait_until: 0 });
         wd.desk.set_screen(Rect::new(0, 0, w, h));
         let map = self.map();
         wd.publish_map(map.as_ref());
@@ -363,6 +387,14 @@ impl Main {
     /// Compõe o dano: as janelas com thread própria pintam ao mesmo tempo; o resto e o fundo, aqui.
     fn compose(&mut self) {
         let mut wd = lock(self.shared);
+        // C22.8: o mapa (com o modo direto) acompanha as janelas que nasceram/morreram desde o último quadro
+        let map = self.map();
+        wd.publish_map(map.as_ref());
+        if let Some(o) = wd.owner.as_ref() {
+            if o.direct { return; }
+            // saiu do modo direto: espera a GUI refazer a camada (no máximo 300 ms)
+            if !o.layer_fresh && kk::system_time() < o.wait_until { return; }
+        }
         let ov = wd.owner.as_mut().and_then(|o| if o.redamage > 0 { o.redamage -= 1; o.overlay } else { None });
         if let Some(ov) = ov {
             let mut cov = Region::new();
@@ -495,9 +527,17 @@ fn main() -> u8 {
     let t_start = sys::time_ms();
     if m.fb.is_none() { m.publish_surface(); }
     let mut last_check = kk::system_time();
+    let mut gave_up = false;
     let mut buf = [0u8; 128];
     loop {
-        if !m.published && m.fb.is_some() && !m.owner_active() && sys::time_ms().saturating_sub(t_start) > 1500 { println!("[app-server] a GUI nao entregou a tela: sigo como janela"); m.publish_surface(); }
+        // sem a tela em 1,5 s: tenta virar janela da GUI UMA vez (C3.175); recusada (a GUI o iniciou como compositor e a
+        // tela não cabe agora: tela girada, escala), fica quieto esperando a GUI entregar a tela (C22.8: antes tentava a
+        // cada volta, enchendo o serial e gastando processador)
+        if !m.published && !gave_up && m.fb.is_some() && !m.owner_active() && sys::time_ms().saturating_sub(t_start) > 1500 {
+            println!("[app-server] a GUI nao entregou a tela: tento ser janela");
+            m.publish_surface();
+            if !m.published { gave_up = true; println!("[app-server] a GUI nao quer a janela: espero ela entregar a tela (quieto)"); }
+        }
         // 1. modo janela: a entrada vem da GUI pelo protocolo de aplicativo (coordenadas da superficie)
         while let Some(ev) = app_protocol::poll_input() {
             let mut w = lock(shared);
@@ -508,10 +548,12 @@ fn main() -> u8 {
                     if code == 0x2A || code == 0x36 { w.shift = pressed; }
                     if let Some(o) = w.desk.key(code, pressed) { w.dispatch(alloc::vec![o]); }
                 }
+                app_protocol::AppInput::Resize { .. } => {}
             }
         }
         // 2. pedidos (clientes sem thread propria, criacao de janelas, a GUI dona da tela): espera ate 8 ms se nada a pintar
-        let wait = if lock(shared).desk.damage.is_empty() { 8_000 } else { 0 };
+        // C22.8: em modo direto (sem janelas) nada a compor: dorme até um pedido chegar (máx. 250 ms)
+        let wait = { let w = lock(shared); if w.owner.as_ref().is_some_and(|o| o.direct) || (w.owner.is_none() && gave_up) { 250_000 } else if w.desk.damage.is_empty() { 8_000 } else { 0 } };
         let mut first = true;
         loop {
             let r = m.port.read_etc(&mut buf, kk::B_RELATIVE_TIMEOUT, if first { wait } else { 0 });

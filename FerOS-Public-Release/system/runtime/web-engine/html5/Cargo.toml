@@ -1,0 +1,8 @@
+[package]
+name = "html5"
+version = "0.24.0"
+edition = "2021"
+license = "MIT"
+description = "Analisador HTML5 do Fer (tokenizador e construtor da árvore pela especificação), no_std; uma árvore só para o CSS e o JavaScript"
+
+[dependencies]

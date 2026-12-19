@@ -78,12 +78,18 @@ fn sort(values: &mut [u64]) {
     }
 }
 
+/// C27: o broker da medição é ESTÁTICO. Com as duas pistas (ida de 32 + volta de 64 por endereço) um `Ipc` tem ~237 KiB:
+/// criado na pilha de boot (256 KiB), como era antes, estourava a pilha e o kernel caía em falha dupla logo depois dos
+/// autotestes (a "barra parada em 0%"). Só esta função o usa, uma vez, no boot.
+static BENCH_IPC: Ipc = Ipc::new();
+
 fn ipc_pingpong() -> ([u64; IPC_SAMPLES], bool) {
     let mut samples = [0u64; IPC_SAMPLES];
-    let ipc = Ipc::new();
+    let ipc = &BENCH_IPC;
     if ipc.register(1).is_err() || ipc.register(2).is_err() { return (samples, false); }
-    let req = match Message::new(1, 2, 0xA1, b"ping") { Ok(v) => v, Err(_) => return (samples, false) };
-    let rsp = match Message::new(2, 1, 0xA2, b"pong") { Ok(v) => v, Err(_) => return (samples, false) };
+    // C27: a ida e volta de verdade: pedido pela ida (reserva o lugar) e resposta pela volta (usa a reserva)
+    let req = match Message::new(1, 2, 0xA1, b"ping") { Ok(v) => v.on_lane(crate::ipc::messages::P_QUER_RESPOSTA as u8), Err(_) => return (samples, false) };
+    let rsp = match Message::new(2, 1, 0xA2, b"pong") { Ok(v) => v.on_lane((crate::ipc::messages::P_VOLTA | crate::ipc::messages::P_RESPOSTA) as u8), Err(_) => return (samples, false) };
     // Warm-up curto para tirar a primeira falta fria do conjunto de amostras.
     for _ in 0..32 {
         if ipc.send_authorized(req, send_bit(2)).is_err() || ipc.receive(2).ok().flatten().is_none()
@@ -99,6 +105,8 @@ fn ipc_pingpong() -> ([u64; IPC_SAMPLES], bool) {
         if ipc.receive(1).ok().flatten().is_none() { return (samples, false); }
         *sample = read_tsc().saturating_sub(start);
     }
+    let _ = ipc.unregister(1);
+    let _ = ipc.unregister(2);
     (samples, true)
 }
 

@@ -14,7 +14,7 @@ import struct, os, re, socket, subprocess, sys, time
 
 ISO = sys.argv[1] if len(sys.argv) > 1 else "build/feros-v0.25.0.iso"
 OUT = "build/selfheal"
-PARAMS = "fer.test.disk_crash=400 fer.test.crash=acpi,net,usb,audio,input,toque"
+PARAMS = "fer.test.disk_crash=400 fer.test.crash=acpi,net,usb,audio,input,toque" + (" " + os.environ["FER_EXTRA"] if os.environ.get("FER_EXTRA") else "")
 os.makedirs(OUT, exist_ok=True)
 fails = []
 
@@ -29,7 +29,7 @@ def make_iso():
     subprocess.run(["rm", "-rf", tree, iso], check=True)
     subprocess.run(["cp", "-al", "build/iso", tree], check=True)
     cfg = f"{tree}/boot/grub/grub.cfg"
-    t = open(cfg).read()
+    t = open(cfg).read().replace("set default=1", "set default=0")  # C27.4: a entrada com autotestes
     os.remove(cfg)  # era um link para o original: grava um arquivo novo
     i = t.index("multiboot2 /boot/feros-x86_64.elf")
     j = t.index("\n", i)

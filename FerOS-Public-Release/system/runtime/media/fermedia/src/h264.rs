@@ -618,6 +618,16 @@ impl Session {
             // começo no meio (seek para um quadro I não-IDR): aceita I, com DPB vazio
             if !h0.slice_type.is_intra() { return Err(Error::Bitstream); }
         }
+        // C27.5: uma imagem que precisa de referência sem NENHUMA no DPB (a do começo se perdeu) não vai para a GPU: ela leria
+        // o endereço 0 e a tela inteira ficava verde. Antes de mexer no estado; a tela segura o último quadro bom
+        if !h0.idr && slices.iter().any(|s| !s.0.slice_type.is_intra()) && !self.dpb.iter().any(|r| r.surface.is_some()) { return Err(Error::Bitstream); }
+        // C27.7: `frame_num` pulou sem o SPS permitir lacunas: uma imagem de referência se perdeu no caminho (uma leitura do
+        // pendrive que falhou). Montar esta sobre o que sobrou é o borrão verde: recusa, antes de mexer no estado; quem
+        // chama espera o próximo quadro-chave
+        if self.started && !h0.idr && !sps.gaps_in_frame_num_allowed {
+            let max = sps.max_frame_num();
+            if h0.frame_num != self.prev_ref_frame_num && h0.frame_num != (self.prev_ref_frame_num + 1) % max { return Err(Error::Bitstream); }
+        }
         let mut unref = Vec::new();
         if h0.idr {
             unref.extend(self.dpb.iter().filter_map(|r| r.surface));
@@ -633,6 +643,7 @@ impl Session {
         let store: Vec<RefPic> = self.dpb.iter().copied().filter(|r| r.surface.is_some()).take(16).collect();
         let store_of = |p: &RefPic| store.iter().position(|s| s == p).map(|i| i as u8);
         let cur_poc = top.min(bottom);
+        let perto = (0..store.len()).min_by_key(|&i| (store[i].poc() as i64 - cur_poc as i64).abs());
         let mut plans = Vec::with_capacity(slices.len());
         let mut bitstream = Vec::new();
         for (hdr, _, _, nal) in &slices {
@@ -645,8 +656,9 @@ impl Session {
                 l.truncate(n);
                 for p in &l {
                     let e = store_of(p).map(|s| ListEntry { store: s, long_term: p.long_term });
-                    // inexistente/fora do store: aponta para a primeira referência (o hardware não pode ler lixo)
-                    list[x].push(e.unwrap_or(ListEntry { store: 0, long_term: false }));
+                    // inexistente/fora do store (o hardware não pode ler lixo): C27.5, aponta para a referência mais parecida com
+                    // esta imagem (a mais perto no tempo; era sempre a primeira, que pode ser de segundos atrás)
+                    list[x].push(e.unwrap_or_else(|| { let s = perto.unwrap_or(0); ListEntry { store: s as u8, long_term: store.get(s).is_some_and(|r| r.long_term) } }));
                 }
                 if l.is_empty() && !store.is_empty() { list[x].push(ListEntry { store: 0, long_term: store[0].long_term }); }
             }
@@ -862,6 +874,29 @@ mod tests {
         (d, s, o)
     }
     fn field(line: &str, k: &str) -> Option<String> { line.split(' ').find_map(|kv| kv.strip_prefix(k).and_then(|r| r.strip_prefix('=')).map(String::from)) }
+
+    /// C27.5: perdida a primeira imagem, nada que dependa dela vai para a GPU (era a tela verde); no próximo quadro
+    /// intra tudo volta. Perdida uma referência no meio, as listas só apontam para imagens que existem.
+    #[test]
+    fn c275_sem_referencia_nao_decodifica_e_uma_perdida_usa_a_mais_perto() {
+        for name in ["base", "main", "high"] {
+            let (d, _, _) = fixture(name);
+            let aus = crate::gen9::hwavc::tests::access_units(&d);
+            let mut s = Session::new();
+            for n in &aus[0] { if matches!(n[0] & 31, 7 | 8) { s.put_param(n).unwrap(); } }
+            assert_eq!(s.decode_au(&aus[1], 3).unwrap_err(), Error::Bitstream, "{name}: P sem nenhuma referencia");
+            assert!(s.dpb.is_empty());
+            // perde a 3a amostra e segue
+            let mut s = Session::new();
+            for (k, au) in aus.iter().enumerate() {
+                if k == 2 { continue; }
+                if let Ok(Some(r)) = s.decode_au(au, k) {
+                    for sl in &r.plan.slices { for e in sl.list.iter().flatten() { assert!((e.store as usize) < r.plan.store.len().max(1), "{name} #{k}"); } }
+                    assert!(r.plan.store.iter().all(|x| x.0 != 2), "{name}: a perdida nao aparece");
+                }
+            }
+        }
+    }
 
     /// Cada cabeçalho de slice (campos e, principalmente, onde começa o 1º macrobloco) igual ao `trace_headers` do ffmpeg.
     #[test]

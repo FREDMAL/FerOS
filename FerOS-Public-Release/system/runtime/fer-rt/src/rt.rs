@@ -89,7 +89,9 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let mut w = PanicBuf { b: [0; 1024], n: 0 };
     let _ = w.write_fmt(format_args!("panico em Ring 3 depois de {} ms de sistema ligado:\n{}\n", crate::sys::time_ms(), info));
     let _ = crate::sys::mkdir("/downloads");
-    let fd = crate::sys::open("/downloads/panico.txt", crate::abi::O_WRITE | crate::abi::O_CREATE | crate::abi::O_TRUNC);
+    let mut fd = crate::sys::open("/downloads/panico.txt", crate::abi::O_WRITE | crate::abi::O_CREATE | crate::abi::O_TRUNC);
+    // C22.8: processo em sandbox (navegador) só grava em /cache; a interface copia de lá
+    if fd < 0 { fd = crate::sys::open("/cache/panico.txt", crate::abi::O_WRITE | crate::abi::O_CREATE | crate::abi::O_TRUNC); }
     if fd >= 0 { crate::sys::write(fd as u64, &w.b[..w.n]); crate::sys::close(fd as u64); }
     crate::sys::exit(101)
 }

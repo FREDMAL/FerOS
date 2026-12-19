@@ -3,7 +3,7 @@
 //! simulado; aqui fica só o que toca o aparelho: achar o ISH, tirá-lo de D3, mapear a BAR0 e chamar o driver a cada
 //! volta do laço da GUI (sem interrupção: a campainha é consultada, ~1 µs por leitura).
 //!
-//! * `/downloads/rotacao.cfg`: `auto=0` trava a rotação (o botão "Rotação" do painel grava isto), `sensor=0` nem liga
+//! * `/config/rotacao.cfg`: `auto=0` trava a rotação (o botão "Rotação" do painel grava isto), `sensor=0` nem liga
 //!   o driver, `eixos=-y,x` corrige um sensor montado de outro jeito (padrão `x,y`).
 //! * `/downloads/sensor-diag.txt`: o que o driver fez (partida do firmware, clientes, dispositivos HID, propriedade do
 //!   acelerômetro), a última gravidade lida, o ângulo e a orientação. É o que mandar se a rotação não funcionar.
@@ -13,7 +13,7 @@ use fer_rt::sys;
 use sensorcore::ish::{self, Ish, Phase, Regs};
 use sensorcore::orient::{AxisMap, Orient};
 
-pub const CFG: &str = "/downloads/rotacao.cfg";
+pub const CFG: &str = fer_rt::paths::ROTACAO;
 const DIAG: &str = "/downloads/sensor-diag.txt";
 const ISH_DEVICE: u16 = 0x9D35;
 const ISH_BAR_LEN: usize = 0x400;
@@ -40,7 +40,7 @@ fn cfg_get(key: &str) -> Option<String> {
     crate::arq::load_text(CFG)?.lines().find_map(|l| l.trim().strip_prefix(key).and_then(|r| r.strip_prefix('=')).map(|v| v.trim().into()))
 }
 
-/// Grava `chave=valor` em `/downloads/rotacao.cfg` preservando as outras linhas.
+/// Grava `chave=valor` em `/config/rotacao.cfg` preservando as outras linhas.
 pub fn cfg_set(key: &str, val: &str) {
     let old = crate::arq::load_text(CFG).unwrap_or_default();
     let mut out = String::new();
@@ -58,7 +58,7 @@ impl Rotacao {
         let map = cfg_get("eixos").and_then(|e| AxisMap::parse(&e)).unwrap_or_default();
         let mut r = Rotacao { dev: None, orient: Orient::new(map), why: String::new(), pci: String::new(), last_diag: 0, last_samples: 0, last_phase: None, changes: 0 };
         // trava gravada pelo botão do painel (sem marcar como mudança: não regrava o arquivo)
-        if cfg_get("sensor").as_deref() == Some("0") { r.why = "desligado em /downloads/rotacao.cfg (sensor=0)".into(); r.save_diag(sys::time_ms()); return r; }
+        if cfg_get("sensor").as_deref() == Some("0") { r.why = "desligado em /config/rotacao.cfg (sensor=0)".into(); r.save_diag(sys::time_ms()); return r; }
         if sys::caps() & fer_rt::abi::CAP_PCI == 0 { r.why = "sem CAP_PCI".into(); r.save_diag(sys::time_ms()); return r; }
         let bdf = sys::pci_find(0x8086, ISH_DEVICE, 0);
         if bdf < 0 { r.why = format!("Intel ISH (8086:{:04X}) nao encontrado (errno {}): este aparelho nao tem o sensor por ISH", ISH_DEVICE, -bdf); r.save_diag(sys::time_ms()); return r; }
@@ -127,7 +127,7 @@ impl Rotacao {
                         s.x, s.y, s.z, now.saturating_sub(s.at), self.orient.angle, self.orient.tilt, if self.orient.flat { " (DEITADO: a orientacao nao muda)" } else { "" })),
                     None => t.push_str("gravidade: nenhuma leitura ainda\n"),
                 }
-                t.push_str(&format!("orientacao: {} ({} troca(s)); eixos {} (eixos= em /downloads/rotacao.cfg corrige)\n",
+                t.push_str(&format!("orientacao: {} ({} troca(s)); eixos {} (eixos= em /config/rotacao.cfg corrige)\n",
                     self.orient.current.map_or("nenhuma ainda".into(), |r| format!("{} graus", r as u32 * 90)), self.changes, self.orient.map.text()));
                 if !h.accel_desc.is_empty() {
                     t.push_str("descritor do acelerometro:\n");

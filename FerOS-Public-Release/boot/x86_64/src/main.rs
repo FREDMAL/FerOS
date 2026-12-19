@@ -3,7 +3,7 @@
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use fer_kernel::arch::x86_64::idt;
 use fer_kernel::arch::x86_64::interrupts::InterruptFrame;
 use fer_kernel::boot::multiboot2::{
@@ -79,8 +79,17 @@ unsafe fn inb(port: u16) -> u8 {
     value
 }
 
+/// C27.4: sem UART (Surface Go) o preflight nao gasta tempo com a porta vazia.
+static SERIAL_PRESENT: AtomicBool = AtomicBool::new(false);
+
 fn serial_init() {
     unsafe {
+        for v in [0x5Au8, 0xA5] {
+            outb(COM1 + 7, v);
+            if inb(COM1 + 7) != v { return; }
+        }
+        if inb(COM1 + 5) == 0xFF { return; }
+        SERIAL_PRESENT.store(true, Ordering::Relaxed);
         outb(COM1 + 1, 0x00);
         outb(COM1 + 3, 0x80);
         outb(COM1, 0x03);
@@ -92,8 +101,9 @@ fn serial_init() {
 }
 
 fn serial_write_byte(byte: u8) {
+    if !SERIAL_PRESENT.load(Ordering::Relaxed) { return; }
     unsafe {
-        for _ in 0..100_000 {
+        for _ in 0..20_000 {
             if inb(COM1 + 5) & 0x20 != 0 {
                 outb(COM1, byte);
                 return;
@@ -493,7 +503,7 @@ fn physical_table(address: u64) -> Option<&'static [u8]> {
 const MAX_ACPI_LEN: usize = 1024 * 1024;
 
 fn discover_acpi_topology(info_address: u32) -> Option<local_apic::ApicHandoffSnapshot> {
-    let handoff = None;
+    let mut handoff = None;
     let start=info_address as usize;
     if start == 0 || start >= IDENTITY_MAP_LIMIT { serial_write("ACPI: Multiboot2 info indisponivel\n"); return None; }
     // Read the fixed Multiboot2 header before trusting total_size.
@@ -551,11 +561,38 @@ fn discover_acpi_topology(info_address: u32) -> Option<local_apic::ApicHandoffSn
                         serial_write("Local APIC Version register: "); serial_write_hex(registers.version_register as u64); serial_write("\n");
                         serial_write("Local APIC Version: "); serial_write_hex(registers.version() as u64);
                         serial_write("; Max LVT entry: "); serial_write_dec(registers.max_lvt_entry() as u64); serial_write("\n");
-                        // C22.8: o preflight APIC e somente leitura.
-                        // Nao colocar o LAPIC em modo quiescente aqui: se a restauracao
-                        // falhar, TPR=0xFF/LINT0 mascarado bloqueia o PIT (IRQ0) e o
-                        // watchdog nao consegue interromper processos Ring 3.
-                        serial_write("[OK] APIC preservada no estado do firmware; kernel completo fara a inicializacao\n");
+                        // C14: guarda o estado do firmware para devolve-lo ao kernel completo.
+                        // SAFETY: BSP, IF=0 e pagina UC validada acima.
+                        match unsafe { local_apic::snapshot_handoff(&info, &registers) } {
+                            Ok(snapshot) => {
+                                serial_write("[OK] Local APIC firmware handoff state saved (TPR/SVR/LVT)\n");
+                                handoff = Some(snapshot);
+                            }
+                            Err(_) => serial_write("AVISO: snapshot do estado do firmware da APIC falhou\n"),
+                        }
+                        // SAFETY: BSP only, local interrupts remain disabled, and the fixed UC MMIO page was validated above.
+                        match unsafe { local_apic::initialize_quiescent(&info, &registers) } {
+                            Ok(report) => {
+                                serial_write("[OK] Local APIC software delivery disabled (quiescent mode)\n");
+                                serial_write("[OK] Local APIC TPR: "); serial_write_hex(report.task_priority as u64); serial_write(" (all maskable priorities blocked)\n");
+                                serial_write("[OK] Local APIC LVT entries masked: "); serial_write_dec(report.lvt_entries_masked as u64); serial_write("\n");
+                                serial_write("[OK] Local APIC SVR vector: "); serial_write_hex(report.spurious_vector as u64); serial_write("; software-enable=");
+                                serial_write(if report.software_enabled {"1\n"} else {"0\n"});
+                                serial_write("[OK] Local APIC quiescent initialization readback\n");
+                                // SAFETY: BSP, IF=0, validated UC mapping, and C13.9 quiescent state just read back.
+                                match unsafe { local_apic::enable_software_quiescent(&info, &registers) } {
+                                    Ok(enabled) => {
+                                        serial_write("[OK] Local APIC software-enable bit set on BSP\n");
+                                        serial_write("[OK] SVR spurious vector remains: "); serial_write_hex(enabled.spurious_vector as u64); serial_write("\n");
+                                        serial_write("[OK] TPR remains: "); serial_write_hex(enabled.task_priority as u64); serial_write(" (all maskable priorities blocked)\n");
+                                        serial_write("[OK] All implemented LVT entries remain masked: "); serial_write_dec(enabled.lvt_entries_masked as u64); serial_write("\n");
+                                        serial_write("[OK] Local APIC software-enable readback; CPU IF remains disabled\n");
+                                    }
+                                    Err(_) => serial_write("AVISO: habilitacao controlada do APIC recusada/falhou; estado quiescente preservado quando possivel\n"),
+                                }
+                            }
+                            Err(_) => serial_write("AVISO: inicializacao quiescente do APIC recusada/falhou na leitura de retorno\n"),
+                        }
                     }
                     Err(_) => serial_write("AVISO: leitura MMIO do APIC recusada pelas validacoes\n"),
                 }
@@ -732,10 +769,16 @@ fn run_bringup_preflight(multiboot_info: u32) {
     }
     initialize_smp_registry();
     discover_framebuffer(multiboot_info);
-    let _apic_handoff = discover_acpi_topology(multiboot_info);
+    let apic_handoff = discover_acpi_topology(multiboot_info);
     discover_memory_and_init_pmm(multiboot_info);
     serial_write("[OK] Memory Discovery + PMM/Buddy ownership concluidos\n");
-    // C22.8: o preflight nao altera a APIC; preserve ExtINT/TPR/SVR do firmware.
+    if let Some(snapshot) = apic_handoff {
+        // SAFETY: mesmo BSP, IF=0, mesma pagina xAPIC validada no preflight.
+        match unsafe { local_apic::restore_handoff(&snapshot) } {
+            Ok(()) => serial_write("[OK] Local APIC devolvida ao estado do firmware (LINT0/TPR/SVR) para o kernel completo\n"),
+            Err(_) => serial_write("AVISO: restauracao do estado do firmware da APIC nao confirmou leitura de volta\n"),
+        }
+    }
     serial_write("--- C13 preflight concluido; entregando ao kernel completo ---\n\n");
 }
 

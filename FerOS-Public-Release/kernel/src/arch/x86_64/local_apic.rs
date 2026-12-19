@@ -417,24 +417,20 @@ pub unsafe fn snapshot_handoff(
 
 /// Devolve à APIC o estado lido por [`snapshot_handoff`] e confere a leitura de volta.
 ///
-/// Ordem: LVT primeiro (ainda com TPR alto e IF=0), depois SVR e por fim TPR,
-/// para que nenhuma entrega aconteça com uma configuração parcial.
+/// C27.2: ordem **SVR primeiro** (ainda com TPR alto e IF=0, nada é entregue), depois as LVT e por fim o TPR. Com a APIC
+/// desligada por software (o estado quiescente), o processador IGNORA a escrita que desmascara uma LVT (manual da Intel,
+/// "Local APIC State After It Has Been Software Disabled"). A ordem antiga (LVT antes do SVR) funcionava no QEMU sem KVM,
+/// que não impõe isso, mas no KVM a LINT0 ficava mascarada: o PIT nunca chegava e o kernel parava para sempre na
+/// calibração do timer, logo depois da linha "[APIC] ... refeita sem cache".
 ///
 /// # Safety
 /// Mesmas condições de [`snapshot_handoff`]; `snapshot` deve vir deste mesmo CPU.
 pub unsafe fn restore_handoff(snapshot: &ApicHandoffSnapshot) -> Result<(), QuiescentInitError> {
     let base = BOOTSTRAP_XAPIC_MMIO_BASE as *mut u8;
-    let count = snapshot.lvt_count as usize;
+    let (writes, n) = handoff_writes(snapshot);
     // SAFETY: página UC validada pelo chamador; offsets arquiteturais dentro da página.
     unsafe {
-        for (index, offset) in KNOWN_LVT_REGISTERS.iter().enumerate() {
-            if lvt_present(index, count) {
-                // Bits de status (delivery status, remote IRR) são somente leitura.
-                mmio_write(base, *offset, snapshot.lvt[index]);
-            }
-        }
-        mmio_write(base, APIC_SVR, snapshot.spurious);
-        mmio_write(base, APIC_TPR, snapshot.task_priority);
+        for &(offset, value) in &writes[..n] { mmio_write(base, offset, value); }
         let svr_ok = mmio_read(base.cast_const(), APIC_SVR) & 0x1FF == snapshot.spurious & 0x1FF;
         let tpr_ok = mmio_read(base.cast_const(), APIC_TPR) & 0xFF == snapshot.task_priority & 0xFF;
         let lint0_ok = mmio_read(base.cast_const(), APIC_LVT_LINT0) & 0x1_07FF
@@ -443,9 +439,56 @@ pub unsafe fn restore_handoff(snapshot: &ApicHandoffSnapshot) -> Result<(), Quie
     }
 }
 
+/// C27.2: as escritas da devolução, na ordem certa (SVR, LVT presentes, TPR). Pura, para o teste com o modelo estrito.
+pub fn handoff_writes(snapshot: &ApicHandoffSnapshot) -> ([(usize, u32); 8], usize) {
+    let mut w = [(0usize, 0u32); 8];
+    let mut n = 0;
+    w[n] = (APIC_SVR, snapshot.spurious); n += 1;
+    for (index, offset) in KNOWN_LVT_REGISTERS.iter().enumerate() {
+        // Bits de status (delivery status, remote IRR) são somente leitura.
+        if lvt_present(index, snapshot.lvt_count as usize) { w[n] = (*offset, snapshot.lvt[index]); n += 1; }
+    }
+    w[n] = (APIC_TPR, snapshot.task_priority); n += 1;
+    (w, n)
+}
+
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
+
+    /// APIC como o hardware e o KVM: desligada por software, a LVT escrita fica mascarada; desligar mascara todas.
+    struct Strict { svr: u32, tpr: u32, lvt: [u32; 6] }
+    impl Strict {
+        fn write(&mut self, off: usize, v: u32) {
+            match off {
+                APIC_SVR => { self.svr = v; if v & APIC_SVR_SOFTWARE_ENABLE == 0 { for l in self.lvt.iter_mut() { *l |= APIC_LVT_MASKED; } } }
+                APIC_TPR => self.tpr = v,
+                o => if let Some(i) = KNOWN_LVT_REGISTERS.iter().position(|&k| k == o) {
+                    self.lvt[i] = if self.svr & APIC_SVR_SOFTWARE_ENABLE == 0 { v | APIC_LVT_MASKED } else { v };
+                },
+            }
+        }
+    }
+
+    /// C27.2: o boot parava no KVM. Depois do estado quiescente (SVR desligado, tudo mascarado), a devolução tem que
+    /// deixar a LINT0 do firmware (ExtINT, desmascarada) de verdade: senão o PIT não chega e a calibração espera para sempre.
+    #[test]
+    fn c27_2_devolucao_da_apic_desmascara_a_lint0_num_processador_estrito() {
+        let snap = ApicHandoffSnapshot { lvt_count: 6, spurious: 0x1FF, task_priority: 0, lvt: [0x1_0000, 0x1_0000, 0x1_0000, 0x700, 0x400, 0x1_0000], ..Default::default() };
+        let mut apic = Strict { svr: 0xFF, tpr: 0xFF, lvt: [APIC_LVT_MASKED; 6] }; // quiescente
+        let (w, n) = handoff_writes(&snap);
+        for &(o, v) in &w[..n] { apic.write(o, v); }
+        assert_eq!(apic.lvt[3], 0x700, "LINT0 em ExtINT, desmascarada");
+        assert_eq!(apic.lvt[4], 0x400, "LINT1 em NMI");
+        assert_eq!((apic.svr, apic.tpr), (0x1FF, 0));
+        assert_eq!(w[0].0, APIC_SVR, "SVR primeiro");
+        assert_eq!(w[n - 1].0, APIC_TPR, "TPR por último: nada é entregue com a configuração pela metade");
+        // a ordem antiga (LVT antes do SVR) deixava a LINT0 mascarada no mesmo modelo
+        let mut old = Strict { svr: 0xFF, tpr: 0xFF, lvt: [APIC_LVT_MASKED; 6] };
+        for (i, o) in KNOWN_LVT_REGISTERS.iter().enumerate() { old.write(*o, snap.lvt[i]); }
+        old.write(APIC_SVR, snap.spurious);
+        assert_ne!(old.lvt[3] & APIC_LVT_MASKED, 0, "o defeito: a ordem antiga não desmascara");
+    }
 
     #[test]
     fn lvt_presence_follows_max_lvt_entry() {

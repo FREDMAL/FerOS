@@ -64,7 +64,7 @@ pub extern "C" fn syscall_rust(f: &mut SyscallFrame) {
     let nr = f.rax;
     syscall_inner(f);
     // Mensagem entregue: quem espera por ela pode estar num processador ocioso.
-    if nr == crate::syscall::SYS_SEND { wake_idle_if_work(); }
+    if nr == crate::syscall::SYS_SEND || nr == crate::syscall::SYS_RODOVIA_ENVIAR { wake_idle_if_work(); }
     // C3.131: a mensagem acordou a interface e ela quer ESTE processador (processo de fundo): cede a vez ja, com o
     // valor de retorno da syscall guardado no contexto.
     if slot < MAX_PROCS && preempt_wanted(me) {
@@ -116,11 +116,16 @@ pub(super) fn lite_syscall(f: &mut SyscallFrame) -> bool {
     let v = match dispatch_lite(&mut c, nr, args) { Some(SysResult::Ret(v)) => v, _ => return false };
     f.rax = v as u64;
     LITE_SYSCALLS.fetch_add(1, Ordering::Relaxed);
-    if nr == SYS_SEND && v == 0 {
+    if nr == crate::syscall::SYS_RODOVIA_RECEBER { recv_done(slot); }
+    if (nr == SYS_SEND || nr == crate::syscall::SYS_RODOVIA_ENVIAR) && v == 0 {
         // mensagem entregue: acorda quem pode atende-la (a interface toma um processador ja, como no caminho completo)
         let to = args[0] as u32;
         if to < 32 && IA_ENDPOINTS.load(Ordering::Acquire) & (1 << to) != 0 { make_room_for_interactive(); }
-        else if crate::arch::x86_64::smp_hw::any_idle() { crate::arch::x86_64::smp_hw::kick_one(); }
+        else if crate::arch::x86_64::smp_hw::any_idle() {
+            // C22.9: um ocioso em que quem atende o endpoint pode rodar
+            let m = if to < 32 { EP_CPUS[to as usize].load(Ordering::Relaxed) } else { 0 };
+            crate::arch::x86_64::smp_hw::kick_mask(m);
+        }
     }
     let me = arch::cpu();
     if KILL_REQ[slot].load(Ordering::Acquire) != 0 || preempt_wanted(me) {
@@ -142,6 +147,34 @@ pub(super) fn lite_syscall(f: &mut SyscallFrame) -> bool {
 }
 /// C3.135: syscalls leves atendidas sem a trava global (diagnostico).
 pub(super) static LITE_SYSCALLS: AtomicU64 = AtomicU64::new(0);
+
+/// C27: prazo (ms) da espera por mensagem de cada entrada (`SYS_RODOVIA_RECEBER` com prazo; 0 = sem prazo). O
+/// escalonador o usa ao bloquear (`group.rs`); a syscall é repetida a cada despertar e reencontra o MESMO prazo.
+pub(super) static RECV_DEADLINE: [AtomicU64; MAX_PROCS] = [const { AtomicU64::new(0) }; MAX_PROCS];
+/// C27: endereço da instrução da espera dona do prazo acima (uma espera nova, noutro ponto, começa do zero).
+static RECV_RIP: [AtomicU64; MAX_PROCS] = [const { AtomicU64::new(0) }; MAX_PROCS];
+
+/// C27: a espera da entrada `slot` terminou (chegou mensagem, venceu, ou foi outra syscall): esquece o prazo.
+pub(super) fn recv_done(slot: usize) {
+    if slot < MAX_PROCS { RECV_DEADLINE[slot].store(0, Ordering::Relaxed); RECV_RIP[slot].store(0, Ordering::Relaxed); }
+}
+
+/// C27: as pistas vazias numa espera. `true` = bloquear (prazo guardado em `RECV_DEADLINE`); `false` = o prazo venceu
+/// (RAX = `-ETIMEDOUT` já escrito).
+fn recv_block(slot: usize, f: &mut SyscallFrame, nr: u64, timeout_us: u64) -> bool {
+    if slot >= MAX_PROCS { return true; }
+    if nr != crate::syscall::SYS_RODOVIA_RECEBER || timeout_us == 0 { recv_done(slot); return true; }
+    let rip = f.rcx;
+    let stored = if RECV_RIP[slot].load(Ordering::Relaxed) == rip { RECV_DEADLINE[slot].load(Ordering::Relaxed) } else { 0 };
+    match crate::syscall::recv_wait(stored, now_ms(), timeout_us) {
+        crate::syscall::RecvWait::Block(dl) => {
+            RECV_DEADLINE[slot].store(dl, Ordering::Relaxed);
+            RECV_RIP[slot].store(rip, Ordering::Relaxed);
+            true
+        }
+        crate::syscall::RecvWait::TimedOut => { recv_done(slot); f.rax = fer_abi::rodovia::ETIMEDOUT as u64; false }
+    }
+}
 pub fn lite_syscalls() -> u64 { LITE_SYSCALLS.load(Ordering::Relaxed) }
 
 /// C3.131: syscalls atendidas SEM a trava global (contador no diagnostico do `[SMP]`).
@@ -153,7 +186,8 @@ pub(super) static FAST_SYSCALLS: AtomicU64 = AtomicU64::new(0);
 pub(super) fn fast_syscall(f: &SyscallFrame) -> Option<i64> {
     use crate::syscall::{CAP_IPC, RECV_NOWAIT, SYS_CAPS, SYS_GETPID, SYS_RECV, SYS_TIME_MS};
     if f.rax == SYS_TIME_MS { return Some(now_ms().min(i64::MAX as u64) as i64); }
-    if f.rax != SYS_GETPID && f.rax != SYS_CAPS && f.rax != SYS_RECV { return None; }
+    use crate::syscall::SYS_RODOVIA_RECEBER;
+    if f.rax != SYS_GETPID && f.rax != SYS_CAPS && f.rax != SYS_RECV && f.rax != SYS_RODOVIA_RECEBER { return None; }
     let slot = unsafe { *CUR.get() };
     if slot >= MAX_PROCS || KILL_REQ[slot].load(Ordering::Acquire) != 0 { return None; }
     let p = unsafe { (*core::ptr::addr_of!((*PROCS.get())[owner_of(slot)])).as_ref()? }; // C3.134: dados do processo
@@ -162,7 +196,10 @@ pub(super) fn fast_syscall(f: &SyscallFrame) -> Option<i64> {
         SYS_GETPID => Some(p.pid as i64),
         SYS_CAPS => Some(caps as i64),
         _ => {
-            if f.rsi != RECV_NOWAIT || caps & CAP_IPC == 0 || p.ipc_id == 0 { return None; }
+            // C27: `SYS_RODOVIA_RECEBER` sem esperar (bandeiras válidas, com `R_NOWAIT`): o mesmo atalho (pistas vazias)
+            let nowait = if f.rax == SYS_RECV { f.rsi == RECV_NOWAIT }
+                else { f.rsi & !fer_abi::rodovia::R_VALID == 0 && f.rsi & fer_abi::rodovia::R_NOWAIT != 0 };
+            if !nowait || caps & CAP_IPC == 0 || p.ipc_id == 0 { return None; }
             if IPC.pending(p.ipc_id).ok()? != 0 { return None; }
             let mut frames = KernelFrames;
             let user = UserSpace::new(&mut frames, p.root);
@@ -211,6 +248,8 @@ pub(super) fn syscall_inner(f: &mut SyscallFrame) {
     let syscall_t0 = crate::diag::benchmark::read_tsc();
     let res = run_syscall(proc, f.rax, args);
     crate::diag::benchmark::record_syscall_dispatch(crate::diag::benchmark::read_tsc().saturating_sub(syscall_t0));
+    if f.rax == crate::syscall::SYS_RODOVIA_RECEBER && !matches!(res, SysResult::Block) { recv_done(slot); }
+    let nr_now = f.rax;
     match res {
         SysResult::DrvWait { status, buf } => {
             if slot != DRV_SLOT { f.rax = crate::proc::tree::EACCES as u64; return; } // so o processo-driver
@@ -227,6 +266,7 @@ pub(super) fn syscall_inner(f: &mut SyscallFrame) {
             let mut frames = KernelFrames;
             f.rax = match crate::platform::pci::dma_alloc(&mut frames, proc.root, &mut proc.dma_pages, pages) {
                 Ok((va, pa)) => {
+                    super::iommu::note_alloc(proc.pid, pa, pages);
                     let mut user = UserSpace::new(&mut frames, proc.root);
                     if crate::mem::uaccess::UserMem::write(&mut user, out_phys, &pa.to_le_bytes()).is_ok() { va } else { crate::platform::pci::EINVAL as u64 }
                 }
@@ -284,7 +324,7 @@ pub(super) fn syscall_inner(f: &mut SyscallFrame) {
         }
         SysResult::Busmaster { bdf, on } => {
             f.rax = match crate::platform::pci::set_busmaster(&mut KernelDevices, bdf, on) {
-                Ok(()) if proc.track_busmaster(bdf, on) => 0,
+                Ok(()) if proc.track_busmaster(bdf, on) => { if on { super::iommu::attach(proc.pid, bdf) } else { super::iommu::detach(proc.pid, bdf) } 0 }
                 Ok(()) => { let _ = crate::platform::pci::set_busmaster(&mut KernelDevices, bdf, false); crate::platform::pci::ENOMEM as u64 }
                 Err(e) => e as u64,
             };
@@ -376,6 +416,8 @@ pub(super) fn syscall_inner(f: &mut SyscallFrame) {
             unsafe { arch::resume_kernel(RAW_TREE) }
         }
         SysResult::Block => {
+            // C27: espera com prazo (`SYS_RODOVIA_RECEBER`): vencido, volta já com -ETIMEDOUT
+            if !recv_block(slot, f, nr_now, args[2]) { return; }
             // Guarda o contexto de modo que, ao voltar, a instrucao `syscall` rode de novo.
             unsafe { (*me).ctx = UserCtx::retry_syscall(f, arch::syscall_user_rsp()) };
             unsafe { arch::resume_kernel(RAW_BLOCKED) }

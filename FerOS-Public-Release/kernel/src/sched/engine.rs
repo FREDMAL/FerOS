@@ -528,6 +528,43 @@ impl Sched {
         })
     }
 
+    /// C22.9: o trabalho de `i` está pronto agora e ninguém o roda (o mesmo critério de `has_runnable`).
+    fn runnable_now(&self, i: usize, now: u64, pending: &impl Fn(TaskId) -> usize) -> bool {
+        !self.is_running(i) && !self.is_paused(i) && match self.state[i] {
+            TaskState::Ready => true,
+            TaskState::WaitRecv => self.ipc_ready(i, pending),
+            TaskState::Sleep => now >= self.wake_at[i],
+            TaskState::WaitQueue => (self.wq_deadline[i] != 0 && now >= self.wq_deadline[i]) || self.ipc_ready(i, pending),
+            _ => false,
+        }
+    }
+    /// C22.9: em quais processadores o trabalho pronto agora pode rodar (OU das afinidades; 0 = nenhum trabalho), só de
+    /// quem tem prioridade efetiva >= `min_prio`. Quem acorda um ocioso acorda UM DESTES: antes era sempre o ocioso de
+    /// menor número, e uma thread presa a outro processador (o audio-svc, no processador dos drivers) esperava até algo
+    /// acordar o dela por acaso (no Surface, voltas do som atrasadas até 300 ms: estouros do DMA, estalos).
+    pub fn runnable_cpus(&self, now: u64, pending: impl Fn(TaskId) -> usize, min_prio: u8) -> u32 {
+        (0..MAX_PROCS).filter(|&i| self.effective(i) >= min_prio && self.runnable_now(i, now, &pending)).fold(0, |m, i| m | self.affinity[i])
+    }
+    /// C22.9: processadores de quem acorda em `next_wake` (até 1 ms depois): o disparo do relógio acorda um deles.
+    pub fn next_wake_cpus(&self) -> u32 {
+        let t = self.next_wake();
+        if t == u64::MAX { return 0; }
+        (0..MAX_PROCS).filter(|&i| !self.is_paused(i) && match self.state[i] {
+            TaskState::Sleep => !self.is_running(i) && self.wake_at[i] <= t.saturating_add(1),
+            TaskState::WaitQueue => self.wq_deadline[i] != 0 && self.wq_deadline[i] <= t.saturating_add(1),
+            _ => false,
+        }).fold(0, |m, i| m | self.affinity[i])
+    }
+    /// C22.9: por endpoint de IPC (< 32), os processadores de quem o atende (quem manda mensagem sem a trava acorda um
+    /// destes).
+    pub fn endpoint_cpus(&self) -> [u32; 32] {
+        let mut t = [0u32; 32];
+        for i in 0..MAX_PROCS {
+            if !matches!(self.state[i], TaskState::Free | TaskState::Done) && (self.ipc_id[i] as usize) < 32 { t[self.ipc_id[i] as usize] |= self.affinity[i]; }
+        }
+        t
+    }
+
     pub fn state(&self, i: usize) -> TaskState { self.state[i] }
 
     /// C16: estado da entrada no vocabulario do modelo C3 (`sched::thread::ThreadState`). `None` = entrada livre.
@@ -1324,6 +1361,24 @@ mod tests {
         assert_eq!(s.dispatches(1), Some(1));
         assert_eq!(s.migrations(), 1);
         assert_eq!(s.steals, 1);
+    }
+
+    #[test]
+    fn c229_wakeups_name_the_cpus_that_can_run_the_work() {
+        let mut s = Sched::new();
+        let audio = s.add(1).unwrap();
+        let ui = s.add(2).unwrap();
+        assert!(s.set_affinity(audio, cpu_mask(3).unwrap()));
+        s.sleep_until(audio, 100);
+        s.sleep_until(ui, 500);
+        assert_eq!(s.next_wake(), 100);
+        assert_eq!(s.next_wake_cpus(), cpu_mask(3).unwrap(), "o primeiro a acordar so roda no processador 3");
+        assert_eq!(s.runnable_cpus(50, |_| 0, 0), 0, "ninguem pronto ainda");
+        assert_eq!(s.runnable_cpus(100, |_| 0, 0), cpu_mask(3).unwrap(), "venceu: acorda o 3, nao o ocioso de menor numero");
+        assert_eq!(s.runnable_cpus(600, |_| 0, 0), u32::MAX, "a interface roda em qualquer um");
+        let eps = s.endpoint_cpus();
+        assert_eq!(eps[1], cpu_mask(3).unwrap());
+        assert_eq!(eps[2], u32::MAX);
     }
 
     #[test]

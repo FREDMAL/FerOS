@@ -6,14 +6,14 @@
 //!   ou ilegível, vale a cópia;
 //! - a foto do papel de parede vai para `/downloads/wallpaper-a.qoi` ou `-b.qoi` (QOI, sem perdas; alternando, em pedaços
 //!   por volta do laço) e só depois o índice "foto" aponta para ela;
-//! - brilho e volume vão para `/downloads/preferencias.cfg`, um pouco depois da última mudança (não a cada passo do
+//! - brilho e volume vão para `/config/preferencias.cfg`, um pouco depois da última mudança (não a cada passo do
 //!   arraste);
 //! - antes de desligar ou reiniciar, a interface pede ao kernel para descarregar o cache dos discos (`flush_disks`).
 use alloc::{format, string::String, vec::Vec};
 use fer_core::gfx::Canvas;
 use fer_rt::{println, sys};
 
-pub const PREFS_FILE: &str = "/downloads/preferencias.cfg";
+pub const PREFS_FILE: &str = fer_rt::paths::PREFS;
 /// Pedaço de cada `write`: a escrita segura a trava do kernel, então um arquivo grande vai em partes.
 const CHUNK: usize = 32 << 10;
 
@@ -88,7 +88,7 @@ pub fn load_cfg(path: &str, max: usize) -> Option<String> {
 
 /// A foto vai alternando entre dois arquivos (`wallpaper-a.qoi` / `wallpaper-b.qoi`): a nova é gravada no que NÃO está
 /// em uso e só depois `wallpaper.cfg` passa a apontar para ela. Energia cortada no meio = continua a foto anterior.
-pub fn wall_img_path(tag: char) -> &'static str { if tag == 'b' { "/downloads/wallpaper-b.qoi" } else { "/downloads/wallpaper-a.qoi" } }
+pub fn wall_img_path(tag: char) -> &'static str { if tag == 'b' { fer_rt::paths::WALLPAPER_B } else { fer_rt::paths::WALLPAPER_A } }
 
 /// `wallpaper.cfg`: `índice` de um predefinido, ou `COUNT a|b` para a foto. Devolve `(índice, arquivo da foto)`.
 pub fn parse_wall_cfg(t: &str) -> Option<(usize, char)> {
@@ -168,12 +168,12 @@ impl PrefsSaver {
     /// Antes de desligar/reiniciar: grava o que estiver esperando.
     pub fn flush(&mut self, now: Prefs) { if let Some(p) = self.d.unsaved(now) { self.save(p); } }
     fn save(&mut self, p: Prefs) {
-        if save_cfg(PREFS_FILE, &p.to_text()) { self.d.saved(p); println!("[prefs] gravado: brilho {}% volume {}%", p.brilho, p.volume); }
+        if save_cfg(PREFS_FILE, &p.to_text()) { self.d.saved(p); println!("[prefs] gravado: brilho {}% volume {}% estilo {}", p.brilho, p.volume, fer_core::theme::key(p.estilo)); }
     }
 }
 
 // ───────────── C22.4: teste de persistência (`fer.test.persist=1`, usado por tools/qemu/test-persist.py) ─────────────
-const TEST_FILE: &str = "/downloads/persist-teste.cfg";
+const TEST_FILE: &str = fer_rt::paths::PERSIST_TEST;
 
 fn fnv(px: &[u32]) -> u32 { px.iter().fold(0x811C_9DC5u32, |h, &p| (h ^ (p | 0xFF00_0000)).wrapping_mul(0x0100_0193)) }
 

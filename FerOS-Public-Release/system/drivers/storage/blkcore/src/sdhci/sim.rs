@@ -38,12 +38,15 @@ pub struct SimSdhci {
     pub time: u64,
     pub commands: Vec<(u8, u32)>,
     pub max_clock_seen: u32,
+    /// C22.8: blocos que faltam na transferência atual; recusa vários blocos (cartão/controlador sem suporte).
+    left: u16,
+    pub refuse_multi: bool,
 }
 
 impl SimSdhci {
     pub fn new(version: u8, caps: u32, card: Option<Box<dyn Card>>) -> SimSdhci {
         SimSdhci { version, caps, card, int: 0, err: 0, resp: [0; 4], arg: 0, xfer_mode: 0, block_size: 0, block_count: 0, host_ctrl: 0, power: 0, clock: 0,
-            buf: [0; 512], pos: 0, mode: 0, time: 0, commands: Vec::new(), max_clock_seen: 0 }
+            buf: [0; 512], pos: 0, mode: 0, time: 0, commands: Vec::new(), max_clock_seen: 0, left: 0, refuse_multi: false }
     }
     pub fn clock_khz(&self) -> u32 {
         if self.clock & 4 == 0 { return 0; }
@@ -87,7 +90,14 @@ impl SimSdhci {
         }
         if self.int & (1 << 15) != 0 { return; }
         if data {
-            assert_eq!((self.block_size & 0xFFF, self.block_count), (512, 1), "um bloco de 512 por comando");
+            let multi = self.xfer_mode & 0x20 != 0;
+            assert_eq!(self.block_size & 0xFFF, 512);
+            if multi {
+                assert!(self.xfer_mode & 0x02 != 0 && self.xfer_mode & 0x0C == 0x04, "varios blocos: contagem + CMD12 automatico");
+                assert!(self.block_count > 1 && matches!(idx, 18 | 25), "CMD18/25 com contagem");
+                if self.refuse_multi { self.fail(1 << 5); return; }
+            } else { assert_eq!(self.block_count, 1, "um bloco por comando sem o bit de varios blocos"); }
+            self.left = self.block_count;
             let width = if self.host_ctrl & 2 != 0 { 4 } else { 1 };
             if width != card.bus_width() { self.fail(1 << 5); return; } // CRC dos dados: larguras diferentes
             if self.xfer_mode & 0x10 != 0 { self.buf = card.read_block(); self.pos = 0; self.mode = 1; self.int |= 1 << 5; }
@@ -95,6 +105,21 @@ impl SimSdhci {
         } else if kind == 3 {
             self.int |= 1 << 1; // R1b: fim da ocupacao
         }
+    }
+}
+
+impl SimSdhci {
+    /// Fim de um bloco: o próximo fica pronto, ou a transferência acaba (com o CMD12 automático se pedido).
+    fn block_end(&mut self) {
+        self.left = self.left.saturating_sub(1);
+        if self.left > 0 {
+            self.pos = 0;
+            if self.mode == 1 { self.buf = self.card.as_mut().unwrap().read_block(); self.int |= 1 << 5; } else { self.int |= 1 << 4; }
+            return;
+        }
+        self.mode = 0;
+        if self.xfer_mode & 0x20 != 0 && self.xfer_mode & 0x0C == 0x04 { self.commands.push((12, 0)); if let Some(c) = self.card.as_mut() { c.command(12, 0, 400); } }
+        self.int |= 1 << 1;
     }
 }
 
@@ -118,7 +143,7 @@ impl SdhciHw for SimSdhci {
                 assert_eq!(self.mode, 1, "leitura da porta de dados sem transferencia");
                 let v = u32::from_le_bytes(self.buf[self.pos..self.pos + 4].try_into().unwrap());
                 self.pos += 4;
-                if self.pos == 512 { self.mode = 0; self.int |= 1 << 1; }
+                if self.pos == 512 { self.block_end(); }
                 v
             }
             0x24 => 0,
@@ -153,7 +178,7 @@ impl SdhciHw for SimSdhci {
                 assert_eq!(self.mode, 2, "gravacao na porta de dados sem transferencia");
                 self.buf[self.pos..self.pos + 4].copy_from_slice(&v.to_le_bytes());
                 self.pos += 4;
-                if self.pos == 512 { let b = self.buf; if let Some(c) = self.card.as_mut() { c.write_block(&b); } self.mode = 0; self.int |= 1 << 1; }
+                if self.pos == 512 { let b = self.buf; if let Some(c) = self.card.as_mut() { c.write_block(&b); } self.block_end(); }
             }
             _ => {}
         }
@@ -195,17 +220,18 @@ impl Card for SdCard {
             9 if self.state == STBY && (arg >> 16) as u16 == self.rca => Some(Resp::Long(self.csd())),
             7 if (arg >> 16) as u16 == self.rca => { self.state = TRAN; Some(Resp::Short(self.status())) }
             13 | 16 => Some(Resp::Short(self.status())),
-            17 | 24 if self.state == TRAN => {
+            17 | 24 | 18 | 25 if self.state == TRAN => {
                 let s = arg as usize;
                 if (s + 1) * 512 > self.data.len() { return Some(Resp::Short(self.status() | 1 << 31)); }
-                self.pending = Some((idx == 17, s));
+                self.pending = Some((idx == 17 || idx == 18, s));
                 Some(Resp::Short(self.status()))
             }
+            12 => { self.pending = None; Some(Resp::Short(self.status())) }
             _ => None,
         }
     }
-    fn read_block(&mut self) -> [u8; 512] { let (_, s) = self.pending.take().unwrap(); self.data[s * 512..s * 512 + 512].try_into().unwrap() }
-    fn write_block(&mut self, d: &[u8; 512]) { let (_, s) = self.pending.take().unwrap(); self.data[s * 512..s * 512 + 512].copy_from_slice(d); }
+    fn read_block(&mut self) -> [u8; 512] { let (r, s) = self.pending.unwrap(); self.pending = Some((r, s + 1)); self.data[s * 512..s * 512 + 512].try_into().unwrap() }
+    fn write_block(&mut self, d: &[u8; 512]) { let (r, s) = self.pending.unwrap(); self.pending = Some((r, s + 1)); self.data[s * 512..s * 512 + 512].copy_from_slice(d); }
     fn accepts_mv(&self, mv: u32) -> bool { mv >= 2700 }
     fn bus_width(&self) -> u8 { self.width }
     fn max_khz(&self) -> u32 { 25_000 }
@@ -251,20 +277,21 @@ impl Card for EmmcCard {
             }
             13 => { let s = self.status(); self.switch_err = false; Some(Resp::Short(s)) }
             16 => Some(Resp::Short(self.status())),
-            17 | 24 if self.state == TRAN => {
+            17 | 24 | 18 | 25 if self.state == TRAN => {
                 let s = arg as usize;
                 if (s + 1) * 512 > self.data.len() { return Some(Resp::Short(self.status() | 1 << 31)); }
-                self.pending = Some((idx == 17, s));
+                self.pending = Some((idx == 17 || idx == 18, s));
                 Some(Resp::Short(self.status()))
             }
+            12 => { self.pending = None; Some(Resp::Short(self.status())) }
             _ => None, // inclusive CMD8 ocioso (nao e SD) e ACMD41
         }
     }
     fn read_block(&mut self) -> [u8; 512] {
         if core::mem::take(&mut self.ext_read) { return self.ext; }
-        let (_, s) = self.pending.take().unwrap(); self.data[s * 512..s * 512 + 512].try_into().unwrap()
+        let (r, s) = self.pending.unwrap(); self.pending = Some((r, s + 1)); self.data[s * 512..s * 512 + 512].try_into().unwrap()
     }
-    fn write_block(&mut self, d: &[u8; 512]) { let (_, s) = self.pending.take().unwrap(); self.data[s * 512..s * 512 + 512].copy_from_slice(d); }
+    fn write_block(&mut self, d: &[u8; 512]) { let (r, s) = self.pending.unwrap(); self.pending = Some((r, s + 1)); self.data[s * 512..s * 512 + 512].copy_from_slice(d); }
     fn accepts_mv(&self, mv: u32) -> bool { mv == 1800 || mv >= 2700 }
     fn bus_width(&self) -> u8 { match self.ext[183] { 1 => 4, 2 => 8, _ => 1 } }
     fn max_khz(&self) -> u32 { if self.ext[185] == 1 { 52_000 } else { 26_000 } }

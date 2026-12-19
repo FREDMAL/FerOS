@@ -669,6 +669,8 @@ pub struct AacStream {
     pub secs: f32,
     pub errors: u32,
     want_seek: Option<f32>,
+    /// C27.7: mistura de cinema (só com mais de 2 canais).
+    cinema: crate::cinema::Cinema,
 }
 
 /// `.aac` com cabeçalhos ADTS.
@@ -714,7 +716,7 @@ impl AacStream {
     fn new(cfg: Config, frames: Vec<Frame>, priming: u64, total: u64) -> AacStream {
         AacStream {
             dec: Decoder::new(cfg), frames, next: 0, skip: priming, played: 0, total, priming, pending: Vec::new(), pending_at: 0, au: Vec::new(),
-            rate: cfg.rate, channels: 2, secs: total as f32 / cfg.rate as f32, errors: 0, want_seek: None,
+            rate: cfg.rate, channels: 2, secs: total as f32 / cfg.rate as f32, errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova(),
         }
     }
 
@@ -747,19 +749,17 @@ impl AacStream {
             let o = &self.dec.out;
             for i in start as usize..(start + take) as usize {
                 let (l, r) = match o.len() {
-                    1 => (o[0][i], o[0][i]),
-                    2 => (o[0][i], o[1][i]),
-                    // ordem dos elementos AAC: C, L, R, (Ls, Rs), LFE
-                    _ => {
-                        let h = core::f32::consts::FRAC_1_SQRT_2;
-                        let c = o[0][i] * h;
-                        let (ls, rs) = if o.len() >= 5 { (o[3][i] * h, o[4][i] * h) } else { (0.0, 0.0) };
-                        let norm = 1.0 + h + if o.len() >= 5 { h } else { 0.0 };
-                        ((o[1][i] + c + ls) / norm, (o[2][i] + c + rs) / norm)
+                    1 => (to16(o[0][i]), to16(o[0][i])),
+                    2 => (to16(o[0][i]), to16(o[1][i])),
+                    // ordem dos elementos AAC: C, L, R, (Ls, Rs), LFE. C27.7: mistura de cinema (fala inteira + nivelador)
+                    n => {
+                        let (ls, rs) = match n { 3 => (0.0, 0.0), 4 => (o[3][i] * 0.5, o[3][i] * 0.5), _ => (o[3][i], o[4][i]) };
+                        let (l, r) = crate::cinema::de_51(o[1][i], o[2][i], o[0][i], ls, rs);
+                        self.cinema.sai(l, r)
                     }
                 };
-                self.pending.push(to16(l));
-                self.pending.push(to16(r));
+                self.pending.push(l);
+                self.pending.push(r);
             }
             self.played += take;
             if take > 0 { return true; }
@@ -935,10 +935,23 @@ mod tests {
     #[test]
     fn surround_5_1_is_mixed_down() {
         let (_, out, errors) = decode_all(&file("aac51.m4a"), true);
-        let want = as_i16(&file("aac51.m4a.s16"));
+        let want = crate::cinema::pela_cinema(&as_i16(&file("aac51_cinema.s16"))); // C27.7: a mistura de cinema
         assert_eq!(errors, 0);
         assert_eq!(out.len(), 48000 * 2, "1 s exato pela lista de edição");
         assert!(snr(&out, &want[..out.len()]) > 30.0, "SNR {:.1}", snr(&out, &want[..out.len()]));
+    }
+    /// C27.7: filme 5.1 com a fala só no central a −31 dBFS (o nível de um filme de verdade). Na C27.6 ela saía a ~−37 dBFS
+    /// (baixa mesmo com o volume em 200 %); agora sai a ~−20 dBFS, 9 dB acima (acima de −22 dBFS), sem passar do teto.
+    #[test]
+    fn fala_de_filme_5_1_sai_alta() {
+        let (_, out, errors) = decode_all(&file("filme51_fala.m4a"), true);
+        assert_eq!(errors, 0);
+        let fim = &out[out.len() - 48000 * 2 * 2..];
+        let rms = (fim.iter().map(|&v| (v as f64 / 32768.0).powi(2)).sum::<f64>() / fim.len() as f64).sqrt();
+        let db = 20.0 * rms.log10();
+        assert!(db > -22.0, "fala a {db:.1} dBFS");
+        assert!(db < -12.0, "alto demais: {db:.1} dBFS");
+        assert!(out.iter().all(|&v| v > -32768 && v < 32767), "estourou");
     }
     #[test]
     fn seek_lands_on_the_right_sample() {

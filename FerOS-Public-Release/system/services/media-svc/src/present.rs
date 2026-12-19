@@ -25,7 +25,7 @@ use fer_mediagraph::rt::{self, KernelClock};
 use fer_mediagraph::time::{ClockView, DriftEstimator};
 use fer_mediagraph::wire::Msg;
 use fer_rt::kernel_kit::{self as kk, Port, TimeSource};
-use fer_rt::{println, sys};
+use fer_rt::println;
 
 /// Antecedência com que a GUI recebe o quadro. C3.176: 24 → 50 ms (um quadro e meio a 30 qps): a GUI só mostra o
 /// quadro na hora dele, então chegar cedo não custa nada, e chegar tarde é travada.
@@ -59,7 +59,8 @@ pub static LAST_DUE_IN_US: core::sync::atomic::AtomicI64 = core::sync::atomic::A
 pub static CLOCKS: AtomicU64 = AtomicU64::new(0);
 pub static PORT_ERRORS: AtomicU64 = AtomicU64::new(0);
 /// Um quadro nunca espera mais que isto no nó (mesmo que o relógio diga o contrário).
-const MAX_HOLD_US: u64 = 400_000;
+/// C27.5: 400 -> 900 ms: agora há até 16 quadros prontos (0,67 s a 24 por segundo); mais que isto é relógio errado.
+const MAX_HOLD_US: u64 = 900_000;
 /// Descartes seguidos sem nenhuma entrega que desligam o descarte por `RELAX_US`.
 const MAX_DROPS_IN_A_ROW: u64 = 6;
 const RELAX_US: u64 = 2_000_000;
@@ -210,10 +211,11 @@ impl MediaNode for VideoOut {
         let EventKind::Buffer(h) = ev.kind else { return };
         let idx = h.id as usize;
         if h.area != EPOCH.load(Ordering::Acquire) || idx >= MAX_OUT { out.recycle.push(h); return; }
-        let f = Frame { idx: idx as u8, gen: h.gen as u16, pts_us: h.start_time, va: OUT_VA[idx].load(Ordering::Relaxed), gtt: OUT_GTT[idx].load(Ordering::Relaxed) };
+        let f = Frame { idx: idx as u8, gen: h.gen as u16, pts_us: h.start_time, va: OUT_VA[idx].load(Ordering::Relaxed), gtt: OUT_GTT[idx].load(Ordering::Relaxed), serial: h.area as u8 };
         let client = CLIENT.load(Ordering::Relaxed);
         let mut tries = 0;
-        while sys::send(client, proto::K_FRAME, &f.encode()) < 0 {
+        // C27: o quadro é evento na VOLTA da interface (os comandos dos apps vão pela ida e não o atrasam)
+        while fer_rt::rodovia::avisar(client, proto::K_FRAME, &f.encode()) < 0 {
             tries += 1;
             if tries > 20 { out.recycle.push(h); return; }
             kk::snooze(1_000);

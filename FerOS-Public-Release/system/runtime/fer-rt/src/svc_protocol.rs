@@ -18,6 +18,9 @@ pub const K_RSP: u16 = 0xA202;
 pub const K_HELLO: u16 = 0xA203;
 /// serviço → interface: aconteceu algo sem pedido (código em `[0]`, resto livre).
 pub const K_EVENT: u16 = 0xA204;
+/// C27: serviço → interface, pela volta: campainha (acorde agora; o que houve vem pelo anel ou por evento). Substitui a
+/// porta "gui-acorda": a interface espera na própria volta.
+pub const K_ACORDA: u16 = 0xA205;
 /// interface → serviço: SÓ no teste de auto-recuperação (`fer.test.crash=...`): caia de propósito.
 pub const K_CRASH_TEST: u16 = 0xA2DF;
 
@@ -157,12 +160,18 @@ pub mod audio {
     pub const OP_STREAM: u16 = 2;
     /// para a música (sem fluxo).
     pub const OP_STOP: u16 = 3;
-    /// `a` = volume (bits de um `f32`, 0..1), `b` = 1 tocando / 0 pausado.
+    /// `a` = volume (bits de um `f32`, 0..1; C27.5: até 2 com o reforço liberado), `b` bit 0 = tocando, bit 1 = som
+    /// envolvente (C27.5).
     pub const OP_CTL: u16 = 4;
     /// `a` = índice do som em `SOUNDS`.
     pub const OP_SOUND: u16 = 5;
     /// o fluxo acabou (não vem mais nada depois do que já está no anel).
     pub const OP_EOF: u16 = 6;
+    /// C30: banco de sons de um app: `a` = id da área (clonável, só leitura) com `G8BK`, a contagem e os WAVs.
+    pub const OP_BANK: u16 = 7;
+    /// C30: som do banco: `a` = número do som | operação << 8 (0 toca, 1 loop, 2 para o loop, 3 para todos),
+    /// `b` = volume (bits de um `f32`, 0..1).
+    pub const OP_BANK_SOUND: u16 = 8;
     /// Sons do sistema, na ordem dos índices de `OP_SOUND` (os arquivos de `assets/sons/classico`).
     pub const SOUNDS: [&str; 21] = ["click", "toggle_on", "toggle_off", "unlock", "lock", "whoosh", "notify", "volume", "error", "close_all",
         "connected", "test", "boot", "wifi_off", "device_on", "device_off", "battery_low", "charging", "reminder", "mail", "message"];
@@ -180,7 +189,18 @@ pub mod audio {
     pub const H_UNDERRUNS: usize = 28;
     /// segundos já no anel do serviço à frente da posição (bits de `f32`).
     pub const H_AHEAD: usize = 32;
+    /// C22.9: instante (µs de `system_time`) em que o `H_CLOCK` valia o que diz (u64; 0 = serviço antigo). Com ele a
+    /// interface extrapola o relógio entre as voltas de 5 ms do serviço, sem degraus.
+    pub const H_CLOCK_AT: usize = 40;
+    /// C22.9: contador de sequência (u32, ímpar = escrevendo) para ler `H_CLOCK` e `H_CLOCK_AT` como um par.
+    pub const H_CLOCK_SEQ: usize = 48;
     /// O anel de PCM começa aqui; estéreo i16 intercalado.
+    /// C22.9: ritmo do som desde o começo do fluxo (u32 cada): quadros de 48 kHz em que a música faltou no anel do
+    /// serviço (silêncio no meio da faixa: o "CD riscado" vindo de cima), pior atraso de uma volta do serviço (µs) e a
+    /// menor folga do DMA (µs; `u32::MAX` = ainda nada).
+    pub const H_STARVE: usize = 52;
+    pub const H_LATE_MAX: usize = 56;
+    pub const H_LOW_AHEAD: usize = 60;
     pub const RING_OFF: usize = 4096;
     pub const RING_FRAMES: usize = 64 * 1024;
     pub const PCM_PAGES: u32 = 1 + (RING_FRAMES * 4 / 4096) as u32;

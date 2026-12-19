@@ -8,18 +8,26 @@ extern crate alloc;
 extern crate std;
 
 pub mod ast;
+pub mod bigint;
 pub mod builtins;
 pub mod dom;
 pub mod lexer;
+pub mod module;
 pub mod page;
 pub mod parser;
 pub mod regex;
 pub mod rt;
 pub mod stack;
+pub mod typed;
 pub mod value;
+pub mod vm;
 
 pub use page::{Nav, Page, Step};
 pub use rt::{set_clock, Rt};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_c29;
+#[cfg(test)]
+mod tests_c31;

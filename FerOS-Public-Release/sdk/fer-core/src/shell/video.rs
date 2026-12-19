@@ -77,6 +77,13 @@ pub(super) struct VideoState {
     pub(super) scrub: Option<Scrub>,
     /// C3.190: algum desenho deste `render` pôs o quadro do vídeo na tela (janela, miniatura do seletor de abertos).
     pub(super) drawn: Cell<bool>,
+    /// C22.9: área (canvas) da interface que depende do instante mostrado (barra de progresso e "m:ss / m:ss"), como
+    /// o último `render` a desenhou; `None` = nada na tela mostra o tempo (controles escondidos). A virada do segundo
+    /// redesenha só ela, e não a tela inteira (o redesenho inteiro de 1800x1200 a cada segundo passava da borda do
+    /// vblank seguinte e era o "engasgo" uma vez por segundo).
+    pub(super) pos_rect: Cell<Option<Rect>>,
+    /// C22.9: os controles desenhados somem neste instante (`Shell::time`); 0 = nada para esconder.
+    pub(super) ui_until: Cell<f32>,
     /// C3.190: o último `render` não mostrou o vídeo (janela minimizada, outro app na frente): a GUI não pede, não
     /// converte e não apresenta quadros; o motor para de decodificar sozinho (fica sem superfície livre). O som continua.
     pub hidden: bool,
@@ -198,7 +205,9 @@ impl Shell {
     /// mostrado muda (relógio e barra de progresso); o resto da tela não é redesenhado a cada quadro de vídeo.
     pub fn video_plane_frame(&mut self, path: &str, pts: f32) {
         if self.video.path.as_deref() != Some(path) { return; }
-        if pts.floor() != self.video.shown.floor() { self.dirty = true; }
+        if pts.floor() != self.video.shown.floor() {
+            if let Some(r) = self.video.pos_rect.get() { self.request_redraw_rect(r); }
+        }
         self.video.shown = pts;
         // C3.122: com o plano mostrando o vídeo, os buffers RGB (quadro + reserva, até ~8 MB cada na tela cheia) não servem
         // para nada e já estão velhos: devolvidos ao heap. Se algo cobrir o vídeo, a GUI converte o quadro atual de novo.
@@ -206,8 +215,10 @@ impl Shell {
         self.video.spare = None;
     }
     /// Fim do `render`: confere o buraco. Se algo pintou por cima, recusa o plano, pede o quadro em RGB e redesenho.
-    pub(super) fn video_plane_finish(&mut self) {
+    pub(super) fn video_plane_finish(&mut self, partial: bool) {
         let tried = self.video.plane_try.take();
+        // C22.9: redesenho parcial fora do plano: o buraco do quadro anterior continua igual (nada foi pintado nele)
+        if partial && tried.is_none() { self.video.hidden = self.video.path.is_some() && !self.video.drawn.get(); return; }
         self.video.plane = None;
         // C3.190: vídeo aberto que nenhum desenho mostrou = escondido (volta na hora em que um desenho o mostrar)
         self.video.hidden = self.video.path.is_some() && !self.video.drawn.get();
@@ -224,6 +235,8 @@ impl Shell {
     pub(super) fn video_plane_begin(&mut self) {
         self.video.plane_try.set(None);
         self.video.drawn.set(false);
+        self.video.pos_rect.set(None);
+        self.video.ui_until.set(0.0);
         self.video.rgb_mode = self.time < self.video.rgb_until;
     }
     /// Buffer para a GUI converter o próximo quadro (os pixels do penúltimo, ou um vazio).
@@ -377,6 +390,9 @@ impl Shell {
 
     /// Relógio próprio (vídeo sem áudio) e redesenho enquanto toca.
     pub(super) fn video_update(&mut self, dt: f32) {
+        // C22.9: os controles desenhados venceram: um redesenho os esconde (antes, a virada do segundo fazia isso)
+        let until = self.video.ui_until.get();
+        if until > 0.0 && self.time >= until { self.video.ui_until.set(0.0); self.dirty = true; }
         let Some(info) = self.video.info else { return };
         // C3.181: o dedo parou na barra: a última prévia sai mesmo sem movimento novo
         if self.video.scrub.is_some() { self.video_scrub_preview(false); }
@@ -425,7 +441,7 @@ mod tests {
         assert!(s.video_view().is_some());
         // um render sem desenhar o vídeo (janela minimizada)
         s.video_plane_begin();
-        s.video_plane_finish();
+        s.video_plane_finish(false);
         assert!(s.video_hidden() && s.video_view().is_none(), "escondido: a GUI nao pede quadro");
         s.dirty = false;
         s.video_update(1.0 / 60.0);
@@ -435,7 +451,7 @@ mod tests {
         s.video_plane_begin();
         let mut cv = Canvas::new(1024, 768);
         s.video.draw_frame(&mut cv, Rect::new(0.0, 100.0, 800.0, 450.0));
-        s.video_plane_finish();
+        s.video_plane_finish(false);
         assert!(!s.video_hidden() && s.video_view().is_some(), "voltou para a tela: quadros de novo");
     }
 

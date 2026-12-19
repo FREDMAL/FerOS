@@ -30,6 +30,24 @@ const SEEK_PREROLL: u32 = 0x56BB;
 const DEFAULT_DURATION: u32 = 0x23_E383;
 const FLAG_ENABLED: u32 = 0xB9;
 const CONTENT_ENCODINGS: u32 = 0x6D80;
+// C27.6: compressão "header stripping" (bytes iguais no começo de toda amostra, guardados uma vez só), índice de saltos
+const CONTENT_ENCODING: u32 = 0x6240;
+const CONTENT_COMPRESSION: u32 = 0x5034;
+const COMP_ALGO: u32 = 0x4254;
+const COMP_SETTINGS: u32 = 0x4255;
+const CONTENT_ENCRYPTION: u32 = 0x5035;
+const FLAG_DEFAULT: u32 = 0x88;
+const LANGUAGE: u32 = 0x22_B59C;
+const SEEK_HEAD: u32 = 0x114D_9B74;
+const SEEK: u32 = 0x4DBB;
+const SEEK_ID: u32 = 0x53AB;
+const SEEK_POS: u32 = 0x53AC;
+const CUES: u32 = 0x1C53_BB6B;
+const CUE_POINT: u32 = 0xBB;
+const CUE_TIME: u32 = 0xB3;
+const CUE_TRACK_POS: u32 = 0xB7;
+const CUE_TRACK: u32 = 0xF7;
+const CUE_CLUSTER: u32 = 0xF1;
 const VIDEO: u32 = 0xE0;
 const PIXEL_W: u32 = 0xB0;
 const PIXEL_H: u32 = 0xBA;
@@ -66,6 +84,11 @@ pub struct Track {
     pub default_duration: u64,
     /// Comprimido ou cifrado: não dá para ler.
     pub encoded: bool,
+    /// C27.6: bytes cortados do começo de cada quadro ("header stripping" do mkvmerge): vão na frente da amostra.
+    pub strip: Vec<u8>,
+    /// C27.6: faixa padrão (`FlagDefault`; sem o campo = sim).
+    pub default: bool,
+    pub language: String,
 }
 
 /// Um quadro no arquivo. `ts` em nanossegundos (do bloco; quadros de um *lace* depois do 1º têm `ts = i64::MIN`).
@@ -87,13 +110,15 @@ pub struct Mkv {
 }
 
 /// Leitor com janela: o índice lê milhares de cabeçalhos pequenos, e cada `read_at` pode ser uma chamada ao sistema.
-pub(crate) struct Rd<'a> { s: &'a mut dyn Source, len: u64, win: Vec<u8>, at: u64 }
+pub(crate) struct Rd<'a> { s: &'a mut dyn Source, len: u64, win: Vec<u8>, at: u64, jan: usize }
 const WIN: usize = 64 * 1024;
 impl<'a> Rd<'a> {
-    pub(crate) fn new(s: &'a mut dyn Source) -> Rd<'a> { let len = s.len(); Rd { s, len, win: Vec::new(), at: 0 } }
+    pub(crate) fn new(s: &'a mut dyn Source) -> Rd<'a> { Rd::nova(s, WIN) }
+    /// C27.6: com outra janela (pequena para saltar de cabeçalho em cabeçalho).
+    pub(crate) fn nova(s: &'a mut dyn Source, jan: usize) -> Rd<'a> { let len = s.len(); Rd { s, len, win: Vec::new(), at: 0, jan } }
     pub(crate) fn fill(&mut self, off: u64, need: usize) -> Option<&[u8]> {
         if off < self.at || off + need as u64 > self.at + self.win.len() as u64 {
-            let n = WIN.max(need).min((self.len.saturating_sub(off)) as usize);
+            let n = self.jan.max(need).min((self.len.saturating_sub(off)) as usize);
             self.win.resize(n, 0);
             let mut got = 0;
             while got < n {
@@ -156,7 +181,7 @@ fn children(b: &[u8]) -> Vec<(u32, &[u8])> {
 }
 
 fn parse_track(b: &[u8]) -> Track {
-    let mut t = Track { channels: 1, rate: 8000.0, ..Default::default() };
+    let mut t = Track { channels: 1, rate: 8000.0, default: true, ..Default::default() };
     let mut enabled = true;
     for (id, c) in children(b) {
         match id {
@@ -168,7 +193,21 @@ fn parse_track(b: &[u8]) -> Track {
             SEEK_PREROLL => t.seek_preroll = uint(c),
             DEFAULT_DURATION => t.default_duration = uint(c),
             FLAG_ENABLED => enabled = uint(c) != 0,
-            CONTENT_ENCODINGS => t.encoded = true,
+            CONTENT_ENCODINGS => for (id, c) in children(c) {
+                if id != CONTENT_ENCODING { continue; }
+                // só o corte de cabeçalho (algoritmo 3) se desfaz; zlib/bz2/lzo e cifra: a faixa não é lida
+                let (mut algo, mut dados, mut cifra) = (0u64, Vec::new(), false);
+                for (id, c) in children(c) {
+                    match id {
+                        CONTENT_COMPRESSION => for (id, c) in children(c) { match id { COMP_ALGO => algo = uint(c), COMP_SETTINGS => dados = c.to_vec(), _ => {} } },
+                        CONTENT_ENCRYPTION => cifra = true,
+                        _ => {}
+                    }
+                }
+                if algo == 3 && !cifra { t.strip = dados; } else { t.encoded = true; }
+            },
+            FLAG_DEFAULT => t.default = uint(c) != 0,
+            LANGUAGE => t.language = String::from_utf8_lossy(c).trim_end_matches('\0').into(),
             VIDEO => for (id, c) in children(c) { match id { PIXEL_W => t.width = uint(c) as u32, PIXEL_H => t.height = uint(c) as u32, _ => {} } },
             AUDIO => for (id, c) in children(c) { match id { SAMPLING => t.rate = float(c), CHANNELS => t.channels = uint(c).clamp(1, 255) as u8, _ => {} } },
             _ => {}
@@ -238,7 +277,7 @@ pub fn index(s: &mut dyn Source, want: u64) -> Option<Mkv> { scan(s, Some(want))
 
 fn scan(s: &mut dyn Source, want: Option<u64>) -> Option<Mkv> {
     let len = s.len();
-    let mut r = Rd { s, len, win: Vec::new(), at: 0 };
+    let mut r = Rd::new(s);
     let (id, sz, hl) = r.head(0)?;
     if id != EBML { return None; }
     let sz = sz?;
@@ -276,42 +315,14 @@ fn scan(s: &mut dyn Source, want: Option<u64>) -> Option<Mkv> {
             CLUSTER => {
                 if want.is_none() && have_tracks { break; }
                 let Some(w) = want else { off += hl + sz.unwrap_or(0); if sz.is_none() { break; } continue };
-                let end = sz.map_or(seg_end, |z| (off + hl + z).min(seg_end));
-                let mut p = off + hl;
-                let mut cts: i64 = 0;
-                while p < end {
-                    let Some((cid, csz, chl)) = r.head(p) else { p = end; break };
-                    if sz.is_none() && LEVEL1.contains(&cid) { break; } // fim de um cluster de tamanho desconhecido
-                    let Some(cz) = csz else { p = end; break };
-                    let body = p + chl;
-                    if body + cz > len { p = end; break; }
-                    match cid {
-                        TIMECODE => if let Some(b) = r.fill(body, cz as usize) { cts = uint(b) as i64 },
-                        SIMPLE_BLOCK => if let Some((t, rel, fl, fr)) = block(&mut r, body, cz) {
-                            if t == w { let sc = m.scale as i64; push(&mut m, (cts + rel as i64) * sc, fl & 0x80 != 0, &fr, dd, 0); }
-                        },
-                        BLOCK_GROUP => {
-                            let mut g = body;
-                            let (mut blk, mut is_ref, mut pad) = (None, false, 0i64);
-                            while g < body + cz {
-                                let Some((gid, Some(gz), ghl)) = r.head(g) else { break };
-                                match gid {
-                                    BLOCK => blk = Some((g + ghl, gz)),
-                                    REFERENCE_BLOCK => is_ref = true,
-                                    DISCARD_PADDING => if let Some(b) = r.fill(g + ghl, gz as usize) { let v = uint(b) as i64; let sh = 64 - 8 * gz.min(8) as u32; pad = if sh < 64 { (v << sh) >> sh } else { 0 }; },
-                                    _ => {}
-                                }
-                                g += ghl + gz;
-                            }
-                            if let Some((bo, bz)) = blk {
-                                if let Some((t, rel, _, fr)) = block(&mut r, bo, bz) {
-                                    if t == w { let sc = m.scale as i64; push(&mut m, (cts + rel as i64) * sc, !is_ref, &fr, dd, pad.max(0) as u64); }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    p = body + cz;
+                // C27.6: um elemento por vez, pelo mesmo caminho do índice aos poucos
+                let (mut p, mut cl) = (off, None);
+                let sc = m.scale as i64;
+                loop {
+                    let q = p;
+                    if passo(&mut r, w, sc, seg_end, &mut p, &mut cl, &mut |ts, key, fr, pad| push(&mut m, ts, key, fr, dd, pad)).is_none() { p = seg_end; break; }
+                    // fora do cluster: de volta ao laço dos elementos do segmento
+                    if cl.is_none() && q != off { break; }
                 }
                 off = p;
             }
@@ -326,6 +337,142 @@ fn scan(s: &mut dyn Source, want: Option<u64>) -> Option<Mkv> {
     Some(m)
 }
 
+/// C27.6: um passo no segmento a partir de `p`: entra num `Cluster`, ou lê um elemento dele (`quadros(tempo ns, chave,
+/// [(posição, tamanho)], descarte ns)` quando é um bloco da faixa `w`). `cl` = (fim do cluster ou `u64::MAX` se o tamanho
+/// é desconhecido, tempo dele). `None` = acabou.
+#[allow(clippy::type_complexity)]
+pub(crate) fn passo(r: &mut Rd, w: u64, escala: i64, seg_fim: u64, p: &mut u64, cl: &mut Option<(u64, i64)>, quadros: &mut dyn FnMut(i64, bool, &[(u64, u32)], u64)) -> Option<()> {
+    if *p >= seg_fim { return None; }
+    if cl.is_some_and(|(fim, _)| *p >= fim) { *cl = None; return Some(()); }
+    let (id, sz, hl) = r.head(*p)?;
+    let Some((_, cts)) = cl.as_mut() else {
+        if id == CLUSTER { *cl = Some((sz.map_or(u64::MAX, |z| (*p + hl + z).min(seg_fim)), 0)); *p += hl; } else { *p += hl + sz?; }
+        return Some(());
+    };
+    if cl_fim_desconhecido(id) { *cl = None; return Some(()); }
+    let z = sz?;
+    let body = *p + hl;
+    if body + z > r.len { return None; }
+    match id {
+        TIMECODE => if let Some(b) = r.fill(body, z as usize) { *cts = uint(b) as i64 },
+        SIMPLE_BLOCK => {
+            let c = *cts;
+            if let Some((t, rel, fl, fr)) = block(r, body, z) { if t == w { quadros((c + rel as i64) * escala, fl & 0x80 != 0, &fr, 0); } }
+        }
+        BLOCK_GROUP => {
+            let c = *cts;
+            let mut g = body;
+            let (mut blk, mut is_ref, mut pad) = (None, false, 0i64);
+            while g < body + z {
+                let Some((gid, Some(gz), ghl)) = r.head(g) else { break };
+                match gid {
+                    BLOCK => blk = Some((g + ghl, gz)),
+                    REFERENCE_BLOCK => is_ref = true,
+                    DISCARD_PADDING => if let Some(b) = r.fill(g + ghl, gz as usize) { let v = uint(b) as i64; let sh = 64 - 8 * gz.min(8) as u32; pad = if sh < 64 { (v << sh) >> sh } else { 0 }; },
+                    _ => {}
+                }
+                g += ghl + gz;
+            }
+            if let Some((bo, bz)) = blk {
+                if let Some((t, rel, _, fr)) = block(r, bo, bz) { if t == w { quadros((c + rel as i64) * escala, !is_ref, &fr, pad.max(0) as u64); } }
+            }
+        }
+        _ => {}
+    }
+    *p = body + z;
+    Some(())
+}
+/// Filhos do segmento nunca aparecem dentro de um cluster: achar um quer dizer que o cluster (de tamanho desconhecido) acabou.
+fn cl_fim_desconhecido(id: u32) -> bool { LEVEL1.contains(&id) }
+
+/// C27.6: o que o índice aos poucos precisa saber do arquivo.
+pub(crate) struct Base { pub escala: i64, pub duracao: i64, pub seg_fim: u64, seg_ini: u64, /// O primeiro `Cluster`.
+    pub primeiro: u64, cues: Option<u64> }
+pub(crate) fn base(s: &mut dyn Source) -> Option<Base> {
+    let len = s.len();
+    let mut r = Rd::new(s);
+    let (id, sz, hl) = r.head(0)?;
+    if id != EBML { return None; }
+    let mut off = hl + sz?;
+    let seg_fim;
+    loop {
+        let (id, sz, hl) = r.head(off)?;
+        if id == SEGMENT { off += hl; seg_fim = sz.map_or(len, |z| (off + z).min(len)); break; }
+        off += hl + sz?;
+        if off >= len { return None; }
+    }
+    let mut b = Base { escala: 1_000_000, duracao: 0, seg_fim, seg_ini: off, primeiro: 0, cues: None };
+    let mut dur = 0.0f64;
+    while off < seg_fim {
+        let (id, sz, hl) = r.head(off)?;
+        match id {
+            CLUSTER => { b.primeiro = off; break; }
+            CUES => b.cues = Some(off),
+            INFO => for (i, c) in children(&r.bytes(off + hl, sz? as usize)?) { match i { TIMESCALE => b.escala = uint(c).max(1) as i64, DURATION => dur = float(c), _ => {} } },
+            SEEK_HEAD => for (i, c) in children(&r.bytes(off + hl, sz? as usize)?) {
+                if i != SEEK { continue; }
+                let k = children(c);
+                let campo = |q: u32| k.iter().find(|x| x.0 == q).map(|x| uint(x.1));
+                if campo(SEEK_ID) == Some(CUES as u64) { b.cues = b.cues.or(campo(SEEK_POS).map(|p| b.seg_ini + p)); }
+            },
+            _ => {}
+        }
+        off += hl + sz?;
+    }
+    b.duracao = (dur * b.escala as f64) as i64;
+    (b.primeiro > 0).then_some(b)
+}
+/// Os pontos de salto do arquivo (`Cues`): da faixa pedida; se ela não tem (o áudio quase nunca tem), os de qualquer uma.
+pub(crate) fn cues(r: &mut Rd, b: &Base, faixa: u64) -> Vec<(i64, u64)> {
+    let ler = |r: &mut Rd| -> Option<Vec<(i64, u64, u64)>> {
+        let off = b.cues?;
+        let (id, sz, hl) = r.head(off)?;
+        if id != CUES { return None; }
+        let d = r.bytes(off + hl, sz? as usize)?;
+        let mut v = Vec::new();
+        for (i, c) in children(&d) {
+            if i != CUE_POINT { continue; }
+            let k = children(c);
+            let Some(t) = k.iter().find(|x| x.0 == CUE_TIME).map(|x| uint(x.1) as i64 * b.escala) else { continue };
+            for (_, p) in k.iter().filter(|x| x.0 == CUE_TRACK_POS) {
+                let p = children(p);
+                let campo = |q: u32| p.iter().find(|x| x.0 == q).map(|x| uint(x.1));
+                if let (Some(tr), Some(pos)) = (campo(CUE_TRACK), campo(CUE_CLUSTER)) { let at = b.seg_ini + pos; if at >= b.primeiro && at < b.seg_fim { v.push((t, at, tr)); } }
+            }
+        }
+        Some(v)
+    };
+    let v = ler(r).unwrap_or_default();
+    let da_faixa = v.iter().any(|x| x.2 == faixa);
+    let mut o: Vec<(i64, u64)> = v.into_iter().filter(|x| !da_faixa || x.2 == faixa).map(|x| (x.0, x.1)).collect();
+    o.sort_unstable();
+    o.dedup_by_key(|x| x.1);
+    // um índice que aponta para o lugar errado é pior que nenhum: confere o primeiro e o último
+    for k in [o.first().copied(), o.last().copied()].into_iter().flatten() { if r.head(k.1).is_none_or(|h| h.0 != CLUSTER) { return Vec::new(); } }
+    o
+}
+/// Sem `Cues`: o começo de cada `Cluster` (um salto de cabeçalho por trecho). `None` se algum não diz o tamanho.
+pub(crate) fn clusters(r: &mut Rd, b: &Base) -> Option<Vec<(i64, u64)>> {
+    let mut v = Vec::new();
+    let mut off = b.primeiro;
+    while off < b.seg_fim {
+        let Some((id, sz, hl)) = r.head(off) else { break };
+        let z = sz?;
+        if id == CLUSTER {
+            // o tempo é o primeiro campo do cluster (depois de um CRC-32 ou Void, às vezes)
+            let mut p = off + hl;
+            for _ in 0..4 {
+                let Some((cid, Some(cz), chl)) = r.head(p) else { break };
+                if cid == TIMECODE { let t = uint(r.fill(p + chl, cz.min(8) as usize)?) as i64; v.push((t * b.escala, off)); break; }
+                p += chl + cz;
+            }
+        }
+        off += hl + z;
+    }
+    v.sort_unstable();
+    Some(v)
+}
+
 fn push(m: &mut Mkv, ts: i64, key: bool, fr: &[(u64, u32)], dd: u64, pad: u64) {
     for (k, &(off, len)) in fr.iter().enumerate() {
         m.frames.push(Frame { off, len, ts: if k == 0 { ts } else { i64::MIN }, key });
@@ -336,7 +483,11 @@ fn push(m: &mut Mkv, ts: i64, key: bool, fr: &[(u64, u32)], dd: u64, pad: u64) {
 
 impl Mkv {
     pub fn video(&self) -> Option<&Track> { self.tracks.iter().find(|t| t.kind == KIND_VIDEO && !t.encoded) }
-    pub fn audio(&self) -> Option<&Track> { self.tracks.iter().find(|t| t.kind == KIND_AUDIO && !t.encoded) }
+    /// C27.6: a faixa de áudio padrão que o Fer decodifica; sem ela, a primeira que ele decodifica; senão a primeira.
+    pub fn audio(&self) -> Option<&Track> {
+        let v = || self.tracks.iter().filter(|t| t.kind == KIND_AUDIO && !t.encoded);
+        v().find(|t| t.default && crate::mka::toca(&t.codec)).or_else(|| v().find(|t| crate::mka::toca(&t.codec))).or_else(|| v().next())
+    }
 }
 
 /// `CodecPrivate` do Vorbis no Matroska: os três cabeçalhos em lacing Xiph.
@@ -395,7 +546,7 @@ mod tests {
         let hl = b.len();
         b.extend(std::iter::repeat_n(7u8, 10 + 13 + 7));
         let mut src = Mem(&b);
-        let mut r = Rd { len: b.len() as u64, s: &mut src, win: Vec::new(), at: 0 };
+        let mut r = Rd::new(&mut src);
         let (t, _, _, fr) = block(&mut r, 0, b.len() as u64).unwrap();
         assert_eq!(t, 1);
         assert_eq!(fr, vec![(hl as u64, 10), (hl as u64 + 10, 13), (hl as u64 + 23, 7)]);

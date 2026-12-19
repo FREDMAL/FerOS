@@ -165,6 +165,7 @@ fn main() -> u8 {
                 Some(ToApp::Visible(v)) => { visible = v; if v { force = true; } prio(v); }
                 Some(ToApp::FsDone(s)) => rpc.on_done(s),
                 Some(ToApp::Event { code: wp::EV_OPEN_PENDING, .. }) => open_args(&mut rpc, &mut app),
+                Some(ToApp::Event { code: wp::EV_STYLE, arg }) => { app.shell.set_style(arg as u8); force = true; println!("[imagens] estilo: {}", fer_core::theme::key(arg as u8)); } // C32
                 Some(ToApp::DrivesChanged | ToApp::Event { .. }) | None => {}
             }
         }

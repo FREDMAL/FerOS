@@ -12,6 +12,7 @@ VERSION="0.25.0"
 ISO="build/feros-v${VERSION}.iso"
 TIMEOUT="${FER_BOOT_TIMEOUT:-90}"
 [[ -s "$ISO" ]] || { echo "ISO não encontrada. Execute primeiro: make iso"; exit 1; }
+ISO="$(bash tools/qemu/iso-autotestes.sh)"   # C27.4: a ISO normal sobe sem os autotestes
 command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "ERRO: QEMU não encontrado."; exit 1; }
 
 DISK="build/test-disk.img"
@@ -48,7 +49,7 @@ run_boot() { # nome cpu [processadores] [dispositivo extra]
   expect "$log" "\[RootManager\] NAO : /public/../system/shadow_passwords" "Root Manager negou path traversal"
   expect "$log" "\[RootManager\] SIM : /public/readme.txt" "Root Manager liberou /public/readme.txt"
   expect "$log" "Deadlock: 'waiter'" "scheduler detectou deadlock"
-  expect "$log" "Limite de 10000 trocas" "teto de trocas de contexto encerrou o ping-pong"
+  expect "$log" "Limite de 10000 trocas\|grupo de autoteste passou de" "teto de trocas (ou o prazo do grupo, C27.4) encerrou o ping-pong"
   expect "$log" "\[STACK\] pico de uso" "pico de pilha medido"
   expect_not "$log" "SEGREDO-NAO-VAZAR" "conteudo de /system/shadow_passwords nunca apareceu no console"
   if grep -q "FALHOU\|PANIC" "$log"; then fail "log contem FALHOU/PANIC"; grep "FALHOU\|PANIC" "$log" | sed 's/^/    /'; fi

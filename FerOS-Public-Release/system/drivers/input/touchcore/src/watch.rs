@@ -3,16 +3,18 @@
 /// Silencio sozinho nao prova nada (ninguem tocando tambem e silencio); a prova e **outra entrada depois do ultimo toque**
 /// (botao, teclado, mouse): se o sistema recebeu entrada ha pouco e o ultimo relatorio do painel e bem mais antigo, o painel travou.
 /// Entao reabre o painel (reset I2C-HID), com espera crescente (15 s, 30 s ... 10 min) para nao incomodar quem usa so o teclado.
-pub struct Silence { seen_ms: u64, next_ms: u64, gap_ms: u64, wake_next_ms: u64, pub rearms: u32, pub wake_rearms: u32 }
+pub struct Silence { seen_ms: u64, next_ms: u64, gap_ms: u64, wake_next_ms: u64, blank_next_ms: u64, pub rearms: u32, pub wake_rearms: u32, pub blank_rearms: u32 }
 
 impl Silence {
     pub const FIRST_GAP_MS: u64 = 15_000;
     pub const MAX_GAP_MS: u64 = 600_000;
     /// a outra entrada tem que ser pelo menos 10 s mais nova que o ultimo relatorio do painel
     pub const MARGIN_S: f32 = 10.0;
-    /// ao acordar por botao, painel calado ha mais que isso = reabrir
-    pub const WAKE_SILENCE_MS: u64 = 30_000;
-    pub fn new(now: u64) -> Self { Silence { seen_ms: now, next_ms: 0, gap_ms: Self::FIRST_GAP_MS, wake_next_ms: 0, rearms: 0, wake_rearms: 0 } }
+    /// ao acordar por botao, painel calado ha mais que isso = reabrir. C24: 3 s (antes 30 s). Reabrir custa ~50 ms do
+    /// barramento e e inofensivo; quem acorda pelo botao quase sempre vai tocar em seguida, e o painel mudo e justamente
+    /// o caso em que o ultimo relatorio pode ter so alguns segundos (a pessoa tocou, nada aconteceu, apertou o botao).
+    pub const WAKE_SILENCE_MS: u64 = 3_000;
+    pub fn new(now: u64) -> Self { Silence { seen_ms: now, next_ms: 0, gap_ms: Self::FIRST_GAP_MS, wake_next_ms: 0, blank_next_ms: 0, rearms: 0, wake_rearms: 0, blank_rearms: 0 } }
     /// Chegou um relatorio de toque: o painel esta vivo.
     pub fn report(&mut self, now: u64) { self.seen_ms = now; self.next_ms = 0; self.gap_ms = Self::FIRST_GAP_MS; }
     pub fn silent_s(&self, now: u64) -> f32 { now.saturating_sub(self.seen_ms) as f32 / 1000.0 }
@@ -30,7 +32,15 @@ impl Silence {
     pub fn on_wake(&mut self, now: u64) -> bool {
         if now.saturating_sub(self.seen_ms) < Self::WAKE_SILENCE_MS || now < self.wake_next_ms { return false; }
         self.wake_rearms += 1;
-        self.wake_next_ms = now + 10_000;
+        self.wake_next_ms = now + 2_000;
+        true
+    }
+    /// C24: a tela apagou (ninguem esta tocando): reabre o painel ja, no escuro, para ele estar novo quando a pessoa
+    /// acordar. No maximo a cada 10 s (apagar/acender seguidos pelo botao).
+    pub fn on_blank(&mut self, now: u64) -> bool {
+        if now < self.blank_next_ms { return false; }
+        self.blank_next_ms = now + 10_000;
+        self.blank_rearms += 1;
         true
     }
 }
@@ -91,9 +101,10 @@ mod silence_tests {
         let mut s = Silence::new(0);
         s.report(100_000);
         assert!(!s.on_wake(100_050), "acordou pelo proprio toque");
-        assert!(s.on_wake(200_000), "acordou pelo botao, painel calado ha 100 s");
-        assert!(!s.on_wake(205_000), "no maximo a cada 10 s");
-        assert!(s.on_wake(211_000));
+        assert!(s.on_wake(104_000), "C24: acordou pelo botao, painel calado ha 4 s (tocou, nada aconteceu, apertou)");
+        assert!(!s.on_wake(105_000), "no maximo a cada 2 s");
+        assert!(s.on_wake(200_000));
         assert_eq!(s.wake_rearms, 2);
+        assert!(s.on_blank(200_100) && !s.on_blank(205_000) && s.on_blank(211_000), "ao apagar: no maximo a cada 10 s");
     }
 }

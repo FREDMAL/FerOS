@@ -96,14 +96,23 @@ pub(super) fn drv_wait_for_irq(request_id: u32) -> bool {
             let _ = crate::io::ata_pio::ATA_PIO.abort(request_id);
             return false;
         }
-        unsafe { arch::idle_once(); }
+        // C22.8: a IRQ do disco chega no processador 0; num auxiliar ocioso o HLT podia dormir sem relógio armado e
+        // prender o trabalhador de E/S (a interface parava esperando o disco: visto no QEMU com a varredura de discos
+        // do Instalador e com a gravação do journal). Fora do 0, espera girando (a espera é de milissegundos).
+        if arch::cpu() == 0 { unsafe { arch::idle_once(); } } else { core::hint::spin_loop(); }
     }
 }
 
 pub(super) fn drv_kill(why: &str) {
     kprintln!("[DISK] driver Ring 3 encerrado: {} (o proximo pedido o recria, se o teto de recriacoes deixar)", why);
     unsafe {
-        if let Some(p) = DRIVER.get().take() { destroy_user_space(&mut KernelFrames, p.root); }
+        if let Some(mut p) = DRIVER.get().take() {
+            // C22.8: bus-master desligado e IOMMU bloqueando o NVMe/eMMC ANTES de os frames de DMA voltarem (antes os
+            // frames voltavam com o controlador ainda podendo gravar neles)
+            for b in p.take_busmasters() { let _ = crate::platform::pci::set_busmaster(&mut super::platform::KernelDevices, b, false); }
+            super::iommu::process_died(p.pid, "disk-svc");
+            destroy_user_space(&mut KernelFrames, p.root);
+        }
         DRV_STATS.get().alive = false;
     }
 }
@@ -431,6 +440,8 @@ pub fn blk_rw(dev: u32, write: bool, lba: u64, buf: &mut [u8]) -> Result<(), Sto
 
 pub fn blk_flush(dev: u32) -> Result<(), StorageError> {
     blk_dev(dev).ok_or(StorageError::DeviceNotReady)?;
+    // C22.8: o que o journal ainda guarda na memória vai antes (a interface pede isto antes de desligar/reiniciar)
+    super::root_durable(dev)?;
     let mut io = [0u8; SECTOR_SIZE];
     drv_call(wire::op_for(wire::OP_FLUSH, dev), 0, &mut io)
 }

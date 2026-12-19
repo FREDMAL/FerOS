@@ -36,7 +36,7 @@ pub fn record(mb: Option<&'static [u8]>) {
     }
     crate::boot::mbinfo::for_each_module(mb, |m| unsafe {
         let t = MODULES.get();
-        if t.1 >= MAX_MODULES || m.end as u64 > (1 << 30) { return; }
+        if t.1 >= MAX_MODULES || !crate::mem::kernel_space::reachable(m.start as u64, m.end as u64) { return; }
         let name = m.name.split_ascii_whitespace().last().unwrap_or("");
         let mut e = ModEntry { start: m.start, end: m.end, name: [0; 24], name_len: 0 };
         let n = name.len().min(24);
@@ -51,6 +51,8 @@ pub fn record(mb: Option<&'static [u8]>) {
         if slot != 0 { if slot == b'A' { ", slot A" } else { ", slot B" } } else { "" },
         if BOOT_TRIAL.load(Ordering::Relaxed) { ", TESTE de atualizacao (sem confirmacao o proximo boot volta ao slot anterior)" } else { "" },
         unsafe { MODULES.get().1 });
+    // C22.8: quem carregou (GRUB ou o carregador UEFI do FerOS) e a linha de comando inteira
+    kprintln!("[BOOT] carregador: {}; linha do kernel: {}", crate::boot::mbinfo::loader_name(mb).unwrap_or("?"), line);
 }
 
 pub(super) fn module(i: usize) -> Option<ModEntry> {

@@ -211,7 +211,8 @@ const S_RANGE: i64 = 4;
 const S_IO: i64 = 5;
 
 /// C22: setores por pedido (o kernel manda ate 16 de uma vez: `(op >> 16) & 0xFF`, 0 = 1).
-const MAX_BATCH: usize = 16;
+/// C22.8: igual ao `MAX_BATCH` do kernel (128 setores = 64 KiB por pedido).
+const MAX_BATCH: usize = 128;
 
 /// Buffer do pedido, compartilhado so com o kernel (que o escreve/le por copia, com o driver parado).
 #[repr(C, align(16))]
@@ -411,6 +412,32 @@ fn main() -> u8 {
         let count = match (raw_op >> 16) & 0xFF { 0 => 1, n => (n as usize).min(MAX_BATCH) };
         // SEGURANCA: o kernel so escreve em REQ com este processo parado dentro de drv_wait
         let data = unsafe { &mut (*req).data };
+        // C22.8: NVMe: o lote inteiro num comando (e o flush de OP_WRITE uma vez só, no fim)
+        if dev == DEV_NVME && (op == OP_READ || op == OP_WRITE || op == OP_WRITE_NOFLUSH) {
+            status = match flash.nvme.as_mut() {
+                None => S_NOT_READY,
+                Some((n, _)) if lba as u64 + count as u64 > n.sectors() => S_RANGE,
+                Some((n, io)) => {
+                    let buf = &mut data[..count * 512];
+                    let r = if op == OP_READ { n.read_run(io, lba as u64, buf) } else { n.write_run(io, lba as u64, buf, op == OP_WRITE) };
+                    match r { Ok(()) => S_OK, Err(e) => e.wire_status() as i64 }
+                }
+            };
+            continue;
+        }
+        // C22.8: eMMC/SD: o lote inteiro em comandos de vários blocos (CMD18/CMD25)
+        if dev == DEV_MMC && (op == OP_READ || op == OP_WRITE || op == OP_WRITE_NOFLUSH) {
+            status = match flash.mmc.as_mut() {
+                None => S_NOT_READY,
+                Some((c, _)) if lba as u64 + count as u64 > c.sectors => S_RANGE,
+                Some((c, io)) => {
+                    let buf = &mut data[..count * 512];
+                    let r = if op == OP_READ { c.read_run(io, lba as u64, buf) } else { c.write_run(io, lba as u64, buf) };
+                    match r { Ok(()) => S_OK, Err(e) => e.wire_status() as i64 }
+                }
+            };
+            continue;
+        }
         if dev == DEV_NVME || dev == DEV_MMC {
             status = S_OK;
             for k in 0..if op == OP_INFO || op == OP_FLUSH { 1 } else { count } {

@@ -15,7 +15,10 @@ pub mod aac;
 mod aac_tables;
 pub mod mp4;
 pub mod mkv;
+pub mod amostras;
 pub mod mka;
+pub mod filme;
+pub mod cinema;
 pub mod video;
 pub mod yuvplane;
 pub mod diag;
@@ -347,7 +350,7 @@ pub fn peak_at(s: &mut dyn Source, st: &Stream, i: usize, n: usize) -> u8 {
 pub fn peaks(s: &mut dyn Source, st: &Stream, n: usize) -> Vec<u8> { (0..n).map(|i| peak_at(s, st, i, n)).collect() }
 
 /// Um arquivo de áudio aberto (MP3, WAV, FLAC, Ogg Vorbis, Ogg Opus, AAC em MP4/ADTS ou Opus/Vorbis em WebM): o que o player precisa, sem se importar com o formato.
-pub enum Audio { Mp3(Stream), Wav(wavs::WavStream), Flac(flac::FlacStream), Vorbis(alloc::boxed::Box<vorbis::OggVorbis>), Opus(alloc::boxed::Box<opus::OggOpus>), Aac(alloc::boxed::Box<aac::AacStream>), Mkv(alloc::boxed::Box<mka::MkvAudio>) }
+pub enum Audio { Mp3(Stream), Wav(wavs::WavStream), Flac(flac::FlacStream), Vorbis(alloc::boxed::Box<vorbis::OggVorbis>), Opus(alloc::boxed::Box<opus::OggOpus>), Aac(alloc::boxed::Box<aac::AacStream>), Mkv(alloc::boxed::Box<mka::MkvAudio>), Filme(alloc::boxed::Box<filme::FilmeAudio>) }
 /// Abre pelo conteúdo: RIFF/WAVE = WAV, `fLaC` = FLAC, `OggS` com Vorbis ou Opus = Ogg; `ftyp` = MP4/M4A (AAC); EBML = WebM/Matroska
 /// (Opus ou Vorbis); ADTS = AAC cru; senão tenta MP3.
 pub fn open_audio(s: &mut dyn Source) -> Option<(Meta, Audio)> {
@@ -356,29 +359,30 @@ pub fn open_audio(s: &mut dyn Source) -> Option<(Meta, Audio)> {
     if let Some((m, v)) = vorbis::open(s) { return Some((m, Audio::Vorbis(alloc::boxed::Box::new(v)))); }
     if let Some((m, o)) = opus::open(s) { return Some((m, Audio::Opus(alloc::boxed::Box::new(o)))); }
     if let Some((m, a)) = aac::open_mp4(s) { return Some((m, Audio::Aac(alloc::boxed::Box::new(a)))); }
+    if let Some((m, a)) = filme::open_mp4(s).or_else(|| filme::open_mkv(s)) { return Some((m, Audio::Filme(alloc::boxed::Box::new(a)))); } // C27.6
     if let Some((m, a)) = mka::open(s) { return Some((m, Audio::Mkv(alloc::boxed::Box::new(a)))); }
     if let Some((m, a)) = aac::open_adts(s) { return Some((m, Audio::Aac(alloc::boxed::Box::new(a)))); }
     open(s).map(|(m, st)| (m, Audio::Mp3(st)))
 }
 impl Audio {
-    pub fn rate(&self) -> u32 { match self { Audio::Mp3(s) => s.rate, Audio::Wav(w) => w.rate, Audio::Flac(f) => f.rate, Audio::Vorbis(v) => v.rate, Audio::Opus(o) => o.rate, Audio::Aac(a) => a.rate, Audio::Mkv(a) => a.rate } }
-    pub fn channels(&self) -> u8 { match self { Audio::Mp3(s) => s.channels, Audio::Wav(w) => w.channels, Audio::Flac(f) => f.channels, Audio::Vorbis(v) => v.channels, Audio::Opus(o) => o.channels, Audio::Aac(a) => a.channels, Audio::Mkv(a) => a.channels } }
+    pub fn rate(&self) -> u32 { match self { Audio::Mp3(s) => s.rate, Audio::Wav(w) => w.rate, Audio::Flac(f) => f.rate, Audio::Vorbis(v) => v.rate, Audio::Opus(o) => o.rate, Audio::Aac(a) => a.rate, Audio::Mkv(a) => a.rate, Audio::Filme(a) => a.rate } }
+    pub fn channels(&self) -> u8 { match self { Audio::Mp3(s) => s.channels, Audio::Wav(w) => w.channels, Audio::Flac(f) => f.channels, Audio::Vorbis(v) => v.channels, Audio::Opus(o) => o.channels, Audio::Aac(a) => a.channels, Audio::Mkv(a) => a.channels, Audio::Filme(_) => 2 } }
     /// Contadores do decodificador (só MP3).
     pub fn stats(&self) -> Option<&diag::DecStats> { match self { Audio::Mp3(s) => Some(&s.stats), _ => None } }
-    pub fn secs(&self) -> f32 { match self { Audio::Mp3(s) => s.secs, Audio::Wav(w) => w.secs, Audio::Flac(f) => f.secs, Audio::Vorbis(v) => v.secs, Audio::Opus(o) => o.secs, Audio::Aac(a) => a.secs, Audio::Mkv(a) => a.secs } }
-    pub fn seek(&mut self, secs: f32) { match self { Audio::Mp3(s) => s.seek(secs), Audio::Wav(w) => w.seek(secs), Audio::Flac(f) => f.request_seek(secs), Audio::Vorbis(v) => v.request_seek(secs), Audio::Opus(o) => o.request_seek(secs), Audio::Aac(a) => a.request_seek(secs), Audio::Mkv(a) => a.request_seek(secs) } }
+    pub fn secs(&self) -> f32 { match self { Audio::Mp3(s) => s.secs, Audio::Wav(w) => w.secs, Audio::Flac(f) => f.secs, Audio::Vorbis(v) => v.secs, Audio::Opus(o) => o.secs, Audio::Aac(a) => a.secs, Audio::Mkv(a) => a.secs, Audio::Filme(a) => a.secs } }
+    pub fn seek(&mut self, secs: f32) { match self { Audio::Mp3(s) => s.seek(secs), Audio::Wav(w) => w.seek(secs), Audio::Flac(f) => f.request_seek(secs), Audio::Vorbis(v) => v.request_seek(secs), Audio::Opus(o) => o.request_seek(secs), Audio::Aac(a) => a.request_seek(secs), Audio::Mkv(a) => a.request_seek(secs), Audio::Filme(a) => a.request_seek(secs) } }
     pub fn read(&mut self, src: &mut dyn Source, out: &mut Vec<i16>, want: usize) -> usize {
-        match self { Audio::Mp3(s) => s.read(src, out, want), Audio::Wav(w) => w.read(src, out, want), Audio::Flac(f) => f.read(src, out, want), Audio::Vorbis(v) => v.read(src, out, want), Audio::Opus(o) => o.read(src, out, want), Audio::Aac(a) => a.read(src, out, want), Audio::Mkv(a) => a.read(src, out, want) }
+        match self { Audio::Mp3(s) => s.read(src, out, want), Audio::Wav(w) => w.read(src, out, want), Audio::Flac(f) => f.read(src, out, want), Audio::Vorbis(v) => v.read(src, out, want), Audio::Opus(o) => o.read(src, out, want), Audio::Aac(a) => a.read(src, out, want), Audio::Mkv(a) => a.read(src, out, want), Audio::Filme(a) => a.read(src, out, want) }
     }
     pub fn peaks(&self, src: &mut dyn Source, n: usize) -> Vec<u8> {
-        match self { Audio::Mp3(s) => peaks(src, s, n), Audio::Wav(w) => wavs::peaks(src, w, n), Audio::Flac(f) => flac::peaks(src, f, n), Audio::Vorbis(v) => vorbis::peaks(src, v, n), Audio::Opus(o) => opus::peaks(src, o, n), Audio::Aac(a) => aac::peaks(src, a, n), Audio::Mkv(a) => mka::peaks(src, a, n) }
+        match self { Audio::Mp3(s) => peaks(src, s, n), Audio::Wav(w) => wavs::peaks(src, w, n), Audio::Flac(f) => flac::peaks(src, f, n), Audio::Vorbis(v) => vorbis::peaks(src, v, n), Audio::Opus(o) => opus::peaks(src, o, n), Audio::Aac(a) => aac::peaks(src, a, n), Audio::Mkv(a) => mka::peaks(src, a, n), /* um filme não tem forma de onda: custaria ler o arquivo todo */ Audio::Filme(_) => vec![0; n] }
     }
     /// Um ponto só da forma de onda (para calcular aos poucos, sem travar a tela).
     pub fn peak_at(&self, src: &mut dyn Source, i: usize, n: usize) -> u8 {
-        match self { Audio::Mp3(s) => peak_at(src, s, i, n), Audio::Wav(w) => wavs::peak_at(src, w, i, n), Audio::Flac(f) => flac::peak_at(src, f, i, n), Audio::Vorbis(v) => vorbis::peak_at(src, v, i, n), Audio::Opus(o) => opus::peak_at(src, o, i, n), Audio::Aac(a) => aac::peak_at(src, a, i, n), Audio::Mkv(a) => mka::peak_at(src, a, i, n) }
+        match self { Audio::Mp3(s) => peak_at(src, s, i, n), Audio::Wav(w) => wavs::peak_at(src, w, i, n), Audio::Flac(f) => flac::peak_at(src, f, i, n), Audio::Vorbis(v) => vorbis::peak_at(src, v, i, n), Audio::Opus(o) => opus::peak_at(src, o, i, n), Audio::Aac(a) => aac::peak_at(src, a, i, n), Audio::Mkv(a) => mka::peak_at(src, a, i, n), Audio::Filme(_) => 0 }
     }
     /// Nome curto do formato (para a tela).
-    pub fn format(&self) -> &'static str { match self { Audio::Mp3(_) => "MP3", Audio::Wav(_) => "WAV", Audio::Flac(_) => "FLAC", Audio::Vorbis(_) => "Vorbis", Audio::Opus(_) => "Opus", Audio::Aac(_) => "AAC", Audio::Mkv(a) => a.codec_name() } }
+    pub fn format(&self) -> &'static str { match self { Audio::Mp3(_) => "MP3", Audio::Wav(_) => "WAV", Audio::Flac(_) => "FLAC", Audio::Vorbis(_) => "Vorbis", Audio::Opus(_) => "Opus", Audio::Aac(_) => "AAC", Audio::Mkv(a) => a.codec_name(), Audio::Filme(a) => a.codec_name() } }
 }
 
 #[cfg(test)]

@@ -134,6 +134,46 @@ impl<D: BlockDevice> NextFs3<D> {
 
     pub fn into_device(self) -> D { self.disk }
     pub fn device(&self) -> &D { &self.disk }
+    pub fn device_mut(&mut self) -> &mut D { &mut self.disk }
+
+    /// C22.8: região do journal gravada no superbloco (`"JRNL" @64`, LBA @68, setores @72), se houver. Lê o setor 1
+    /// cru (antes de montar: a transação pendente tem que ser reaplicada antes de qualquer leitura do NextFS).
+    pub fn read_journal_region(disk: &mut D) -> Option<(u32, u32)> {
+        let mut sb = [0u8; SECTOR_SIZE];
+        disk.read_sector(SUPERBLOCK_LBA, &mut sb).ok()?;
+        if &sb[0..8] != MAGIC3 || crc32(&sb[..508]) != le32(&sb, 508) || &sb[64..68] != b"JRNL" { return None; }
+        Some((le32(&sb, 68), le32(&sb, 72)))
+    }
+
+    /// C22.8: reserva `blocks` blocos seguidos para o journal (procura do fim do volume para trás, só no último quarto)
+    /// e grava a região no superbloco. Já reservado: devolve a região. Volumes com menos de 16x isso livre: `NoSpace`.
+    /// Os blocos ficam marcados no bitmap: um kernel antigo vê só 1 MiB a menos.
+    pub fn reserve_journal(&mut self, blocks: u32) -> Result<(u32, u32), StorageError> {
+        if let Some(r) = Self::read_journal_region(&mut self.disk) { return Ok(r); }
+        if self.free_blocks()? < blocks * 16 { return Err(StorageError::NoSpace); }
+        let floor = self.g.data_start.max(self.g.nblocks - (self.g.nblocks - self.g.data_start) / 4);
+        let mut c = (u32::MAX, [0u8; SECTOR_SIZE]);
+        let (mut run, mut b, mut found) = (0u32, self.g.nblocks, None);
+        while b > floor {
+            b -= 1;
+            if self.is_free(b, &mut c)? { run += 1; if run == blocks { found = Some(b); break; } } else { run = 0; }
+        }
+        let start = found.ok_or(StorageError::NoSpace)?;
+        self.set_bits(start, blocks, true)?;
+        let zero = [0u8; SECTOR_SIZE];
+        self.disk.write_sector_nf(start * SPB, &zero)?; // cabeçalho do journal vazio
+        self.disk.flush()?;
+        let mut sb = [0u8; SECTOR_SIZE];
+        self.disk.read_sector(SUPERBLOCK_LBA, &mut sb)?;
+        sb[64..68].copy_from_slice(b"JRNL");
+        sb[68..72].copy_from_slice(&(start * SPB).to_le_bytes());
+        sb[72..76].copy_from_slice(&(blocks * SPB).to_le_bytes());
+        let c = crc32(&sb[..508]);
+        sb[508..512].copy_from_slice(&c.to_le_bytes());
+        self.disk.write_sector(SUPERBLOCK_LBA, &sb)?;
+        self.disk.flush()?;
+        Ok((start * SPB, blocks * SPB))
+    }
     pub fn geometry(&self) -> Geometry { self.g }
 
     /// Blocos livres (varre o bitmap: só para diagnóstico e testes).
@@ -161,6 +201,7 @@ impl<D: BlockDevice> NextFs3<D> {
                 let bit = (x % BITS_PER_SECTOR) as usize;
                 if used { s[bit / 8] |= 1 << (bit % 8) } else { s[bit / 8] &= !(1 << (bit % 8)) }
             }
+            if !used { self.disk.note_free(); }
             self.disk.write_sector_nf(lba, &s)?;
             b = sec_end;
         }
@@ -642,7 +683,7 @@ impl<D: BlockDevice> FileSystem for NextFs3<D> {
         }
         Ok(count)
     }
-    fn sync(&mut self) -> Result<(), VfsError> { self.disk.flush()?; Ok(()) }
+    fn sync(&mut self) -> Result<(), VfsError> { self.disk.durable()?; Ok(()) }
 }
 
 #[cfg(test)]

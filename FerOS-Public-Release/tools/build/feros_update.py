@@ -216,15 +216,24 @@ def repo(args):
     with open(os.path.join(args.out, "manifest.txt"), "w") as f:
         f.write(text)
     wanted = {}
+    boot_name = None
     for line in text.splitlines():
         w = line.split()
         if w and w[0] == "part":
             wanted.setdefault(w[1], []).append(w[3])
+        if w and w[0] == "boot":
+            boot_name = w[1]
     new = 0
+    done = set()
     for path in args.file:
         fn = os.path.basename(path)
+        # C22.8: o arquivo de boot se chama efiboot.img no build e BOOTX64.EFI no manifesto (antes nunca entrava no
+        # repositorio; passava porque o GRUB era igual entre versoes e o aparelho copiava o dele)
+        if fn == "efiboot.img" and boot_name:
+            fn = boot_name
         if fn not in wanted:
             continue
+        done.add(fn)
         b = open(path, "rb").read()
         for i, h in enumerate(wanted[fn]):
             part = b[i * CHUNK:(i + 1) * CHUNK]
@@ -235,7 +244,13 @@ def repo(args):
                 with open(dst, "wb") as f:
                     f.write(part)
                 new += 1
-    print(f"[update] repositorio {args.out}: manifesto + {new} bloco(s) novo(s) (blocos iguais entre versoes sao guardados uma vez)")
+    # C22.8: todo bloco do manifesto tem que estar no repositorio (senao o aparelho para num 404 no meio)
+    missing = [p for parts in wanted.values() for p in parts if not os.path.exists(os.path.join(args.out, "blocks", p))]
+    if missing:
+        sys.exit(f"ERRO: {len(missing)} bloco(s) do manifesto sem arquivo de origem ({', '.join(sorted(set(wanted) - done))}): "
+                 "o aparelho nao conseguiria baixar. Repositorio NAO publicado.")
+    print(f"[update] repositorio {args.out}: manifesto + {new} bloco(s) novo(s) (blocos iguais entre versoes sao guardados uma vez); "
+          f"{sum(len(v) for v in wanted.values())} bloco(s) do manifesto, todos presentes")
 
 
 def main():

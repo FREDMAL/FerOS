@@ -7,7 +7,10 @@ pub fn h264(sps_nal: &[u8], width: u32, height: u32) -> StreamInfo {
     match crate::h264::parse_sps(&unescape(sps_nal)) {
         Ok(s) => StreamInfo {
             codec: Codec::H264, profile: s.profile_idc, bit_depth: s.bit_depth_luma.max(s.bit_depth_chroma), chroma_420: s.chroma_format_idc <= 1,
-            width: if width > 0 { width } else { s.visible_size().0 }, height: if height > 0 { height } else { s.visible_size().1 }, interlaced: !s.frame_mbs_only,
+            // C27.5: quem manda é o fluxo (o SPS), não a etiqueta do arquivo. Muito filme traz outra medida no MP4 (a da
+            // tela, 1920×1080 com imagem de 1440×1080 ou 1920×800; ou a de antes de alguém cortar as barras): as superfícies
+            // saíam do tamanho da etiqueta e a sobra, que o decodificador nunca escreve, era uma faixa VERDE sobre o vídeo
+            width: match s.visible_size().0 { 0 => width, w => w }, height: match s.visible_size().1 { 0 => height, h => h }, interlaced: !s.frame_mbs_only,
         },
         Err(_) => StreamInfo { profile: 0, ..StreamInfo::simple(Codec::H264, width, height) },
     }
@@ -20,8 +23,18 @@ pub fn hevc(hvcc: &[u8], width: u32, height: u32) -> StreamInfo {
     let profile = hvcc[1] & 31;
     let chroma = hvcc[16] & 3;
     let depth = 8 + (hvcc[17] & 7);
+    // C27.6: como no H.264, o tamanho é o do fluxo (o SPS, já com o recorte), não o da etiqueta do arquivo
+    let (width, height) = hevc_sps(hvcc).map(|s| s.crop_rect()).filter(|c| c.2 > 0 && c.3 > 0).map_or((width, height), |c| (c.2, c.3));
     StreamInfo { codec: Codec::Hevc, profile, bit_depth: depth, chroma_420: chroma == 1, width, height, interlaced: false }
 }
+fn hevc_sps(hvcc: &[u8]) -> Option<alloc::sync::Arc<filmcraft_hevc::params::Sps>> {
+    let mut s = crate::h265::Sessao::novo();
+    for p in crate::h265::hvcc(hvcc)?.0 { let _ = s.param(p); }
+    s.sps().cloned()
+}
+/// C27.6: o `hvcC` tem tudo o que a GPU precisa na abertura (SPS no contêiner, imagem que começa no canto, sem extensões)?
+/// Senão o vídeo vai para o software, sem desligar a GPU para os outros.
+pub fn hevc_na_gpu(hvcc: &[u8]) -> bool { hevc_sps(hvcc).is_some_and(|s| { let c = s.crop_rect(); c.0 == 0 && c.1 == 0 && s.check_supported().is_ok() }) }
 
 /// VP9: do cabeçalho não comprimido do primeiro quadro (perfil e, nos perfis 2/3, a profundidade).
 pub fn vp9(frame: &[u8], width: u32, height: u32) -> StreamInfo {
@@ -58,6 +71,17 @@ pub fn av1(width: u32, height: u32) -> StreamInfo { StreamInfo::simple(Codec::Av
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c275_o_tamanho_vem_do_fluxo_e_nao_da_etiqueta_do_mp4() {
+        let data = std::fs::read(std::format!("{}/testdata/main.h264", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let sps = crate::h264::split_annexb(&data).into_iter().find(|n| n[0] & 31 == 7).unwrap();
+        let real = crate::h264::parse_sps(&unescape(sps)).unwrap().visible_size();
+        let i = h264(sps, 1920, 1080);
+        assert_eq!((i.width, i.height), real, "etiqueta errada: vale o SPS");
+        let i = h264(&[0x67], 640, 360);
+        assert_eq!((i.width, i.height), (640, 360), "SPS ilegivel: a etiqueta e o que ha");
+    }
 
     #[test]
     fn hevc_and_vp9_profiles_come_from_their_headers() {

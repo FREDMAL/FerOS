@@ -120,7 +120,7 @@ fn main() -> u8 {
     let mut svc = Svc { usb: driver::Usb::new(), changed: true };
     // a área chega logo depois do KIND_PARENT; atende o que vier enquanto o controlador liga
     let t0 = sys::time_ms();
-    while !srv.has_area() && sys::time_ms().saturating_sub(t0) < 2000 { srv.poll(&mut svc); sys::sleep_ms(1); }
+    while !srv.has_area() && sys::time_ms().saturating_sub(t0) < 2000 { srv.poll(&mut svc); srv.wait(5); }
     let status = svc.usb.start();
     println!("[usb-svc] {} ({} ms)", status, sys::time_ms().saturating_sub(t0));
     srv.hello(&status);
@@ -135,6 +135,10 @@ fn main() -> u8 {
         }
         // pedidos seguidos (uma cópia de arquivos): responde rápido; parado: dorme 20 ms (C22.1: antes 5 ms, 200
         // despertares por segundo à toa, que não deixavam o processador descansar e esquentavam o tablet)
-        sys::sleep_ms(if sys::time_ms().saturating_sub(last_req) < 500 { 1 } else { 20 });
+        // C25: com a tela apagada, 100 ms (o teclado USB que acorda a tela espera no máximo isso)
+        // C27: dorme na própria ida: o pedido da interface acorda o serviço na hora (antes, numa cópia, acordava a cada
+        // 1 ms para olhar a fila; parado, o pedido esperava até 20 ms)
+        let _ = last_req;
+        srv.wait(sys::pace(20, 100, 500));
     }
 }

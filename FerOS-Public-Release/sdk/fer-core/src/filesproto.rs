@@ -46,6 +46,7 @@ const O_RES: usize = 40;
 
 /// errno usados nas respostas.
 pub const EIO: i64 = 5;
+pub const EBUSY: i64 = 16;
 pub const EBADF: i64 = 9;
 pub const EACCES: i64 = 13;
 pub const EINVAL: i64 = 22;
@@ -85,6 +86,12 @@ pub const CTL_PLAY: u32 = 4;
 pub const CTL_VIDS_CURRENT: u32 = 5;
 pub const CTL_VIDS_FAVS: u32 = 6;
 pub const CTL_MUTE: u32 = 7;
+/// C27.5: "Copiar" do Vídeos: caminhos (um por linha) para a área de transferência do Arquivos.
+pub const CTL_CLIP: u32 = 8;
+/// C27.5: "Excluir" do Vídeos (já confirmado): a interface apaga e avisa com `EV_VIDS_RESCAN`.
+pub const CTL_VIDS_DELETE: u32 = 9;
+/// C27.5: o Arquivos separado pega o que outro app copiou (pedido com `EV_CLIP` e ao abrir). Vazio = nada.
+pub const CTL_CLIP_TAKE: u32 = 10;
 
 fn code(op: &Op) -> u32 {
     match op {

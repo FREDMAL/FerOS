@@ -1,8 +1,10 @@
 //! Arquivos: **segurar** um item entra na seleção (ou, se o dedo andar, arrasta), copiar/recortar/colar, excluir, nova
 //! pasta, seleção de vários itens, **arrastar e soltar** em pastas/atalhos e o executor das tarefas (`fs_work`).
 //!
-//! Segurar ~0,45 s "pega" o item. C20: se o dedo SOLTAR sem se mexer, o item fica MARCADO e aparece a barra de seleção
-//! (Selecionar tudo, Copiar, Recortar, Excluir, Mais); cada toque ou novo "segurar" marca ou desmarca mais um. Se o dedo
+//! Segurar ~0,45 s "pega" o item. Se o dedo SOLTAR sem se mexer, o item fica MARCADO, cada item ganha um quadradinho de
+//! seleção, aparece a barra de seleção (Selecionar tudo, Copiar, Recortar, Excluir, Mais) e (C27.5) abre o menu ali mesmo,
+//! com Copiar, Recortar, Selecionar tudo e Excluir. Fechado o menu, cada toque marca ou desmarca mais um, e segurar um
+//! item já marcado abre o menu de todos os marcados. Se o dedo
 //! SE MEXER, o item (com os marcados) vira um "fantasma" que é solto numa pasta, num atalho, no caminho ou numa aba. Mesma
 //! pasta/unidade => move; de uma unidade removível (`/usb/...`) para o sistema => copia. Segurar no ESPAÇO VAZIO e soltar
 //! abre o menu da pasta; segurar no vazio e arrastar desenha um laço que marca tudo o que tocar.
@@ -10,7 +12,7 @@ use super::*;
 use crate::fsjobs::{self, Job, Kind, Status, Vfs};
 
 /// Quanto tempo segurar (parado) para "pegar" o item.
-pub(super) const LONG_PRESS: f32 = 0.45;
+pub(in crate::shell) const LONG_PRESS: f32 = 0.45;
 const MENU_W: f32 = 258.0;
 const MENU_ITEM_H: f32 = 48.0;
 
@@ -37,6 +39,7 @@ impl Act {
     }
 }
 
+/// Área de transferência. C27.5: um nome que começa com `/` é o caminho inteiro (vem do Vídeos, de pastas diferentes).
 pub(super) struct Clip { pub dir: String, pub names: Vec<String>, pub cut: bool }
 pub(super) struct Menu { pub at: (f32, f32), pub acts: Vec<Act>, pub item: Option<String> }
 pub(super) struct Held { pub t0: f32, pub name: Option<String>, pub x: f32, pub y: f32, pub picked: bool }
@@ -287,7 +290,7 @@ impl Shell {
     /// O dedo levantou dentro do app Arquivos. `true` = o Arquivos tratou (menu, soltar do arrasto ou abrir menu); não é um "toque".
     pub(in crate::shell) fn files_release(&mut self, x: f32, y: f32) -> bool {
         if self.files_remote() {
-            let tap = (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP;
+            let tap = self.is_tap(x, y);
             self.files_pointer(x, y, false, tap);
             return true;
         }
@@ -316,7 +319,12 @@ impl Shell {
             if h.picked {
                 // C20: segurar um item marca (e entra na seleção); segurar o vazio abre o menu da pasta
                 match h.name {
-                    Some(n) => self.files_toggle_mark(&n),
+                    // C27.5: e o menu abre junto (antes o item só ficava marcado). Já marcado: não desmarca, o menu vale
+                    // para todos os marcados
+                    Some(n) => {
+                        if !self.files.ops.marks.contains(&n) { self.files_toggle_mark(&n); }
+                        self.open_menu(h.x, h.y, Some(n));
+                    }
                     None => self.open_menu(h.x, h.y, None),
                 }
                 return true;
@@ -338,8 +346,10 @@ impl Shell {
                 acts.push(Act::Cut);
                 if has_clip { acts.push(Act::Paste); }
                 if has_clip && single && self.files_entry(n).is_some_and(|e| e.dir) { acts.push(Act::PasteInto); }
-                acts.push(Act::Delete);
+                // C27.5: já em seleção, falta só "todos"
                 if !multi { acts.push(Act::SelectMode); }
+                if !multi || self.files.ops.marks.len() < self.files_all_names().len() { acts.push(Act::SelectAll); }
+                acts.push(Act::Delete);
             }
             None => {
                 if has_clip { acts.push(Act::Paste); }
@@ -416,8 +426,26 @@ impl Shell {
 
     fn paste_into(&mut self, dest: &str) {
         let Some(c) = &self.files.ops.clip else { self.say("A área de transferência está vazia".into()); return };
-        let (srcs, cut): (Vec<String>, bool) = (c.names.iter().map(|n| join(&c.dir, n)).collect(), c.cut);
+        let (srcs, cut): (Vec<String>, bool) = (c.names.iter().map(|n| if n.starts_with('/') { n.clone() } else { join(&c.dir, n) }).collect(), c.cut);
         self.start_job(if cut { Kind::Move } else { Kind::Copy }, srcs, dest, cut);
+    }
+
+    /// C27.5: "Copiar" do app Vídeos: os caminhos entram na área de transferência do Arquivos ("Colar aqui").
+    pub(in crate::shell) fn files_clip_paths(&mut self, paths: Vec<String>) {
+        let paths: Vec<String> = paths.into_iter().filter(|p| crate::filesproto::path_ok(p)).collect();
+        if paths.is_empty() { return; }
+        self.files.ops.clip = Some(Clip { dir: String::from("/"), names: paths, cut: false });
+        self.dirty = true;
+    }
+    /// O que está na área de transferência (nomes, recortado?).
+    #[cfg(test)]
+    pub(in crate::shell) fn files_clip_names(&self) -> Option<(Vec<String>, bool)> { self.files.ops.clip.as_ref().map(|c| (c.names.clone(), c.cut)) }
+    /// C27.5: "Excluir" do app Vídeos (já confirmado lá): a mesma tarefa do Arquivos. `false` = outra ainda está em curso.
+    pub(in crate::shell) fn files_delete_paths(&mut self, paths: Vec<String>) -> bool {
+        let paths: Vec<String> = paths.into_iter().filter(|p| crate::filesproto::path_ok(p)).collect();
+        if paths.is_empty() || self.files.ops.job.is_some() { return false; }
+        self.start_job(Kind::Delete, paths, "/", false);
+        self.files.ops.job.is_some()
     }
 
     fn start_job(&mut self, kind: Kind, srcs: Vec<String>, dest: &str, cut_paste: bool) {
@@ -457,6 +485,7 @@ impl Shell {
         self.say(msg);
         // a origem e o destino mudaram: relê todas as abas (sem perder a rolagem)
         for i in 0..self.files.tabs.len() { self.files.refresh(i); }
+        self.vids_files_changed(); // C27.5
     }
 }
 
@@ -465,6 +494,15 @@ const MENU_BG: Color = rgb(0x2c, 0x2c, 0x32);
 const DANGER: Color = rgb(0xff, 0x6b, 0x6b);
 
 fn icon_of(e: &FsEntry) -> Icon { if e.dir { Icon::Folder } else { Icon::for_file(&e.name) } }
+
+/// C27.5: o quadradinho de seleção (Arquivos e Vídeos), com o meio em `(x, y)`.
+pub(in crate::shell) fn checkbox(cv: &mut Canvas, x: f32, y: f32, u: f32, on: bool, color: Color) {
+    let k = 11.0 * u;
+    let r = Rect::new(x - k, y - k, 2.0 * k, 2.0 * k);
+    cv.rrect(r, 5.0 * u, Paint::Solid(if on { color } else { argb(190, 0x1c, 0x1c, 0x22) }), 1.0);
+    cv.rrect_stroke(r, 5.0 * u, 1.8 * u, if on { WHITE } else { rgb(0xd2, 0xd2, 0xdc) });
+    if on { cv.polyline(&[(x - 5.2 * u, y + 0.2 * u), (x - 1.4 * u, y + 4.2 * u), (x + 5.8 * u, y - 4.2 * u)], 2.4 * u, WHITE); }
+}
 
 /// Marcas de seleção, destinos do arrasto, fantasma, menu e a barra de progresso. Desenhado por cima de tudo.
 pub(super) fn draw_overlay(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &FilesState, l: &Lay) {
@@ -490,10 +528,7 @@ pub(super) fn draw_overlay(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rec
             }
             if dragged { cv.rrect(r.inset(3.0 * u), 6.0 * u, Paint::Solid(BG), 0.55); } // o original fica esmaecido
             if o.multi {
-                let c = (r.x + 18.0 * u, r.y + 18.0 * u);
-                cv.circle(c.0, c.1, 10.0 * u, Paint::Solid(if marked { ACCENT } else { rgb(0x3a, 0x3a, 0x42) }), 1.0);
-                if marked { cv.polyline(&[(c.0 - 4.5 * u, c.1), (c.0 - 1.0 * u, c.1 + 3.5 * u), (c.0 + 5.0 * u, c.1 - 3.5 * u)], 2.0 * u, WHITE); }
-                else { cv.ring(c.0, c.1, 10.0 * u, 1.4 * u, DIM); }
+                checkbox(cv, r.x + 20.0 * u, r.y + 20.0 * u, u, marked, ACCENT);
             }
         }
         cv.set_clip_raw(saved);

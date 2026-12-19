@@ -22,7 +22,7 @@ checks = [
  ('sem exposicao do endereco fisico', 'physical_never_exposed' in kr and 'CAP_DMA' in d),
  ('runtime API', 'app_surface_alloc(width: u32, height: u32)' in s),
  ('GUI delega capability do app', 'launch_discovered(&app, (1 << 1) | (1 << 10), fer_rt::app_protocol::TO_PARENT)' in g),
- ('Root Manager recebe capability para delegar', 'CAP_BOOTMAP | CAP_APP_SURFACE' in b and ('mov $1983, %esi' in u or 'mov $4031, %esi' in u)),  # C17: + CAP_BLOCK (2048)
+ ('Root Manager recebe capability para delegar', 'CAP_BOOTMAP | CAP_APP_SURFACE' in b and ('mov $1983, %esi' in u or 'mov $4031, %esi' in u or 'mov $12223, %esi' in u)),  # C17: + CAP_BLOCK (2048)
  ('limite de integracao documentado', 'Ainda não conecta o buffer ao compositor' in d),
 ]
 for name, ok in checks: print(('PASS' if ok else 'FAIL') + ' ' + name)

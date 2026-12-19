@@ -159,6 +159,9 @@ pub mod hw {
         wait_read() == Some(0xFA)
     }}
 
+    /// C25: existe controlador PS/2 (a porta de estado responde)?
+    pub unsafe fn present() -> bool { unsafe { !super::controller_absent(inb(STATUS)) } }
+
     /// Habilita a porta auxiliar e liga o mouse em modo "stream". Devolve se o mouse respondeu.
     pub unsafe fn init() -> bool { unsafe {
         if super::controller_absent(inb(STATUS)) { return false; } // C3.120: sem 8042, nada de sondar

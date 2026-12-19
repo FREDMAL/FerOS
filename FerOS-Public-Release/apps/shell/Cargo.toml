@@ -25,7 +25,7 @@ drivercore = { path = "../../system/drivers/drivercore" }
 # C3.175: Media Kit (prioridades, orcamento de tempo real) para a saida de audio
 fer-mediagraph = { path = "../../sdk/fer-mediagraph" }
 # C3.176: protocolo e mapa da tela do App Server (dono da tela)
-fer-window = { path = "../../sdk/fer-window" }
+fer-window = { path = "../../sdk/fer-window", features = ["rt"] }
 
 [[bin]]
 name = "fer-gui"

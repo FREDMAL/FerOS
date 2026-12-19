@@ -61,7 +61,7 @@ checks = {
     "fontes antigas fora": not any((assets / x).exists() for x in ("Inter-Regular.otf", "DejaVuSansMono.ttf")),
     "licencas junto": all((assets / x).exists() for x in ("LICENSE-FerUi-OFL.txt", "LICENSE-Ferlibri-OFL.txt", "LICENSE-FerCon-DejaVu.txt")) and "Reserved" not in readme.split("Licenças")[0],
     "gerador: setas proprias, estreitamento e zero cortado": all(x in gen for x in ("def add_arrows(font):", "def condense(font, k):", "def slashed_zero(font):", "condense(f, 0.92)", '"wdth": 97')),
-    "fer-core: Weight com as tres familias, lidas sob demanda": all(x in gfx for x in ("Bold,", "Doc,", "DocBold,", "MonoBold,", 'include_bytes!("../assets/FerUi-Regular.ttf")', "fonts: [core::cell::OnceCell<Font>; 8],")),
+    "fer-core: Weight com as tres familias, lidas sob demanda": all(x in gfx for x in ("Bold,", "Doc,", "DocBold,", "MonoBold,", 'include_bytes!("../assets/FerUi-Regular.ttf")')) and any(f"fonts: [core::cell::OnceCell<Font>; {n}]," in gfx for n in (8, 12)),  # C32: + 4 da FerStyle Sans
     "paginas: font-family escolhe FerUi/Ferlibri/FerCon": "pub fn family_of(v: &str) -> Option<Family>" in style and "web::Font::Doc => Weight::Doc" in view and "pub enum Font { Regular, Bold, Light, Mono, Doc, DocBold }" in layout,
     "versao C3.195 ou depois": (any(f"version=0.24.0-C3.{v}" in build for v in range(195, 200)) or "version=0.25.0-C14" in build),
     "Makefile roda este contrato": "test-c3195-css-fontes-fer.py" in mkf,

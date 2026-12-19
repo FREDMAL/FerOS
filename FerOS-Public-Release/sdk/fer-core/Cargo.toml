@@ -13,6 +13,8 @@ netcore = { path = "../../system/runtime/netcore" }
 jscore = { path = "../../system/runtime/web-engine/jscore" }
 # C17: Instalador e atualizacao (GPT, FAT32, slots A/B, manifesto assinado)
 fer-install = { path = "../fer-install" }
+# C25: bits da dica de energia (SYS_POWER_HINT)
+fer-abi = { path = "../fer-abi" }
 
 [dev-dependencies]
 # só o teste de ponta a ponta do vídeo (tests/video_e2e.rs) decodifica de verdade

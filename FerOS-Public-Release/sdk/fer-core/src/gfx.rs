@@ -112,7 +112,7 @@ pub enum Weight {
 }
 
 /// Arquivos das fontes, na ordem de `Fonts::idx` (ver `assets/README.md` e `tools/generators/make-fer-fonts.py`).
-const FONT_FILES: [&[u8]; 8] = [
+const FONT_FILES: [&[u8]; 12] = [
     include_bytes!("../assets/FerUi-Light.ttf"),
     include_bytes!("../assets/FerUi-Regular.ttf"),
     include_bytes!("../assets/FerUi-Semibold.ttf"),
@@ -121,21 +121,33 @@ const FONT_FILES: [&[u8]; 8] = [
     include_bytes!("../assets/Ferlibri-Regular.ttf"),
     include_bytes!("../assets/Ferlibri-Bold.ttf"),
     include_bytes!("../assets/FerCon-Bold.ttf"),
+    // C32: FerStyle Sans (o estilo FerStyle troca a FerUi por ela; `theme::font_index`)
+    include_bytes!("../assets/FerStyleSans-Light.ttf"),
+    include_bytes!("../assets/FerStyleSans-Regular.ttf"),
+    include_bytes!("../assets/FerStyleSans-Medium.ttf"),
+    include_bytes!("../assets/FerStyleSans-Bold.ttf"),
 ];
 
 pub struct Fonts {
     /// Cada fonte só é lida na primeira vez que alguém escreve com ela (a Ferlibri, por exemplo, só nas páginas que a
     /// pedem): o `fontdue` expande os glifos na memória ao ler.
-    fonts: [core::cell::OnceCell<Font>; 8],
+    fonts: [core::cell::OnceCell<Font>; 12],
     cache: HashMap<(u8, char, u32), (Metrics, Vec<u8>)>,
+    /// C32: texto de conteúdo (páginas da web): fica fora do estilo do sistema.
+    pub raw: bool,
 }
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { fonts: Default::default(), cache: HashMap::new() }
+        Fonts { fonts: Default::default(), cache: HashMap::new(), raw: false }
     }
     fn font(&self, i: usize) -> &Font {
         self.fonts[i].get_or_init(|| Font::from_bytes(FONT_FILES[i], FontSettings::default()).expect("fonte invalida"))
+    }
+    /// Arquivo da fonte para o peso, no estilo do sistema (FerStyle Sans no lugar da FerUi).
+    fn file(&self, w: Weight) -> usize {
+        if !self.raw { if let Some(i) = crate::theme::font_index(w) { return i; } }
+        Self::idx(w)
     }
     fn idx(w: Weight) -> usize {
         match w {
@@ -150,13 +162,15 @@ impl Fonts {
         }
     }
     fn glyph(&mut self, w: Weight, ch: char, px: f32) -> &(Metrics, Vec<u8>) {
-        let key = (Self::idx(w) as u8, ch, px.round().max(1.0) as u32);
+        let key = (self.file(w) as u8, ch, px.round().max(1.0) as u32);
         if !self.cache.contains_key(&key) {
             let g = self.font(key.0 as usize).rasterize(ch, key.2 as f32);
             self.cache.insert(key, g);
         }
         &self.cache[&key]
     }
+    /// Altura da linha de base. A FerStyle Sans usa a da FerUi do mesmo peso: o texto fica na mesma linha nos dois
+    /// estilos e o que foi centralizado para um continua centralizado no outro.
     pub fn ascent(&self, w: Weight, px: f32) -> f32 {
         self.font(Self::idx(w))
             .horizontal_line_metrics(px.round().max(1.0))
@@ -275,6 +289,88 @@ pub fn blend_span(span: &mut [u32], src: u32, a: u32) {
     }
 }
 
+/// C27.6: como `blend_span`, com 4 cores que se repetem a cada 4 pixels (a linha de um gradiente pontilhado). Enquanto um
+/// painel abre ele é translúcido, e cada pixel refazia a conta em `f32`. Resultado idêntico ao escalar.
+pub fn blend_pat(span: &mut [u32], pat: [u32; 4], a: [u32; 4]) {
+    let mut i = 0;
+    #[cfg(target_arch = "x86_64")]
+    if a.iter().all(|&a| a <= 255) {
+        unsafe {
+            use core::arch::x86_64::*;
+            let z = _mm_setzero_si128();
+            let w = |v: u32| v as i16;
+            let (a0, a1) = (_mm_setr_epi16(w(a[0]), w(a[0]), w(a[0]), w(a[0]), w(a[1]), w(a[1]), w(a[1]), w(a[1])), _mm_setr_epi16(w(a[2]), w(a[2]), w(a[2]), w(a[2]), w(a[3]), w(a[3]), w(a[3]), w(a[3])));
+            let c255 = _mm_set1_epi16(255);
+            let (i0, i1) = (_mm_sub_epi16(c255, a0), _mm_sub_epi16(c255, a1));
+            let sp = _mm_loadu_si128(pat.as_ptr() as *const __m128i);
+            let (s0, s1) = (_mm_mullo_epi16(_mm_unpacklo_epi8(sp, z), a0), _mm_mullo_epi16(_mm_unpackhi_epi8(sp, z), a1));
+            let (c128, alpha) = (_mm_set1_epi16(128), _mm_set1_epi32(0xFF00_0000u32 as i32));
+            let mix = |d: __m128i, s: __m128i, ia: __m128i| -> __m128i {
+                let v = _mm_add_epi16(s, _mm_mullo_epi16(d, ia));
+                _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(v, c128), _mm_srli_epi16(v, 8)), 8)
+            };
+            while i + 4 <= span.len() {
+                let ptr = span.as_mut_ptr().add(i) as *mut __m128i;
+                let x = _mm_loadu_si128(ptr);
+                let (lo, hi) = (mix(_mm_unpacklo_epi8(x, z), s0, i0), mix(_mm_unpackhi_epi8(x, z), s1, i1));
+                _mm_storeu_si128(ptr, _mm_or_si128(_mm_packus_epi16(lo, hi), alpha));
+                i += 4;
+            }
+        }
+    }
+    for (k, p) in span.iter_mut().enumerate().skip(i) { *p = blend_a(*p, pat[k & 3], a[k & 3]); }
+}
+
+/// C27.6: um pixel pré-multiplicado sobre o fundo opaco (a conta de `blit_sprite`).
+#[inline(always)]
+fn over_px(d: u32, p: u32) -> u32 {
+    let a = p >> 24;
+    if a == 0 { return d; }
+    if a == 255 { return p; }
+    let inv = 255 - a;
+    let ch = |sh: u32| (((p >> sh) & 255) + (((d >> sh) & 255) * inv + 127) / 255).min(255);
+    0xFF00_0000 | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+/// C27.6: uma linha de ícone (pré-multiplicada) sobre o fundo, 4 pixels por vez. Idêntico a `over_px` pixel a pixel:
+/// `(x + 127) / 255` é o arredondamento ao mais próximo, que em 16 bits é `t = x + 128; (t + (t >> 8)) >> 8`.
+pub fn over_row(dst: &mut [u32], src: &[u32]) {
+    let n = dst.len().min(src.len());
+    let mut i = 0;
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use core::arch::x86_64::*;
+        let z = _mm_setzero_si128();
+        let (c255, c128, am) = (_mm_set1_epi16(255), _mm_set1_epi16(128), _mm_set1_epi32(0xFF00_0000u32 as i32));
+        while i + 4 <= n {
+            let s = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
+            let a = _mm_and_si128(s, am);
+            let dp = dst.as_mut_ptr().add(i) as *mut __m128i;
+            if _mm_movemask_epi8(_mm_cmpeq_epi32(a, z)) == 0xFFFF { i += 4; continue; }
+            if _mm_movemask_epi8(_mm_cmpeq_epi32(a, am)) == 0xFFFF { _mm_storeu_si128(dp, s); i += 4; continue; }
+            let d = _mm_loadu_si128(dp);
+            let inv = |v: __m128i| _mm_sub_epi16(c255, _mm_shufflehi_epi16(_mm_shufflelo_epi16(v, 0xFF), 0xFF));
+            let div = |v: __m128i| { let t = _mm_add_epi16(v, c128); _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8) };
+            let lo = div(_mm_mullo_epi16(_mm_unpacklo_epi8(d, z), inv(_mm_unpacklo_epi8(s, z))));
+            let hi = div(_mm_mullo_epi16(_mm_unpackhi_epi8(d, z), inv(_mm_unpackhi_epi8(s, z))));
+            let mixed = _mm_or_si128(_mm_adds_epu8(_mm_packus_epi16(lo, hi), s), am);
+            // onde o ícone é transparente o fundo fica como estava
+            let keep = _mm_cmpeq_epi32(a, z);
+            _mm_storeu_si128(dp, _mm_or_si128(_mm_and_si128(keep, d), _mm_andnot_si128(keep, mixed)));
+            i += 4;
+        }
+    }
+    for (d, &p) in dst[i..n].iter_mut().zip(&src[i..n]) { *d = over_px(*d, p); }
+}
+
+/// C27.6: na linha `py`, até onde (distância de `cx`) um retângulo de cantos redondos chega com o contorno deslocado `d`
+/// para fora (`d` < 0: para dentro). `None` = a linha não passa por ele. Serve para não calcular a distância pixel a pixel
+/// onde a cobertura já se sabe: fora é 0, no miolo é 1; só o fio da borda sobra (1 a 3 pixels por linha de canto).
+#[inline]
+fn meia_largura(hw: f32, rc: f32, qy: f32, d: f32) -> Option<f32> {
+    let (r, y) = (rc + d, qy.max(0.0));
+    if r < y || r < 0.0 { None } else { Some(hw + (r * r - y * y).max(0.0).sqrt()) }
+}
+
 #[inline]
 fn sdf_rrect(px: f32, py: f32, r: Rect, rad: f32) -> f32 {
     let rad = rad.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
@@ -310,25 +406,59 @@ pub struct Canvas {
     pub h: usize,
     pub px: Vec<u32>,
     clip: (i32, i32, i32, i32),
+    /// C22.9: limite do quadro (redesenho parcial): nenhum clip passa daqui, nem o `set_clip(None)` de quem desenha.
+    limit: (i32, i32, i32, i32),
+    /// C32: desenho de conteúdo (página da web, ícone já pintado no estilo): cores e cantos ficam como pedidos.
+    pub raw: bool,
 }
 
 impl Canvas {
     pub fn new(w: usize, h: usize) -> Canvas {
-        Canvas { w, h, px: vec![0xFF00_0000; w * h], clip: (0, 0, w as i32, h as i32) }
+        Canvas { w, h, px: vec![0xFF00_0000; w * h], clip: (0, 0, w as i32, h as i32), limit: (0, 0, w as i32, h as i32), raw: false }
     }
     /// Tela sobre pixels já prontos (`px.len()` deve ser `w * h`), sem alocar nem preencher outro buffer.
     pub fn from_px(w: usize, h: usize, px: Vec<u32>) -> Canvas {
         debug_assert_eq!(px.len(), w * h);
-        Canvas { w, h, px, clip: (0, 0, w as i32, h as i32) }
+        Canvas { w, h, px, clip: (0, 0, w as i32, h as i32), limit: (0, 0, w as i32, h as i32), raw: false }
     }
+    /// C32: a cor no estilo do sistema (o FerStyle troca a paleta; conteúdo `raw` fica).
+    #[inline]
+    pub fn tc(&self, c: Color) -> Color { if self.raw || !crate::theme::ferstyle() { c } else { crate::theme::map(c) } }
+    #[inline]
+    fn tp(&self, p: Paint) -> Paint { match p { Paint::Solid(c) => Paint::Solid(self.tc(c)), Paint::VGrad(a, b) => Paint::VGrad(self.tc(a), self.tc(b)) } }
+    #[inline]
+    fn tr(&self, rad: f32, r: Rect) -> f32 { if self.raw { rad } else { crate::theme::radius(rad, r.w, r.h) } }
+    /// C27.6: o quadro inteiro está liberado (não é o redesenho de um pedaço).
+    pub(crate) fn sem_limite(&self) -> bool { self.limit == (0, 0, self.w as i32, self.h as i32) }
+    /// C22.9: só a área `(x0, y0, x1, y1)` (pixels) muda até `set_limit(None)`: tudo o que se desenha fica dentro dela.
+    pub fn set_limit(&mut self, r: Option<(i32, i32, i32, i32)>) {
+        let full = (0, 0, self.w as i32, self.h as i32);
+        self.limit = match r { None => full, Some(c) => (c.0.max(0), c.1.max(0), c.2.min(full.2), c.3.min(full.3)) };
+        self.clip = self.limit;
+    }
+    fn lim(&self, c: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+        (c.0.max(self.limit.0), c.1.max(self.limit.1), c.2.min(self.limit.2), c.3.min(self.limit.3))
+    }
+    /// Retângulo do clip em índices (x0, y0, x1, y1), vazio se não houver nada.
+    fn clip_ix(&self) -> Option<(usize, usize, usize, usize)> {
+        let c = self.clip;
+        let (x0, y0, x1, y1) = (c.0.max(0), c.1.max(0), c.2.min(self.w as i32), c.3.min(self.h as i32));
+        (x0 < x1 && y0 < y1).then_some((x0 as usize, y0 as usize, x1 as usize, y1 as usize))
+    }
+    fn is_full_clip(&self) -> bool { self.clip == (0, 0, self.w as i32, self.h as i32) }
+    /// Sem clip nenhum (nem redesenho parcial): o quadro inteiro está sendo desenhado.
+    pub fn is_unclipped(&self) -> bool { self.is_full_clip() }
     pub fn fill(&mut self, c: Color) {
-        self.px.iter_mut().for_each(|p| *p = c | 0xFF00_0000);
+        let c = self.tc(c) | 0xFF00_0000;
+        if self.is_full_clip() { self.px.iter_mut().for_each(|p| *p = c); return; }
+        let Some((x0, y0, x1, y1)) = self.clip_ix() else { return };
+        for y in y0..y1 { self.px[y * self.w + x0..y * self.w + x1].fill(c); }
     }
     pub fn get_clip(&self) -> (i32, i32, i32, i32) {
         self.clip
     }
     pub fn set_clip_raw(&mut self, c: (i32, i32, i32, i32)) {
-        self.clip = c;
+        self.clip = self.lim(c);
     }
     /// Restringe o clip atual à interseção com `r`.
     pub fn clip_intersect(&mut self, r: Rect) {
@@ -341,7 +471,7 @@ impl Canvas {
         );
     }
     pub fn set_clip(&mut self, r: Option<Rect>) {
-        self.clip = match r {
+        let c = match r {
             None => (0, 0, self.w as i32, self.h as i32),
             Some(r) => (
                 (r.x.floor() as i32).max(0),
@@ -350,6 +480,7 @@ impl Canvas {
                 ((r.y + r.h).ceil() as i32).min(self.h as i32),
             ),
         };
+        self.clip = self.lim(c);
     }
     fn bounds(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<(i32, i32, i32, i32)> {
         let b = (
@@ -393,14 +524,20 @@ impl Canvas {
     }
 
     pub fn rrect(&mut self, r: Rect, rad: f32, paint: Paint, alpha: f32) {
+        let (rad, paint) = (self.tr(rad, r), self.tp(paint));
         let Some((x0, y0, x1, y1)) = self.bounds(r.x - 1.0, r.y - 1.0, r.x + r.w + 1.0, r.y + r.h + 1.0) else { return };
         let rc = rad.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
         let (hw, hh) = (r.w * 0.5 - rc, r.h * 0.5 - rc);
         let (cx, cy) = (r.cx(), r.cy());
         let l = hw - 0.5;
         let gh = r.h.max(1.0);
+        let (bx0, bx1) = (x0, x1);
         for y in y0..y1 {
             let py = y as f32 + 0.5;
+            // C27.6: só o trecho da linha que a forma alcança (+1 pixel de folga)
+            let Some(ow) = meia_largura(hw, rc, (py - cy).abs() - hh, 0.52) else { continue };
+            let x0 = ((cx - ow - 1.5).floor() as i32).clamp(bx0, bx1);
+            let x1 = ((cx + ow + 1.5).ceil() as i32).clamp(x0, bx1);
             let grow = match paint { Paint::VGrad(a, b) => Some(grad_row(a, b, (py - r.y) / gh)), Paint::Solid(_) => None };
             let solid = match paint { Paint::Solid(c) => c, Paint::VGrad(..) => 0 };
             let col_at = |x: i32| -> Color { match &grow { Some(g) => grad_px(g, x, y), None => solid } };
@@ -410,10 +547,18 @@ impl Canvas {
                 ia = (((cx - l - 0.5).ceil() as i32).max(x0)).min(x1);
                 ib = (((cx + l - 0.5).floor() as i32 + 1).min(x1)).max(ia);
             }
+            // C27.6: o miolo dos cantos (cobertura 1) entra no trecho copiado de uma vez
+            if alpha > 0.003 && (alpha < 0.995 || alpha >= 1.0) && rc >= 1.0 {
+                if let Some(iw) = meia_largura(hw, rc, qy, -0.52).map(|v| v - 1.0).filter(|&v| v > 0.0) {
+                    let a = ((cx - iw - 0.5).ceil() as i32).clamp(x0, x1);
+                    let b = ((cx + iw - 0.5).floor() as i32 + 1).clamp(a, x1);
+                    if ib <= ia { (ia, ib) = (a, b); } else if b > a { (ia, ib) = (ia.min(a), ib.max(b)); }
+                }
+            }
             let row = y as usize * self.w;
             let edge = |x: i32| coverage(sdf_rrect(x as f32 + 0.5, py, r, rad), 0.5) * alpha;
             // linhas de topo/base/pilula (qy >= 0): no trecho central (qx <= 0) o SDF so depende de y -> cobertura constante na linha
-            if qy >= 0.0 {
+            if qy >= 0.0 && ib <= ia {
                 let flat = |x: i32| ((x as f32 + 0.5) - cx).abs() - hw <= 0.0;
                 let mut fl = (((cx - hw - 0.5).ceil() as i32).max(x0)).min(x1);
                 let mut fr = (((cx + hw - 0.5).floor() as i32 + 1).min(x1)).max(fl);
@@ -455,12 +600,18 @@ impl Canvas {
                 }
             }
             if ib > ia {
-                if grow.is_some() {
-                    // gradiente: pixel a pixel, com o pontilhado
-                    for x in ia..ib {
-                        let c = col_at(x);
-                        let p = &mut self.px[row + x as usize];
-                        *p = if alpha >= 0.995 && (c >> 24) == 255 { c } else { blend(*p, c, alpha) };
+                if let Some(g) = &grow {
+                    // gradiente com o pontilhado: o padrão de Bayer se repete a cada 4 pixels, então a linha tem só 4
+                    // cores (C22.9: antes cada pixel refazia a conta; era quase metade do quadro de uma janela aberta)
+                    let pat = [grad_px(g, 0, y), grad_px(g, 1, y), grad_px(g, 2, y), grad_px(g, 3, y)];
+                    if alpha >= 0.995 && pat.iter().all(|c| c >> 24 == 255) {
+                        let span = &mut self.px[row + ia as usize..row + ib as usize];
+                        for (k, p) in span.iter_mut().enumerate() { *p = pat[(ia as usize + k) & 3]; }
+                    } else {
+                        // o padrão alinhado ao começo do trecho (C27.6)
+                        let pat: [u32; 4] = core::array::from_fn(|k| pat[(ia as usize + k) & 3]);
+                        let a = pat.map(|c| if alpha >= 0.995 && (c >> 24) == 255 { 255 } else { alpha_of(c, alpha) });
+                        blend_pat(&mut self.px[row + ia as usize..row + ib as usize], pat, a);
                     }
                 } else {
                     let span = &mut self.px[row + ia as usize..row + ib as usize];
@@ -481,21 +632,32 @@ impl Canvas {
         }
     }
     pub fn rrect_stroke(&mut self, r: Rect, rad: f32, thick: f32, c: Color) {
+        let (rad, c) = (self.tr(rad, r), self.tc(c));
         let Some((x0, y0, x1, y1)) = self.bounds(r.x - 1.0, r.y - 1.0, r.x + r.w + 1.0, r.y + r.h + 1.0) else { return };
         let rc = rad.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
-        let hh = r.h * 0.5 - rc;
-        let cy = r.cy();
+        let (hw, hh) = (r.w * 0.5 - rc, r.h * 0.5 - rc);
+        let (cx, cy) = (r.cx(), r.cy());
         let band = thick + 1.5;
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             // nas linhas retas só as bordas esquerda/direita têm traço; nos cantos/topo/base a linha toda
-            let mut spans: [(i32, i32); 2] = [(x0, x1), (x1, x1)];
+            let mut spans: [(i32, i32); 2];
             if (py - cy).abs() <= hh {
                 let l0 = ((r.x - band).floor() as i32).max(x0);
                 let l1 = ((r.x + band).ceil() as i32).min(x1);
                 let r0 = (((r.x + r.w) - band).floor() as i32).max(x0).max(l1);
                 let r1 = (((r.x + r.w) + band).ceil() as i32).min(x1);
                 spans = [(l0, l1.max(l0)), (r0, r1.max(r0))];
+            } else {
+                // C27.6: nos cantos, só entre o contorno de fora e o de dentro do traço
+                let qy = (py - cy).abs() - hh;
+                let Some(ow) = meia_largura(hw, rc, qy, 0.52) else { continue };
+                let (a, b) = (((cx - ow - 1.5).floor() as i32).clamp(x0, x1), ((cx + ow + 1.5).ceil() as i32).clamp(x0, x1));
+                spans = [(a, b), (b, b)];
+                if let Some(iw) = meia_largura(hw, rc, qy, -thick - 0.52).map(|v| v - 1.0).filter(|&v| v > 0.0) {
+                    let (c, d) = (((cx - iw - 0.5).ceil() as i32).clamp(a, b), ((cx + iw - 0.5).floor() as i32 + 1).clamp(a, b));
+                    if d > c { spans = [(a, c), (d, b)]; }
+                }
             }
             let row = y as usize * self.w;
             for (a, b) in spans {
@@ -513,6 +675,7 @@ impl Canvas {
     /// Sombra suave. Assume que a forma opaca é desenhada em seguida por cima: o miolo da forma
     /// (recuado pelo raio) é pulado, então o custo é proporcional ao contorno e não à área.
     pub fn shadow(&mut self, r: Rect, rad: f32, blur: f32, dy: f32, c: Color) {
+        let rad = self.tr(rad, r);
         let s = Rect::new(r.x, r.y + dy, r.w, r.h);
         // a cobertura é 0 a partir de d >= edge (= blur): uma margem de blur+1 já cobre tudo
         let m = blur.max(1.01) + 1.0;
@@ -546,8 +709,13 @@ impl Canvas {
             let qy = (py - scy).abs() - hhy;
             // aplica f(x) em [a, b) sem o miolo pulado
             let (gap0, gap1) = if inner { (ix0, ix1) } else { (x1, x1) };
+            // C27.6: fora do alcance do borrão (no canto) não há nada a somar
+            let (va, vb) = match meia_largura(hwx, rad_c, qy, edge + 0.02) {
+                Some(v) => (((scx - v - 1.5).floor() as i32), ((scx + v + 1.5).ceil() as i32)),
+                None => (x1, x0),
+            };
             let slow = |px: &mut [u32], a: i32, b: i32| {
-                for x in a..b {
+                for x in a.max(va)..b.min(vb) {
                     if x >= gap0 && x < gap1 { continue; }
                     let cov = coverage(sdf_rrect(x as f32 + 0.5, py, s, rad), edge);
                     if cov > 0.003 {
@@ -619,9 +787,12 @@ impl Canvas {
     pub fn copy_darkened_from(&mut self, src: &Canvas, a: f32) {
         if src.w != self.w || src.h != self.h { return; }
         let k = ((1.0 - a.clamp(0.0, 1.0)) * 256.0) as u32;
-        darken_copy(&mut self.px, &src.px, k);
+        if self.is_full_clip() { darken_copy(&mut self.px, &src.px, k); return; }
+        let Some((x0, y0, x1, y1)) = self.clip_ix() else { return };
+        for y in y0..y1 { let o = y * self.w; darken_copy(&mut self.px[o + x0..o + x1], &src.px[o + x0..o + x1], k); }
     }
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, paint: Paint, alpha: f32) {
+        let paint = self.tp(paint);
         self.shape(
             (cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0),
             (cy - r, cy + r),
@@ -632,6 +803,7 @@ impl Canvas {
         );
     }
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, thick: f32, c: Color) {
+        let c = self.tc(c);
         let m = r + thick;
         self.shape(
             (cx - m, cy - m, cx + m, cy + m),
@@ -643,6 +815,7 @@ impl Canvas {
         );
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32, c: Color) {
+        let c = self.tc(c);
         let m = thick * 0.5 + 1.0;
         self.shape(
             (x0.min(x1) - m, y0.min(y1) - m, x0.max(x1) + m, y0.max(y1) + m),
@@ -660,6 +833,7 @@ impl Canvas {
     }
     /// Arco com pontas arredondadas. Ângulos em radianos (0 = direita, sentido horário na tela).
     pub fn arc(&mut self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, thick: f32, c: Color) {
+        let c = self.tc(c);
         let mid = (a0 + a1) * 0.5;
         let half = (a1 - a0) * 0.5;
         let m = r + thick;
@@ -686,6 +860,7 @@ impl Canvas {
     }
     /// União de polígonos convexos (vértices em sentido horário na tela).
     pub fn polys(&mut self, polys: &[Vec<(f32, f32)>], c: Color, alpha: f32) {
+        let c = self.tc(c);
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for p in polys.iter().flatten() {
             x0 = x0.min(p.0);
@@ -724,6 +899,7 @@ impl Canvas {
     }
     /// Brilho radial suave.
     pub fn glow(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, c: Color) {
+        let c = self.tc(c);
         let Some((x0, y0, x1, y1)) = self.bounds(cx - rx, cy - ry, cx + rx, cy + ry) else { return };
         for y in y0..y1 {
             let row = y as usize * self.w;
@@ -743,6 +919,7 @@ impl Canvas {
     /// Escreve texto; `y` é o topo da linha. Retorna a largura.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, f: &mut Fonts, w: Weight, size: f32, s: &str, x: f32, y: f32, align: Align, c: Color) -> f32 {
+        let c = self.tc(c);
         let tw = f.width(w, size, s);
         let mut pen = match align {
             Align::Left => x,
@@ -750,6 +927,8 @@ impl Canvas {
             Align::Right => x - tw,
         };
         let base = (y + f.ascent(w, size)).round();
+        // C22.9: linha inteira fora do clip (redesenho parcial): só a largura importa
+        if base + size * 0.5 < self.clip.1 as f32 || base - size * 1.3 >= self.clip.3 as f32 || pen > self.clip.2 as f32 || pen + tw < self.clip.0 as f32 { return tw; }
         for ch in s.chars() {
             let g = f.glyph(w, ch, size);
             let m = g.0;
@@ -825,6 +1004,7 @@ impl Canvas {
     }
     /// Cola outro canvas escalado dentro de um retângulo arredondado.
     pub fn blit_scaled(&mut self, src: &Canvas, dst: Rect, rad: f32, alpha: f32) {
+        let rad = self.tr(rad, dst);
         if src.w == 0 || src.h == 0 || dst.w < 1.0 || dst.h < 1.0 || alpha <= 0.0 {
             return;
         }
@@ -886,6 +1066,7 @@ impl Canvas {
     /// Versão rápida de `blit_scaled` para animações: amostragem pelo vizinho mais próximo, miolo
     /// do retângulo copiado sem calcular cobertura. Ideal enquanto a imagem está em movimento.
     pub fn blit_scaled_nearest(&mut self, src: &Canvas, dst: Rect, rad: f32, alpha: f32) {
+        let rad = self.tr(rad, dst);
         if dst.w < 1.0 || dst.h < 1.0 || alpha <= 0.0 {
             return;
         }
@@ -914,14 +1095,16 @@ impl Canvas {
                 }
             }
             if ib > ia {
+                // C27.6: os trechos já fatiados (sem conferir limite a cada pixel)
+                let (line, map) = (&src.px[srow..srow + src.w], &xmap[(ia - x0) as usize..(ib - x0) as usize]);
+                let out = &mut self.px[row + ia as usize..row + ib as usize];
                 if alpha >= 0.995 {
-                    for x in ia..ib {
-                        self.px[row + x as usize] = src.px[srow + xmap[(x - x0) as usize]];
-                    }
+                    for (p, &m) in out.iter_mut().zip(map) { *p = line[m]; }
                 } else {
-                    for x in ia..ib {
-                        let p = &mut self.px[row + x as usize];
-                        *p = blend(*p, src.px[srow + xmap[(x - x0) as usize]], alpha);
+                    let opaque = alpha_of(0xFF00_0000, alpha);
+                    for (p, &m) in out.iter_mut().zip(map) {
+                        let c = line[m];
+                        *p = blend_a(*p, c, if c >> 24 == 255 { opaque } else { alpha_of(c, alpha) });
                     }
                 }
             }
@@ -973,8 +1156,21 @@ impl Canvas {
     }
 
     pub fn copy_from(&mut self, src: &Canvas) {
-        if src.w == self.w && src.h == self.h {
-            self.px.copy_from_slice(&src.px);
+        if src.w != self.w || src.h != self.h { return; }
+        if self.is_full_clip() { self.px.copy_from_slice(&src.px); return; }
+        let Some((x0, y0, x1, y1)) = self.clip_ix() else { return };
+        for y in y0..y1 { let o = y * self.w; self.px[o + x0..o + x1].copy_from_slice(&src.px[o + x0..o + x1]); }
+    }
+    /// C22.9: copia as linhas de `src` deslocadas de `dy` (linha `y` do destino = linha `y + dy` da origem), dentro do
+    /// clip; linhas sem origem ficam como estão.
+    pub fn copy_rows_from(&mut self, src: &Canvas, dy: i32) {
+        if src.w != self.w { return; }
+        let Some((x0, y0, x1, y1)) = self.clip_ix() else { return };
+        for y in y0..y1 {
+            let ty = y as i32 + dy;
+            if ty < 0 || ty >= src.h as i32 { continue; }
+            let (d, s) = (y * self.w, ty as usize * src.w);
+            self.px[d + x0..d + x1].copy_from_slice(&src.px[s + x0..s + x1]);
         }
     }
 }
@@ -1034,19 +1230,7 @@ impl Canvas {
                 let sy = (y - oy) as usize;
                 let srow = &s.px[sy * s.w + (xa - ox) as usize..sy * s.w + (xb - ox) as usize];
                 let drow = &mut self.px[y as usize * self.w + xa as usize..y as usize * self.w + xb as usize];
-                for (d, &p) in drow.iter_mut().zip(srow) {
-                    let a = p >> 24;
-                    if a == 0 {
-                        continue;
-                    }
-                    if a == 255 {
-                        *d = p;
-                    } else {
-                        let inv = 255 - a;
-                        let ch = |sh: u32| (((p >> sh) & 255) + (((*d >> sh) & 255) * inv + 127) / 255).min(255);
-                        *d = 0xFF00_0000 | (ch(16) << 16) | (ch(8) << 8) | ch(0);
-                    }
-                }
+                over_row(drow, srow);
             }
             return;
         }
@@ -1280,6 +1464,30 @@ mod fast_path_tests {
     }
 
     #[test]
+    fn c276_linhas_de_gradiente_e_de_icone_iguais_ao_pixel_a_pixel() {
+        let mut g = Rng(0x1234_5678_9ABC_DEF1);
+        let mut px = |op: bool| { let v = (g.f(0.0, 65535.0) as u32) << 16 | g.f(0.0, 65535.0) as u32; if op { v | 0xFF00_0000 } else { v } };
+        for n in 0..40usize {
+            for _ in 0..60 {
+                let dst: Vec<u32> = (0..n).map(|_| px(true)).collect();
+                let pat = [px(false), px(false), px(false), px(false)];
+                let a = [pat[0] >> 24, pat[1] >> 24, 255, 0];
+                let mut v = dst.clone();
+                blend_pat(&mut v, pat, a);
+                let want: Vec<u32> = dst.iter().enumerate().map(|(k, &d)| blend_a(d, pat[k & 3], a[k & 3])).collect();
+                assert_eq!(v, want);
+                // ícone: pré-multiplicado (a cor nunca passa do alfa), com trechos transparentes e opacos
+                let src: Vec<u32> = (0..n).map(|k| { let p = px(false); let a = match (k / 5) % 3 { 0 => 0, 1 => 255, _ => p >> 24 };
+                    let c = |sh: u32| ((p >> sh) & 255) * a / 255; a << 24 | c(16) << 16 | c(8) << 8 | c(0) }).collect();
+                let mut v = dst.clone();
+                over_row(&mut v, &src);
+                let want: Vec<u32> = dst.iter().zip(&src).map(|(&d, &p)| over_px(d, p)).collect();
+                assert_eq!(v, want);
+            }
+        }
+    }
+
+    #[test]
     fn shadow_fast_paths_are_pixel_identical_to_the_per_pixel_reference() {
         let mut g = Rng(0x9E37_79B9_7F4A_7C15);
         for i in 0..400 {
@@ -1292,6 +1500,34 @@ mod fast_path_tests {
             a.shadow(r, rad, blur, dy, col);
             ref_shadow(&mut b, r, rad, blur, dy, col);
             assert!(a.px == b.px, "shadow {i}: r={r:?} rad={rad} blur={blur} dy={dy}");
+        }
+    }
+
+    #[test]
+    fn c276_contorno_igual_ao_pixel_a_pixel() {
+        let mut g = Rng(0xA5A5_1234_9876_0F0F);
+        for i in 0..600 {
+            let (w, h) = (220usize, 170usize);
+            let r = Rect::new(g.f(-30.0, 150.0), g.f(-30.0, 120.0), g.f(0.5, 200.0), g.f(0.5, 150.0));
+            let rad = if i % 4 == 0 { 1000.0 } else { g.f(0.0, 70.0) };
+            let thick = if i % 3 == 0 { 1.0 } else { g.f(0.3, 9.0) };
+            let col = argb(g.f(1.0, 255.0) as u8, 200, 30, 90);
+            let (mut a, mut b) = (base(w, h), base(w, h));
+            a.rrect_stroke(r, rad, thick, col);
+            if let Some((x0, y0, x1, y1)) = b.bounds(r.x - 1.0, r.y - 1.0, r.x + r.w + 1.0, r.y + r.h + 1.0) {
+                for y in y0..y1 { for x in x0..x1 {
+                    // nas linhas retas o código só olha as faixas laterais (traço + 1,5): com o traço mais grosso que o
+                    // raio elas não veem a quina de dentro (já era assim antes)
+                    let rc = rad.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
+                    let (band, xf) = (thick + 1.5, x as f32);
+                    if (y as f32 + 0.5 - r.cy()).abs() <= r.h * 0.5 - rc && xf >= (r.x + band).ceil() && xf < ((r.x + r.w) - band).floor() { continue; }
+                    let d = (sdf_rrect(x as f32 + 0.5, y as f32 + 0.5, r, rad) + thick * 0.5).abs() - thick * 0.5;
+                    let cov = coverage(d, 0.5);
+                    if cov > 0.003 { let p = &mut b.px[y as usize * w + x as usize]; *p = blend(*p, col, cov); }
+                } }
+            }
+            let dif = a.px.iter().zip(&b.px).filter(|(p, q)| p != q).count();
+            assert!(dif == 0, "contorno {i}: {dif} pixels, r={r:?} rad={rad} traço={thick}");
         }
     }
 

@@ -51,6 +51,8 @@ pub(super) fn reap(slot: usize, result: RunResult) -> Finished {
     if p.ipc_id != 0 { let _ = IPC.unregister(p.ipc_id); }
     // Bus-master ANTES de devolver os frames: um dispositivo ainda com DMA ligado escreveria em memoria alheia.
     for b in p.take_busmasters() { let _ = crate::platform::pci::set_busmaster(&mut KernelDevices, b, false); }
+    // C22.8: e o IOMMU bloqueia os dispositivos dele (nenhum DMA atrasado alcança os frames devolvidos abaixo)
+    super::iommu::process_died(p.pid, p.name);
     p.clear_irq_context();
     p.set_state(ProcState::Done(result));
     // C3.174: semaforos, portas, areas e fontes de tempo do team somem; quem esperava neles acorda com o erro
@@ -124,6 +126,14 @@ pub(super) static INPUT_IMAGE: Global<Option<&'static [u8]>> = Global::new(None)
 pub fn set_usb_image(bytes: Option<&'static [u8]>) { unsafe { *USB_IMAGE.get() = bytes; } }
 pub fn set_audio_image(bytes: Option<&'static [u8]>) { unsafe { *AUDIO_IMAGE.get() = bytes; } }
 pub fn set_input_image(bytes: Option<&'static [u8]>) { unsafe { *INPUT_IMAGE.get() = bytes; } }
+/// C22.8: compositor (display-svc, módulo `display`): dono da tela; a interface escreve direto quando não há janelas.
+pub const PROG_DISPLAY: u32 = 28;
+pub(super) static DISPLAY_IMAGE: Global<Option<&'static [u8]>> = Global::new(None);
+pub fn set_display_image(bytes: Option<&'static [u8]>) { unsafe { *DISPLAY_IMAGE.get() = bytes; } }
+/// C30: GRID8 (jogo de sinuca, módulo `grid8`): app `.fer` nativo que vem com o sistema.
+pub const PROG_GRID8: u32 = 29;
+pub(super) static GRID8_IMAGE: Global<Option<&'static [u8]>> = Global::new(None);
+pub fn set_grid8_image(bytes: Option<&'static [u8]>) { unsafe { *GRID8_IMAGE.get() = bytes; } }
 
 /// Numero do servico de rede (imagem NXIMG1 do modulo `net`). Quem o lanca precisa de SPAWN e delegar CAP_PCI|CAP_DMA.
 pub const PROG_NET: u32 = 17;
@@ -147,6 +157,8 @@ pub(super) fn catalog(id: u32) -> Option<Prog> {
         PROG_USB => unsafe { *USB_IMAGE.get() }.map(|b| Prog { name: "usb-svc", entry: 0, image: Some(b) }),
         PROG_AUDIO => unsafe { *AUDIO_IMAGE.get() }.map(|b| Prog { name: "audio-svc", entry: 0, image: Some(b) }),
         PROG_INPUT => unsafe { *INPUT_IMAGE.get() }.map(|b| Prog { name: "input-svc", entry: 0, image: Some(b) }),
+        PROG_DISPLAY => unsafe { *DISPLAY_IMAGE.get() }.map(|b| Prog { name: "display-svc", entry: 0, image: Some(b) }),
+        PROG_GRID8 => unsafe { *GRID8_IMAGE.get() }.map(|b| Prog { name: "grid8", entry: 0, image: Some(b) }),
         _ => None,
     }
 }

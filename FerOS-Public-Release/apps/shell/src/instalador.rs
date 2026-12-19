@@ -44,9 +44,7 @@ pub fn public_key() -> [u8; 32] {
     k
 }
 pub const BUILD_ID: &str = match option_env!("FER_BUILD_ID") { Some(s) => s, None => "" };
-pub const DEFAULT_SERVER: &str = match option_env!("FER_UPDATE_URL") { Some(s) => s, None => "" };
-/// Builds públicos não procuram atualizações sozinhos e não herdam endpoints de desenvolvimento.
-const PUBLIC_RELEASE: bool = option_env!("FER_PUBLIC_RELEASE").is_some();
+pub const DEFAULT_SERVER: &str = match option_env!("FER_UPDATE_URL") { Some(s) => s, None => "http://10.0.2.2:8090/feros/stable/" };
 
 /// Configuracao da atualizacao (`/data/atualizacao.cfg`, uma chave por linha):
 /// `servidor=http://...` (pode repetir; vem antes dos do build), `automatico=0` (nao procura nem baixa sozinho),
@@ -54,22 +52,16 @@ const PUBLIC_RELEASE: bool = option_env!("FER_PUBLIC_RELEASE").is_some();
 pub struct Config { pub servers: String, pub auto: bool, pub every_min: u64 }
 
 pub fn config() -> Config {
-    let mut c = Config { servers: String::new(), auto: !PUBLIC_RELEASE, every_min: 360 };
+    let mut c = Config { servers: String::new(), auto: true, every_min: 360 };
     let text = read_small("/data/atualizacao.cfg").unwrap_or_default();
     for l in text.lines() {
         let l = l.trim();
-        if let Some(v) = l.strip_prefix("servidor=") {
-            let v = v.trim();
-            // Na edição pública, somente HTTPS explicitamente configurado é aceito.
-            if if PUBLIC_RELEASE { v.starts_with("https://") } else { v.starts_with("http://") || v.starts_with("https://") } {
-                c.servers.push_str(v); c.servers.push(' ');
-            }
-        }
-        else if let Some(v) = l.strip_prefix("automatico=") { if !PUBLIC_RELEASE { c.auto = v.trim() != "0"; } }
+        if let Some(v) = l.strip_prefix("servidor=") { if v.starts_with("http") { c.servers.push_str(v.trim()); c.servers.push(' '); } }
+        else if let Some(v) = l.strip_prefix("automatico=") { c.auto = v.trim() != "0"; }
         else if let Some(v) = l.strip_prefix("intervalo_min=") { if let Ok(n) = v.trim().parse() { c.every_min = n; } }
     }
-    // Endpoints embutidos só existem no build de desenvolvimento.
-    if !PUBLIC_RELEASE && !DEFAULT_SERVER.is_empty() { c.servers.push_str(DEFAULT_SERVER); }
+    // os do build: o `make atualizacao` grava todos os enderecos do computador que publica (FER_UPDATE_URL)
+    c.servers.push_str(DEFAULT_SERVER);
     c
 }
 

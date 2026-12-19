@@ -793,6 +793,8 @@ pub struct OggVorbis {
     pub secs: f32,
     pub errors: u32,
     want_seek: Option<f32>,
+    /// C27.7: mistura de cinema (só com mais de 2 canais).
+    cinema: crate::cinema::Cinema,
     done: bool,
 }
 
@@ -833,7 +835,7 @@ pub fn open(s: &mut dyn Source) -> Option<(Meta, OggVorbis)> {
     let channels = 2u8;
     let st = OggVorbis {
         dec, serial, first: off, len, pos: off, queue, partial: Vec::new(), skip_cont: false, pending: Vec::new(), pending_at: 0,
-        played: 0, total, skip: 0, rate, channels, secs, errors: 0, want_seek: None, done: false,
+        played: 0, total, skip: 0, rate, channels, secs, errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova(), done: false,
     };
     Some((m, st))
 }
@@ -891,7 +893,7 @@ impl OggVorbis {
             let ch = self.dec.channels;
             if start < n {
                 let o = &self.dec.out;
-                let (wl, wr) = downmix(ch);
+                let (wl, wr) = crate::cinema::pesos(ch); // C27.7
                 for i in start as usize..n as usize {
                     let (l, r) = match ch {
                         1 => (o[0][i], o[0][i]),
@@ -902,8 +904,9 @@ impl OggVorbis {
                             (l, r)
                         }
                     };
-                    self.pending.push(to16(l));
-                    self.pending.push(to16(r));
+                    let (l, r) = if ch > 2 { self.cinema.sai(l, r) } else { (to16(l), to16(r)) };
+                    self.pending.push(l);
+                    self.pending.push(r);
                 }
             }
             self.played += n;
@@ -992,7 +995,7 @@ impl OggVorbis {
             dec: Vorbis { prev: None, out_len: 0, ..self.dec.clone_tables() },
             serial: self.serial, first: self.first, len: self.len, pos: self.first, queue: Vec::new(), partial: Vec::new(), skip_cont: false,
             pending: Vec::new(), pending_at: 0, played: 0, total: self.total, skip: 0, rate: self.rate, channels: self.channels, secs: self.secs,
-            errors: 0, want_seek: None, done: false,
+            errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova(), done: false,
         }
     }
 }
@@ -1016,24 +1019,6 @@ fn to16(v: f32) -> i16 { libm::roundf(v * 32768.0).clamp(-32768.0, 32767.0) as i
 
 /// Pesos de mixagem para estéreo na ordem de canais do Vorbis (central e surrounds a -3 dB, LFE fora, normalizado).
 /// 3 = L C R; 4 = FL FR RL RR; 5 = FL C FR RL RR; 6 = FL C FR RL RR LFE; 7 = FL C FR SL SR RC LFE; 8 = FL C FR SL SR RL RR LFE.
-pub(crate) fn downmix_weights(n: usize) -> ([f32; 8], [f32; 8]) { downmix(n) }
-fn downmix(n: usize) -> ([f32; 8], [f32; 8]) {
-    const H: f32 = core::f32::consts::FRAC_1_SQRT_2;
-    let (l, r): (&[f32], &[f32]) = match n {
-        3 => (&[1.0, H, 0.0], &[0.0, H, 1.0]),
-        4 => (&[1.0, 0.0, H, 0.0], &[0.0, 1.0, 0.0, H]),
-        5 => (&[1.0, H, 0.0, H, 0.0], &[0.0, H, 1.0, 0.0, H]),
-        6 => (&[1.0, H, 0.0, H, 0.0, 0.0], &[0.0, H, 1.0, 0.0, H, 0.0]),
-        7 => (&[1.0, H, 0.0, H, 0.0, H, 0.0], &[0.0, H, 1.0, 0.0, H, H, 0.0]),
-        _ => (&[1.0, H, 0.0, H, 0.0, H, 0.0, 0.0], &[0.0, H, 1.0, 0.0, H, 0.0, H, 0.0]),
-    };
-    let (sl, sr): (f32, f32) = (l.iter().sum(), r.iter().sum());
-    let (mut wl, mut wr) = ([0f32; 8], [0f32; 8]);
-    for (i, v) in l.iter().enumerate() { wl[i] = v / sl.max(1.0); }
-    for (i, v) in r.iter().enumerate() { wr[i] = v / sr.max(1.0); }
-    (wl, wr)
-}
-
 /// Pico do ponto `i` de `n` da forma de onda: decodifica um pedaço perto daquela posição.
 pub fn peak_at(s: &mut dyn Source, st: &OggVorbis, i: usize, n: usize) -> u8 {
     let mut t = st.clone_fresh();
@@ -1144,7 +1129,7 @@ mod tests {
     #[test]
     fn surround_5_1_is_mixed_down() {
         let (_, out, errors) = decode_all(&file("vorbis51.ogg"));
-        let want = as_i16(&file("vorbis51_stereo.s16"));
+        let want = crate::cinema::pela_cinema(&as_i16(&file("vorbis51_cinema.s16"))); // C27.7
         assert_eq!(errors, 0);
         // o arquivo declara 48000 quadros (granule final); o ffmpeg 6.1 entrega 128 a menos neste 5.1 (o mesmo sem -ac 2)
         assert_eq!(out.len(), 48000 * 2);

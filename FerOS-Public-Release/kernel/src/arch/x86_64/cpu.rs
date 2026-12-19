@@ -436,6 +436,8 @@ unsafe extern "C" {
     fn call_on_stack(stack_top: u64, callback: extern "C" fn(*mut ()) -> i64, arg: *mut ()) -> i64;
     static isr_table: [u64; 33];
     static isr_extra: [u64; 7];
+    /// C27.4: 223 tocos de 8 bytes (vetores 33..=255 sem dono).
+    static isr_stray_stubs: u8;
 }
 
 /// Argumentos mantidos no stack do chamador enquanto o callback roda na pilha privada.
@@ -570,6 +572,11 @@ pub unsafe fn init_idt() { unsafe {
         let ist = if v == 2 || v == 8 || v == 18 { 1 } else { 0 };
         IDT[v] = IdtEntry { off_lo: h as u16, sel: 0x08, ist, attr: 0x8E, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, zero: 0 };
     }
+    // C27.4: todo vetor tem porta; os sem dono so dao o fim de interrupcao e contam (ver `exceptions::stray`)
+    for v in 33..256usize {
+        let h = addr_of!(isr_stray_stubs) as u64 + (v as u64 - 33) * 8;
+        IDT[v] = IdtEntry { off_lo: h as u16, sel: 0x08, ist: 0, attr: 0x8E, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, zero: 0 };
+    }
     // C3.129: APIC local (timer dos APs, "acorde", "pare" e espuria)
     // C3.130: e a interrupcao de dispositivo (MSI)
     for (k, v) in [crate::sched::smp::VEC_TIMER, crate::sched::smp::VEC_KICK, crate::sched::smp::VEC_HALT, crate::sched::smp::VEC_SPURIOUS, crate::arch::x86_64::msi::VEC_DEVICE, 0x2e, 0x2f].iter().enumerate() {
@@ -643,7 +650,22 @@ pub unsafe fn fx_save(area: *mut crate::proc::task::FxArea) { unsafe { asm!("fxs
 pub unsafe fn fx_restore(area: *mut crate::proc::task::FxArea) { unsafe { asm!("fxrstor64 [{}]", in(reg) area, options(nostack)); }}
 
 /// Espera a proxima interrupcao (tick do PIT) com interrupcoes habilitadas so durante o `hlt`.
+/// C27.4: fim de interrupcao da linha `irq` do PIC so se ele a marca em servico. Uma espuria (7 ou 15) nao e marcada e
+/// nao pode levar EOI; a 15 espuria ainda passou pela linha 2 do mestre, que precisa do dela.
+pub unsafe fn pic_eoi_if_in_service(irq: u8) { unsafe {
+    let cmd = if irq >= 8 { 0xA0u16 } else { 0x20 };
+    outb(cmd, 0x0B); // OCW3: ler o registrador "em servico"
+    if inb(cmd) & (1 << (irq & 7)) != 0 { outb(cmd, 0x20); }
+    if irq >= 8 { outb(0x20, 0x20); }
+}}
 pub unsafe fn idle_once() { unsafe { asm!("sti; hlt; cli", options(nomem, nostack)); }}
+/// C27.2: abre a janela de interrupção por um instante, sem dormir (`hlt` dormiria para sempre se nenhuma chegasse; aqui
+/// quem chama confere um prazo pelo TSC a cada volta).
+pub unsafe fn enable_interrupts_and_pause() { unsafe {
+    // um laço curto com as interrupções ligadas (no QEMU sem KVM a interrupção só entra entre blocos de código: um
+    // `sti; pause; cli` seguido cabia num bloco só e nunca deixava o tique entrar)
+    asm!("sti", "mov {n:e}, 256", "2:", "pause", "dec {n:e}", "jnz 2b", "cli", n = out(reg) _, options(nomem, nostack));
+}}
 
 // ------------------------------------------------------------- quadros de trap
 #[repr(C)]

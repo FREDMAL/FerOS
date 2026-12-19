@@ -22,6 +22,8 @@ pub mod fake;
 pub mod hcp;
 pub mod hwavc;
 pub mod hwvp9;
+pub mod hevc;
+pub mod hwhevc;
 
 use alloc::vec::Vec;
 

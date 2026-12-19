@@ -9,7 +9,7 @@ mkf = (R / "Makefile").read_text()
 checks = {
     "janela da GGTT: lixo do firmware nao e 'em uso'; mapeamento real (contiguo) e": "pub const BUSY_RUN: usize = 16;" in gen9 and "run >= BUSY_RUN" in gen9 and "if rd64(p, i) != saved { return Err(HwError::GgttBusy); }" not in gen9,
     "teste: lixo aleatorio aceito, buffer contiguo recusado": "lixo aleatorio na GGTT: a janela e nossa" in avc,
-    "GUI le o bloco pedido pelo motor em fatias": "const READ_SLICE: usize = 256 * 1024;" in gvid and "fn serve_read(" in gvid and "r.serve_read(eng, usb);" in gvid,
+    "GUI le o bloco pedido pelo motor em fatias": "const READ_SLICE: usize = 256 * 1024;" in gvid and "fn serve_read(" in gvid and ("r.serve_read(eng, usb);" in gvid or "r.serve_read(eng, usb, io_deadline);" in gvid),
     "fechar no meio de uma leitura responde ao motor": "fn abort_read(" in gvid and "r.abort_read(&self.engine)" in gvid,
     "software atras do som salta ao quadro-chave": "st.catch_up(c)" in svc and "v.cpu_last_pts" in svc,
     "travadas do desenho dizem a tela": 'alloc::format!("shell.render ({:?})", a)' in gmain,

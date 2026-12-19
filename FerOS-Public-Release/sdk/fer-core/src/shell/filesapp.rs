@@ -53,6 +53,8 @@ impl FilesApp {
         }
         self.down = down;
     }
+    /// C27.5: o que outro app copiou (`CTL_CLIP_TAKE`: um caminho por linha).
+    pub fn clip_in(&mut self, text: &str) { if !text.is_empty() { self.shell.files_clip_paths(text.lines().map(String::from).collect()); } }
     pub fn key(&mut self, k: Key) {
         // Esc sem nada para cancelar minimizaria a janela daqui (que é a única): ignora
         if k == Key::Escape && self.shell.files.ui_idle() { return; }

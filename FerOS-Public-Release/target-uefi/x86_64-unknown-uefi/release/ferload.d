@@ -1,0 +1,1 @@
+/home/fred/Downloads/FEROS_C32/feros/boot/uefi-loader/../../target-uefi/x86_64-unknown-uefi/release/ferload.efi: /home/fred/Downloads/FEROS_C32/feros/boot/uefi-loader/src/efi.rs /home/fred/Downloads/FEROS_C32/feros/boot/uefi-loader/src/logic.rs /home/fred/Downloads/FEROS_C32/feros/boot/uefi-loader/src/main.rs

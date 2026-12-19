@@ -1,0 +1,41 @@
+FerOS C22.8 — regressões (2026-12-10 00:46, QEMU). Nada disto rodou no Surface Go.
+
+make test: rc=0 (kernel 434 testes, bibliotecas e modelos; 0 falhas)
+make contracts: rc=0 (contratos C3.152, C3.184, C3.185, C3.187 atualizados para /config e CAP_SANDBOX)
+test-install rc=0 388s
+test-persist rc=0 108s
+test-install-nvme rc=0 136s
+test-persist-nvme rc=0 52s
+test-iommu rc=0 4s
+test-iommu-isolamento rc=0 25s
+test-disk-batch rc=0 19s
+test-selfheal rc=0 52s
+test-qemu rc=0 36s
+
+Antes da correção do trabalhador de E/S no processador 0: test-install 1 falha intermitente (rollback, a interface
+parou esperando arquivo; log em install-5-volta-falha1.log) e test-persist parou no boot 2 numa de duas rodadas.
+Depois: test-persist 2 rodadas extras TUDO OK, e a bateria acima inteira.
+
+Journal no disco instalado (contagem de linhas nos boots do test-install):
+      1 [NEXTFS] journal: 1024 KiB em LBA 3573760 (criado agora); metadados com write-back de ate 1000 ms
+      2 [NEXTFS] journal: 1024 KiB em LBA 3573760 (existente); metadados com write-back de ate 1000 ms
+
+== 2a etapa (2026-12-10 08:54, QEMU): compositor no boot, carregador UEFI, eMMC multi-bloco
+make test: rc=0; make contracts: rc=0 (C3.163, C3.176 atualizados); boot/uefi-loader: 6 testes de host ok
+test-gui rc=0 139s
+test-compositor rc=0 28s
+test-install rc=0 220s
+test-uefi-loader rc=0 135s
+test-persist rc=0 106s
+test-install-nvme rc=0 133s
+test-persist-nvme rc=0 53s
+test-install-sd rc=0 157s
+test-toque rc=0 73s
+test-video-disco rc=0 65s
+test-iommu-isolamento rc=0 26s
+test-disk-batch rc=0 25s
+test-selfheal rc=0 55s
+test-qemu rc=0 39s
+Durante a etapa: test-gui pegou o navegador sem abrir (CAP_SANDBOX fora da mascara/sem delegacao) — corrigido;
+test-uefi-loader pegou a interface parada na varredura de discos (espera de IRQ num processador auxiliar) e o
+display-svc tentando virar janela a cada volta — corrigidos; test-selfheal: 2a medida do som dependia do relogio — corrigida.

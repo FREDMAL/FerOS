@@ -31,6 +31,24 @@ pub const ESRCH: i64 = -3;
 /// `recv`: nao bloqueia; fila vazia => -EAGAIN.
 pub const RECV_NOWAIT: u64 = 1;
 
+/// C27: o que fazer com um `SYS_RODOVIA_RECEBER` que achou as pistas vazias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecvWait {
+    /// esperar até uma mensagem ou até o instante (ms; 0 = sem prazo)
+    Block(u64),
+    /// o prazo já venceu: devolve `-ETIMEDOUT`
+    TimedOut,
+}
+
+/// C27: prazo de uma espera por mensagem. A syscall é REPETIDA a cada despertar (mensagem, prazo), então o prazo da
+/// primeira tentativa fica guardado (`stored`, 0 = primeira) e vale para as repetições: um despertar sem nada para a
+/// thread não estica a espera.
+pub fn recv_wait(stored: u64, now_ms: u64, timeout_us: u64) -> RecvWait {
+    if timeout_us == 0 { return RecvWait::Block(0); }
+    let dl = if stored != 0 { stored } else { now_ms.saturating_add(timeout_us.div_ceil(1000).max(1)) };
+    if now_ms >= dl { RecvWait::TimedOut } else { RecvWait::Block(dl) }
+}
+
 pub const MAX_SLEEP_MS: u64 = 60_000;
 pub const INPUT_POLL_MAX: u64 = 32;
 pub const ENODEV: i64 = -19;
@@ -94,6 +112,16 @@ pub trait Devices: crate::platform::pci::PciCfg {
     /// Le uma porta de E/S (`width` 1, 2 ou 4). So e chamado com porta ja validada por `io_port_allowed`.
     fn io_in(&mut self, port: u16, width: u8) -> u32;
     fn io_out(&mut self, port: u16, width: u8, value: u32);
+    /// C27.3: `buf.len() / 2` palavras de 16 bits da porta (os setores do disco IDE). O padrão é palavra por palavra; o
+    /// kernel de verdade usa `rep insw`, que o KVM atende numa saída só (palavra por palavra eram 256 saídas por setor: o
+    /// disco do QEMU com KVM ficava ~20 vezes mais lento que sem KVM, e a interface passava o tempo gravando).
+    fn io_ins16(&mut self, port: u16, buf: &mut [u8]) {
+        for w in buf.chunks_exact_mut(2) { w.copy_from_slice(&(self.io_in(port, 2) as u16).to_le_bytes()); }
+    }
+    /// C27.3: o contrário de `io_ins16` (`rep outsw` no kernel de verdade).
+    fn io_outs16(&mut self, port: u16, buf: &[u8]) {
+        for w in buf.chunks_exact(2) { self.io_out(port, 2, u16::from_le_bytes([w[0], w[1]]) as u32); }
+    }
     /// C17: disco `dev`: (setores, modelo, a raiz montada esta nele).
     fn blk_info(&mut self, _dev: u32) -> Option<(u64, [u8; 40], bool)> { None }
     /// C17: le/grava setores inteiros (`buf.len()` multiplo de 512). Erro em errno negativo.
@@ -340,11 +368,11 @@ fn sys_io(c: &mut SysCtx, nr: u64, a: [u64; 6]) -> Result<i64, VfsError> {
             let mut buf = [0u8; (IO_BLOCK_WORDS * 2) as usize];
             let buf = &mut buf[..bytes as usize];
             if nr == SYS_IO_INS {
-                for w in buf.chunks_exact_mut(2) { w.copy_from_slice(&(c.dev.io_in(0x1F0, 2) as u16).to_le_bytes()); }
+                c.dev.io_ins16(0x1F0, buf);
                 c.user.write(a[1], buf)?;
             } else {
                 c.user.read(a[1], buf)?;
-                for w in buf.chunks_exact(2) { c.dev.io_out(0x1F0, 2, u16::from_le_bytes([w[0], w[1]]) as u32); }
+                c.dev.io_outs16(0x1F0, buf);
             }
             Ok(0)
         }
@@ -502,6 +530,11 @@ fn sys_pci(c: &mut SysCtx, nr: u64, a: [u64; 6]) -> SysResult {
             Ok((b, _)) => match crate::platform::pci::aspm_off(c.dev, b) { Ok(v) => r(v), Err(e) => r(e) },
             Err(e) => r(e),
         },
+        // C22.9: TCSEL e "no snoop" do HD Audio Intel (som sem chiado)
+        SYS_PCI_HDA_SNOOP => match pci_target(c, a[0]) {
+            Ok((b, _)) => match crate::platform::pci::hda_snoop_fix(c.dev, b) { Ok(v) => r(v), Err(e) => r(e) },
+            Err(e) => r(e),
+        },
         _ => {
             if a[1] > 5 { return r(EINVAL); }
             match pci_target(c, a[0]) {
@@ -526,8 +559,8 @@ fn sys_spawn_image(c: &mut SysCtx, a: [u64; 6]) -> SysResult {
     SysResult::Tree(TreeReq::SpawnImage { ptr: a[0], len: len as u64, caps, mask })
 }
 
-fn sys_send(c: &mut SysCtx, a: [u64; 6]) -> Result<i64, i64> { ipc_send(c.user, c.ipc, c.ipc_id, c.caps, c.send_mask, a) }
-fn sys_recv(c: &mut SysCtx, a: [u64; 6]) -> SysResult { ipc_recv(c.user, c.ipc, c.ipc_id, c.caps, a) }
+fn sys_send(c: &mut SysCtx, a: [u64; 6]) -> Result<i64, i64> { ipc_send(c.user, c.ipc, c.ipc_id, c.caps, c.send_mask, a, 0) }
+fn sys_recv(c: &mut SysCtx, a: [u64; 6]) -> SysResult { ipc_recv(c.user, c.ipc, c.ipc_id, c.caps, a, false) }
 
 /// C3.135: o que uma syscall "leve" precisa: nada do sistema de arquivos nem do escalonador. O kernel atende estas SEM a
 /// trava global (cada parte tem a sua: IPC, console, entrada).
@@ -546,8 +579,10 @@ pub struct LiteCtx<'a> {
 pub fn dispatch_lite(c: &mut LiteCtx, nr: u64, a: [u64; 6]) -> Option<SysResult> {
     let r = match nr {
         SYS_WRITE if a[0] == 1 || a[0] == 2 => SysResult::Ret(console_write(c.user, c.console, a[1], a[2]).unwrap_or_else(|e| e.to_ret())),
-        SYS_SEND => SysResult::Ret(ipc_send(c.user, c.ipc, c.ipc_id, c.caps, c.send_mask, a).unwrap_or_else(|e| e)),
-        SYS_RECV => ipc_recv(c.user, c.ipc, c.ipc_id, c.caps, a),
+        SYS_SEND => SysResult::Ret(ipc_send(c.user, c.ipc, c.ipc_id, c.caps, c.send_mask, a, 0).unwrap_or_else(|e| e)),
+        SYS_RECV => ipc_recv(c.user, c.ipc, c.ipc_id, c.caps, a, false),
+        SYS_RODOVIA_ENVIAR => SysResult::Ret(ipc_send(c.user, c.ipc, c.ipc_id, c.caps, c.send_mask, a, a[4]).unwrap_or_else(|e| e)),
+        SYS_RODOVIA_RECEBER => ipc_recv(c.user, c.ipc, c.ipc_id, c.caps, a, true),
         SYS_INPUT_POLL => SysResult::Ret(input_poll(c.user, c.dev, c.caps, a).unwrap_or_else(|e| e.to_ret())),
         SYS_FB_INFO => SysResult::Ret(fb_info(c.user, c.dev, c.caps, a).unwrap_or_else(|e| e.to_ret())),
         SYS_TIME_MS => SysResult::Ret(c.dev.now_ms().min(i64::MAX as u64) as i64),
@@ -592,13 +627,17 @@ fn input_poll(user: &mut dyn UserMem, dev: &mut dyn Devices, caps: u32, a: [u64;
     Ok(n as i64)
 }
 
-fn ipc_send(user: &mut dyn UserMem, ipc: &Ipc, ipc_id: u32, caps: u32, send_mask: u32, a: [u64; 6]) -> Result<i64, i64> {
+/// `SYS_SEND` (pista de ida, sem resposta: `lane = 0`) e C27 `SYS_RODOVIA_ENVIAR` (`lane` = `a[4]`).
+fn ipc_send(user: &mut dyn UserMem, ipc: &Ipc, ipc_id: u32, caps: u32, send_mask: u32, a: [u64; 6], lane: u64) -> Result<i64, i64> {
     let denied = VfsError::AccessDenied.to_ret();
     if caps & CAP_IPC == 0 || ipc_id == 0 { return Err(denied); }
     let to = u32::try_from(a[0]).map_err(|_| denied)?; // destino fora de u32 nunca e permitido
+    let lane = fer_abi::rodovia::normaliza(lane).ok_or(VfsError::InvalidArgument.to_ret())?;
     // Permissao ANTES de qualquer outra validacao: a resposta nao revela se o destino existe.
     // C3.193: ou e uma resposta a quem mandou mensagem antes (o broker confere de novo).
-    if !may_send(send_mask, to) && !ipc.may_reply(ipc_id, to) { return Err(denied); }
+    // C27: ou e a resposta que o destino reservou lugar para receber
+    let owed = lane as u64 & fer_abi::rodovia::P_RESPOSTA != 0 && ipc.owes_reply(ipc_id, to);
+    if !may_send(send_mask, to) && !ipc.may_reply(ipc_id, to) && !owed { return Err(denied); }
     let kind = u16::try_from(a[1]).map_err(|_| VfsError::InvalidArgument.to_ret())?;
     let len = a[3];
     if len > MAX_PAYLOAD as u64 { return Err(IpcError::PayloadTooLarge.to_ret()); }
@@ -606,16 +645,23 @@ fn ipc_send(user: &mut dyn UserMem, ipc: &Ipc, ipc_id: u32, caps: u32, send_mask
     let n = len as usize;
     if n > 0 { user.read(a[2], &mut buf[..n]).map_err(|e| e.to_ret())?; }
     // O remetente vem do processo, nunca do usuario.
-    let msg = Message::new(ipc_id, to, kind, &buf[..n]).map_err(|e| e.to_ret())?;
+    let msg = Message::new(ipc_id, to, kind, &buf[..n]).map_err(|e| e.to_ret())?.on_lane(lane);
     ipc.send_authorized(msg, send_mask).map(|_| 0).map_err(|e| e.to_ret())
 }
 
-fn ipc_recv(user: &mut dyn UserMem, ipc: &Ipc, ipc_id: u32, caps: u32, a: [u64; 6]) -> SysResult {
+/// `SYS_RECV` (`rodovia = false`: só `RECV_NOWAIT`) e C27 `SYS_RODOVIA_RECEBER` (`rodovia::R_*`; o prazo, `a[2]`, o
+/// runtime trata ao bloquear: `recv_wait`).
+fn ipc_recv(user: &mut dyn UserMem, ipc: &Ipc, ipc_id: u32, caps: u32, a: [u64; 6], rodovia: bool) -> SysResult {
+    use fer_abi::rodovia::{R_IDA, R_NOWAIT, R_VALID, R_VOLTA};
     if caps & CAP_IPC == 0 || ipc_id == 0 { return SysResult::Ret(VfsError::AccessDenied.to_ret()); }
-    if a[1] & !RECV_NOWAIT != 0 { return SysResult::Ret(VfsError::InvalidArgument.to_ret()); }
+    let valid = if rodovia { R_VALID } else { RECV_NOWAIT };
+    if a[1] & !valid != 0 { return SysResult::Ret(VfsError::InvalidArgument.to_ret()); }
+    let lanes = a[1] & (R_IDA | R_VOLTA);
+    // esperar é uma porta só (acorda com qualquer pista): esperar uma pista só acordaria em vão com a outra cheia
+    if a[1] & R_NOWAIT == 0 && lanes != 0 && lanes != R_IDA | R_VOLTA { return SysResult::Ret(VfsError::InvalidArgument.to_ret()); }
     // Valida o destino ANTES de consumir a mensagem: um ponteiro ruim nao pode perde-la.
     if let Err(e) = user.check(a[0], Message::WIRE_SIZE as u64, true) { return SysResult::Ret(e.to_ret()); }
-    match ipc.receive(ipc_id) {
+    match ipc.receive_lanes(ipc_id, lanes) {
         Ok(Some(m)) => match user.write(a[0], &m.to_wire()) {
             Ok(()) => SysResult::Ret(m.len as i64),
             Err(e) => SysResult::Ret(e.to_ret()),
@@ -645,22 +691,27 @@ fn sys_tree(c: &SysCtx, nr: u64, a: [u64; 6]) -> SysResult {
     }
 }
 
+/// C22.8: sem `CAP_FS`, um processo em sandbox só alcança caminhos de `/cache/`.
+fn fs_path_ok(caps: u32, path: &str) -> Result<(), VfsError> {
+    if caps & CAP_FS != 0 || crate::kobj::sandbox_path_ok(path) { Ok(()) } else { Err(VfsError::AccessDenied) }
+}
+
 fn dispatch_inner(c: &mut SysCtx, nr: u64, a: [u64; 6]) -> Result<i64, VfsError> {
-    if needs_fs(nr) && c.caps & CAP_FS == 0 { return Err(VfsError::AccessDenied); }
+    if needs_fs(nr) && c.caps & (CAP_FS | CAP_SANDBOX) == 0 { return Err(VfsError::AccessDenied); }
     let mut pb = [0u8; PATH_MAX];
     match nr {
         SYS_WRITE => sys_write(c, a[0], a[1], a[2]),
         SYS_READ => sys_read(c, a[0], a[1], a[2]),
         SYS_OPEN => {
             let flags = OpenFlags::from_bits(u32::try_from(a[2]).map_err(|_| VfsError::InvalidArgument)?)?;
-            let path = user_path(c.user, a[0], a[1], &mut pb)?;
+            let path = user_path(c.user, a[0], a[1], &mut pb)?; fs_path_ok(c.caps, path)?;
             unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.open(c.fds, path, flags).map(|fd| fd as i64)
         }
         SYS_CLOSE => unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.close(c.fds, fd_arg(a[0])?).map(|_| 0),
         SYS_LSEEK => unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.lseek(c.fds, fd_arg(a[0])?, a[1] as i64, a[2]).map(|p| p as i64),
         SYS_STAT => {
             c.user.check(a[2], Stat::SIZE as u64, true)?;
-            let path = user_path(c.user, a[0], a[1], &mut pb)?;
+            let path = user_path(c.user, a[0], a[1], &mut pb)?; fs_path_ok(c.caps, path)?;
             let st = unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.stat(path)?;
             c.user.write(a[2], &st.to_bytes())?;
             Ok(0)
@@ -674,7 +725,7 @@ fn dispatch_inner(c: &mut SysCtx, nr: u64, a: [u64; 6]) -> Result<i64, VfsError>
         SYS_READDIR => {
             let max = a[4].min(READDIR_MAX);
             c.user.check(a[2], max * DirEntry::SIZE as u64, true)?;
-            let path = user_path(c.user, a[0], a[1], &mut pb)?;
+            let path = user_path(c.user, a[0], a[1], &mut pb)?; fs_path_ok(c.caps, path)?;
             let mut out = [DirEntry::EMPTY; READDIR_MAX as usize];
             let start = usize::try_from(a[3]).map_err(|_| VfsError::InvalidArgument)?;
             let n = unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.readdir(path, start, &mut out[..max as usize])?;
@@ -683,9 +734,9 @@ fn dispatch_inner(c: &mut SysCtx, nr: u64, a: [u64; 6]) -> Result<i64, VfsError>
             }
             Ok(n as i64)
         }
-        SYS_MKDIR => { let p = user_path(c.user, a[0], a[1], &mut pb)?; unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.mkdir(p).map(|_| 0) }
-        SYS_UNLINK => { let p = user_path(c.user, a[0], a[1], &mut pb)?; unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.unlink(p).map(|_| 0) }
-        SYS_RMDIR => { let p = user_path(c.user, a[0], a[1], &mut pb)?; unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.rmdir(p).map(|_| 0) }
+        SYS_MKDIR => { let p = user_path(c.user, a[0], a[1], &mut pb)?; fs_path_ok(c.caps, p)?; unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.mkdir(p).map(|_| 0) }
+        SYS_UNLINK => { let p = user_path(c.user, a[0], a[1], &mut pb)?; fs_path_ok(c.caps, p)?; unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.unlink(p).map(|_| 0) }
+        SYS_RMDIR => { let p = user_path(c.user, a[0], a[1], &mut pb)?; fs_path_ok(c.caps, p)?; unsafe { c.vfs.as_mut().ok_or(VfsError::Io)? }.rmdir(p).map(|_| 0) }
         SYS_GETPID => Ok(c.pid as i64),
         SYS_IO_IN | SYS_IO_OUT | SYS_IO_INS | SYS_IO_OUTS => sys_io(c, nr, a),
         SYS_CAPS => Ok(c.caps as i64),
@@ -703,6 +754,8 @@ pub fn dispatch(c: &mut SysCtx, nr: u64, args: [u64; 6]) -> SysResult {
         SYS_EXIT => SysResult::Exit((args[0] & 0xff) as u8),
         SYS_SEND => SysResult::Ret(sys_send(c, args).unwrap_or_else(|e| e)),
         SYS_RECV => sys_recv(c, args),
+        SYS_RODOVIA_ENVIAR => SysResult::Ret(ipc_send(c.user, c.ipc, c.ipc_id, c.caps, c.send_mask, args, args[4]).unwrap_or_else(|e| e)),
+        SYS_RODOVIA_RECEBER => ipc_recv(c.user, c.ipc, c.ipc_id, c.caps, args, true),
         SYS_SPAWN | SYS_CAP_REVOKE | SYS_TERMINATE | SYS_PROC_STATUS => sys_tree(c, nr, args),
         SYS_SPAWN_IMAGE => sys_spawn_image(c, args),
         SYS_APP_SURFACE_ALLOC => sys_app_surface(c, args),
@@ -744,6 +797,53 @@ pub fn dispatch(c: &mut SysCtx, nr: u64, args: [u64; 6]) -> SysResult {
                 wire[16..20].copy_from_slice(&a.trailing_bytes.to_le_bytes());
                 wire[20..24].copy_from_slice(&a.unknown_entries.to_le_bytes());
                 wire[24..32].copy_from_slice(&a.unknown_bytes.to_le_bytes());
+                SysResult::Ret(if c.user.write(args[0], &wire).is_ok() { 0 } else { -14 })
+            }
+        }
+        SYS_PROC_CPU => {
+            let len = (args[1] as usize).min(32 * 64);
+            if len < 32 || c.user.check(args[0], len as u64, true).is_err() { SysResult::Ret(-14) }
+            else {
+                #[allow(unused_mut)]
+                let mut buf = [0u8; 32 * 64];
+                #[allow(unused_mut, unused_assignments)]
+                let mut n = 0usize;
+                #[cfg(target_os = "none")]
+                { n = crate::runtime::proc_cpu_table(&mut buf[..len]); }
+                SysResult::Ret(if c.user.write(args[0], &buf[..n * 32]).is_ok() { n as i64 } else { -14 })
+            }
+        }
+        SYS_CPU_IDLE => {
+            if c.user.check(args[0], 80, true).is_err() { SysResult::Ret(-14) }
+            else {
+                #[cfg(target_os = "none")]
+                let w = crate::runtime::cidle::wire();
+                #[cfg(not(target_os = "none"))]
+                let w = [0u8; 80];
+                SysResult::Ret(if c.user.write(args[0], &w).is_ok() { 0 } else { -14 })
+            }
+        }
+        SYS_POWER_HINT => {
+            // C25: ler é livre (os serviços dormem mais com a tela apagada); trocar só a interface (CAP_POWER)
+            if args[0] == u64::MAX { SysResult::Ret(power_hint_get() as i64) }
+            else if c.caps & CAP_POWER == 0 { SysResult::Ret(crate::proc::tree::EACCES) }
+            else if args[0] & !(crate::sched::energia::H_VALID as u64) != 0 { SysResult::Ret(crate::proc::tree::EINVAL) }
+            else { SysResult::Ret(power_hint_set(args[0] as u32) as i64) }
+        }
+        SYS_ENERGY => {
+            if c.user.check(args[0], 64, true).is_err() { SysResult::Ret(-14) }
+            else {
+                #[cfg(target_os = "none")]
+                let w = crate::runtime::energy::wire();
+                #[cfg(not(target_os = "none"))]
+                let w = { let mut w = [0u8; 64]; w[0..4].copy_from_slice(&power_hint_get().to_le_bytes()); w };
+                SysResult::Ret(if c.user.write(args[0], &w).is_ok() { 0 } else { -14 })
+            }
+        }
+        SYS_CPU_STATS => {
+            if c.user.check(args[0], 128, true).is_err() { SysResult::Ret(-14) }
+            else {
+                let wire = cpu_stats_wire();
                 SysResult::Ret(if c.user.write(args[0], &wire).is_ok() { 0 } else { -14 })
             }
         }
@@ -797,7 +897,7 @@ pub fn dispatch(c: &mut SysCtx, nr: u64, args: [u64; 6]) -> SysResult {
             let n = c.dev.lat_read(&mut b[..(args[1] as usize).min(4096)], args[2]);
             SysResult::Ret(if c.user.write(args[0], &b[..n]).is_ok() { n as i64 } else { -14 })
         }
-        SYS_PCI_FIND | SYS_PCI_CFG | SYS_MMIO_MAP | SYS_PCI_WAKE | SYS_PCI_ASPM_OFF | SYS_PCI_ENUM | SYS_PCI_COMMAND_AUDIT | SYS_ACPI_LIST | SYS_ACPI_READ | SYS_ACPI_MEM | SYS_ACPI_IO | SYS_ACPI_MMIO | SYS_VTD_READ | SYS_VTD_UNIT_READ => sys_pci(c, nr, args),
+        SYS_PCI_FIND | SYS_PCI_CFG | SYS_MMIO_MAP | SYS_PCI_WAKE | SYS_PCI_ASPM_OFF | SYS_PCI_HDA_SNOOP | SYS_PCI_ENUM | SYS_PCI_COMMAND_AUDIT | SYS_ACPI_LIST | SYS_ACPI_READ | SYS_ACPI_MEM | SYS_ACPI_IO | SYS_ACPI_MMIO | SYS_VTD_READ | SYS_VTD_UNIT_READ => sys_pci(c, nr, args),
         SYS_DMA_ALLOC | SYS_SHM_ALLOC | SYS_PCI_BUSMASTER => sys_dma(c, nr, args),
         SYS_IRQ_ATTACH | SYS_IRQ_WAIT => sys_irq(c, nr, args),
         // C3.134: threads (sem capability: so mexem no proprio processo). A pilha e o ponto de entrada tem de estar na
@@ -812,6 +912,45 @@ pub fn dispatch(c: &mut SysCtx, nr: u64, args: [u64; 6]) -> SysResult {
         SYS_SLEEP_MS => if args[0] > MAX_SLEEP_MS { SysResult::Ret(VfsError::InvalidArgument.to_ret()) } else { SysResult::Sleep(args[0]) },
         _ => SysResult::Ret(dispatch_inner(c, nr, args).unwrap_or_else(|e| e.to_ret())),
     }
+}
+
+/// C25: a dica de energia (no kernel de verdade, `runtime::energy`; nos testes do host, uma variável).
+#[cfg(target_os = "none")]
+fn power_hint_get() -> u32 { crate::runtime::energy::hint() }
+#[cfg(target_os = "none")]
+fn power_hint_set(h: u32) -> u32 { crate::runtime::energy::set_hint(h) }
+#[cfg(not(target_os = "none"))]
+static HOST_HINT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(not(target_os = "none"))]
+fn power_hint_get() -> u32 { HOST_HINT.load(core::sync::atomic::Ordering::Relaxed) }
+#[cfg(not(target_os = "none"))]
+fn power_hint_set(h: u32) -> u32 { HOST_HINT.swap(h, core::sync::atomic::Ordering::Relaxed) }
+
+/// C22.9: retrato do processador para `SYS_CPU_STATS` (no host dos testes: zeros).
+fn cpu_stats_wire() -> [u8; 128] {
+    #[allow(unused_mut)]
+    let mut w = [0u8; 128];
+    #[cfg(target_os = "none")]
+    {
+        let s = crate::runtime::cpufreq::snapshot();
+        w[0..4].copy_from_slice(&s.flags.to_le_bytes());
+        w[4..8].copy_from_slice(&s.base_mhz.to_le_bytes());
+        w[8..12].copy_from_slice(&s.max_mhz.to_le_bytes());
+        w[12..16].copy_from_slice(&s.cur_mhz.to_le_bytes());
+        w[16..24].copy_from_slice(&s.therm.to_le_bytes());
+        w[24..32].copy_from_slice(&s.pkg_therm.to_le_bytes());
+        w[32..40].copy_from_slice(&unsafe { core::arch::x86_64::_rdtsc() }.to_le_bytes());
+        let n = crate::arch::x86_64::smp_hw::online().min(8);
+        w[40..44].copy_from_slice(&(n as u32).to_le_bytes());
+        w[44..48].copy_from_slice(&s.mode.to_le_bytes());
+        for i in 0..8 { w[48 + i * 8..56 + i * 8].copy_from_slice(&crate::runtime::group::IDLE_TSC[i].load(core::sync::atomic::Ordering::Relaxed).to_le_bytes()); }
+        w[112..120].copy_from_slice(&s.request.to_le_bytes());
+        w[120..124].copy_from_slice(&crate::arch::x86_64::smp_hw::SMP_STATUS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes());
+        // C22.9: a APIC local: notas (religada, página refeita sem cache, motivo da falha) e o IA32_APIC_BASE lido
+        w[124..126].copy_from_slice(&(crate::arch::x86_64::smp_hw::LAPIC_NOTES.load(core::sync::atomic::Ordering::Relaxed) as u16).to_le_bytes());
+        w[126..128].copy_from_slice(&(((crate::arch::x86_64::smp_hw::LAPIC_BASE_SEEN.load(core::sync::atomic::Ordering::Relaxed) >> 8) & 0xFFFF) as u16).to_le_bytes());
+    }
+    w
 }
 
 #[cfg(test)]
@@ -1124,6 +1263,55 @@ mod tests {
         assert_eq!(ret(sys(&mut env, &mut vfs, &mut b, &mut con, SYS_RECV, [out, 2, 0, 0, 0, 0])), -22, "flags desconhecidas");
     }
 
+    /// C27: as syscalls das duas rodovias. O shell (2) pede ao Root Manager (1) pela ida esperando resposta; o RM lê só a
+    /// ida e responde pela volta; o byte 7 diz a pista; bandeiras inválidas e esperar uma pista só são recusados.
+    #[test]
+    fn c27_rodovia_enviar_e_receber_pelas_pistas() {
+        use fer_abi::rodovia::*;
+        let mut env = Env::new();
+        let mut vfs = Vfs::new();
+        let mut con = Sink(std::vec![]);
+        let (mut a, mut b) = ipc_pair(&mut env);
+        put(&mut env, &a, USER_DATA, b"pede");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_RODOVIA_ENVIAR, [1, 7, USER_DATA, 4, P_VOLTA | P_QUER_RESPOSTA, 0])), -22, "pedido pela volta");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_RODOVIA_ENVIAR, [1, 7, USER_DATA, 4, 8, 0])), -22, "bandeira que não existe");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_RODOVIA_ENVIAR, [1, 7, USER_DATA, 4, P_QUER_RESPOSTA, 0])), 0);
+        assert_eq!(env.ipc.lanes(2), Ok((0, 0, 1)), "o shell reservou um lugar na própria volta");
+        let out = USER_DATA + 512;
+        // o RM não tem nada na volta; na ida, o pedido
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut b, &mut con, SYS_RODOVIA_RECEBER, [out, R_NOWAIT | R_VOLTA, 0, 0, 0, 0])), -11);
+        assert!(matches!(sys(&mut env, &mut vfs, &mut b, &mut con, SYS_RODOVIA_RECEBER, [out, R_VOLTA, 0, 0, 0, 0]), SysResult::Ret(-22)), "esperar só uma pista");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut b, &mut con, SYS_RODOVIA_RECEBER, [out, R_NOWAIT | R_IDA, 0, 0, 0, 0])), 4);
+        let w = get(&mut env, &b, out, 72);
+        assert_eq!((w[0], w[7] as u64), (2, P_QUER_RESPOSTA));
+        // a resposta: a máscara do RM alcança o shell, mas mesmo uma máscara vazia passaria (a resposta é devida)
+        put(&mut env, &b, USER_DATA, b"ok");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut b, &mut con, SYS_RODOVIA_ENVIAR, [2, 8, USER_DATA, 2, P_RESPOSTA, 0])), 0);
+        assert_eq!(env.ipc.lanes(2), Ok((0, 1, 0)));
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_RODOVIA_RECEBER, [out, 0, 0, 0, 0, 0])), 2);
+        let w = get(&mut env, &a, out, 72);
+        assert_eq!((w[0], w[7] as u64, &w[8..10]), (1, P_VOLTA | P_RESPOSTA, &b"ok"[..]));
+        // vazio e esperando: bloqueia (o prazo, o runtime trata com `recv_wait`)
+        assert!(matches!(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_RODOVIA_RECEBER, [out, 0, 5_000, 0, 0, 0]), SysResult::Block));
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_RODOVIA_RECEBER, [out, 16, 0, 0, 0, 0])), -22);
+        // o SYS_RECV de sempre continua: só RECV_NOWAIT; o byte 7 vem 0 para o SYS_SEND de sempre
+        put(&mut env, &a, USER_DATA, b"x");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut a, &mut con, SYS_SEND, [1, 1, USER_DATA, 1, 0, 0])), 0);
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut b, &mut con, SYS_RECV, [out, RECV_NOWAIT, 0, 0, 0, 0])), 1);
+        assert_eq!(get(&mut env, &b, out, 72)[7], 0);
+    }
+
+    /// C27: o prazo da espera é o da PRIMEIRA tentativa (a syscall é repetida a cada despertar).
+    #[test]
+    fn c27_prazo_da_espera_nao_estica_nos_despertares() {
+        assert_eq!(recv_wait(0, 1000, 0), RecvWait::Block(0), "sem prazo");
+        assert_eq!(recv_wait(0, 1000, 250_000), RecvWait::Block(1250));
+        assert_eq!(recv_wait(0, 1000, 10), RecvWait::Block(1001), "menos de 1 ms vira 1 ms");
+        assert_eq!(recv_wait(1250, 1200, 250_000), RecvWait::Block(1250), "acordou por outra coisa: o mesmo prazo");
+        assert_eq!(recv_wait(1250, 1250, 250_000), RecvWait::TimedOut);
+        assert_eq!(fer_abi::rodovia::ETIMEDOUT, -110);
+    }
+
     #[test]
     fn recv_with_bad_pointer_does_not_consume_the_message() {
         let mut env = Env::new();
@@ -1311,6 +1499,25 @@ mod tests {
         }
         assert!(matches!(sys(&mut env, &mut vfs, &mut boss, &mut con, SYS_POWER, [1, 0, 0, 0, 0, 0]), SysResult::Power(1)));
         assert!(matches!(sys(&mut env, &mut vfs, &mut boss, &mut con, SYS_POWER, [2, 0, 0, 0, 0, 0]), SysResult::Power(2)));
+    }
+
+    #[test]
+    fn c25_dica_de_energia_le_qualquer_um_e_troca_so_a_interface() {
+        use crate::sched::energia as en;
+        let mut env = Env::new();
+        let mut vfs = Vfs::new();
+        let mut con = Sink(std::vec![]);
+        let mut plain = env.spawn(42);
+        plain.caps = CAP_FS | CAP_IPC;
+        let off = en::encode(true, true, en::PROFILE_SAVER) as u64;
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut plain, &mut con, SYS_POWER_HINT, [off, 0, 0, 0, 0, 0])), -13, "sem CAP_POWER não troca");
+        let mut gui = env.spawn(43);
+        gui.caps = CAP_POWER;
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut gui, &mut con, SYS_POWER_HINT, [1 << 9, 0, 0, 0, 0, 0])), -22, "bit que não existe");
+        let before = ret(sys(&mut env, &mut vfs, &mut gui, &mut con, SYS_POWER_HINT, [off, 0, 0, 0, 0, 0]));
+        assert!(before >= 0);
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut plain, &mut con, SYS_POWER_HINT, [u64::MAX, 0, 0, 0, 0, 0])), off as i64, "o serviço lê a dica");
+        let _ = sys(&mut env, &mut vfs, &mut gui, &mut con, SYS_POWER_HINT, [before as u64, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -1506,6 +1713,35 @@ mod tests {
             assert_eq!(ret(sys(&mut env, &mut vfs, &mut gui, &mut con, SYS_APP_SURFACE_RELEASE, [bad, 0, 0, 0, 0, 0])), -22, "{bad:#x}");
         }
         assert!(!is_kit_call(SYS_APP_SURFACE_RELEASE) && !is_fs_call(SYS_APP_SURFACE_RELEASE));
+    }
+
+    #[test]
+    fn c228_sandbox_so_alcanca_cache() {
+        let mut env = Env::new();
+        let mut disk = NextFs::format(MemDisk::new(4096)).unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount("/", &mut disk).unwrap();
+        vfs.mkdir("/cache").unwrap();
+        vfs.mkdir("/config").unwrap();
+        let mut con = Sink(std::vec![]);
+        let mut web = env.spawn_ipc(30, 2, CAP_IPC | CAP_SANDBOX | CAP_APP_SURFACE, send_bit(1));
+        let o = |len: usize| [USER_DATA, len as u64, (O_WRITE | O_CREATE) as u64, 0, 0, 0];
+        // dentro de /cache: cria, grava, apaga
+        put(&mut env, &web, USER_DATA, b"/cache/r1.bin");
+        let fd = ret(sys(&mut env, &mut vfs, &mut web, &mut con, SYS_OPEN, o(13)));
+        assert!(fd >= 0, "abre em /cache: {fd}");
+        put(&mut env, &web, USER_DATA + 256, b"ok");
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut web, &mut con, SYS_WRITE, [fd as u64, USER_DATA + 256, 2, 0, 0, 0])), 2);
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut web, &mut con, SYS_CLOSE, [fd as u64, 0, 0, 0, 0, 0])), 0);
+        assert_eq!(ret(sys(&mut env, &mut vfs, &mut web, &mut con, SYS_UNLINK, [USER_DATA, 13, 0, 0, 0, 0])), 0);
+        // fora de /cache, ou tentando sair dela: negado
+        for p in [&b"/config/wifi.cfg"[..], b"/cache/../config/wifi.cfg", b"/cache/./x", b"/cachex/a", b"/cache//x", b"/", b"/downloads/a.txt"] {
+            put(&mut env, &web, USER_DATA, p);
+            assert_eq!(ret(sys(&mut env, &mut vfs, &mut web, &mut con, SYS_OPEN, o(p.len()))), E_ACCES, "{}", core::str::from_utf8(p).unwrap());
+            assert_eq!(ret(sys(&mut env, &mut vfs, &mut web, &mut con, SYS_STAT, [USER_DATA, p.len() as u64, USER_DATA + 512, 0, 0, 0])), E_ACCES);
+        }
+        assert!(vfs.stat("/config/wifi.cfg").is_err(), "nada foi criado fora de /cache");
+        assert!(crate::kobj::sandbox_path_ok("/cache/q9.bin") && !crate::kobj::sandbox_path_ok("/cache/") && !crate::kobj::sandbox_path_ok("/cache/a/../../x"));
     }
 
     #[test]

@@ -314,6 +314,23 @@ pub fn measure_refresh<M: Mmio + ?Sized>(m: &mut M, mut wait_ms: impl FnMut(u32)
 
 /// Espera o proximo quadro do pipe A (o contador anda no inicio de cada vblank). `now` devolve milissegundos. `false` se estourou o tempo
 /// (contador parado ou ilegivel): quem chama deve desistir do vsync em vez de travar.
+/// C22.9: o contador de quadros do pipe A agora (anda no começo de cada vblank). `0xFFFF_FFFF` = ilegível.
+pub fn frame_count<M: Mmio + ?Sized>(m: &mut M) -> u32 { m.rd(PIPE_A_FRMCOUNT) }
+
+/// C22.10: linha do feixe do pipe A agora (PIPEDSL: `0..ativas` visível, depois o vblank). Uma leitura de MMIO (~1 µs).
+pub fn scanline<M: Mmio + ?Sized>(m: &mut M) -> Option<u32> {
+    let v = m.rd(PIPEDSL);
+    if v == 0xFFFF_FFFF { None } else { Some(v & 0x1FFF) }
+}
+
+/// C22.10: temporização vertical do transcoder EDP `(linhas ativas, total)`, para converter a linha do feixe em tempo.
+pub fn v_timing<M: Mmio + ?Sized>(m: &mut M) -> Option<(u32, u32)> {
+    let vt = m.rd(EDP_TRANS + 0xC);
+    if vt == 0xFFFF_FFFF || vt == 0 { return None; }
+    let (a, t) = ((vt & 0xFFFF) + 1, (vt >> 16) + 1);
+    (a > 0 && t > a && t < 8192).then_some((a, t))
+}
+
 pub fn wait_frame<M: Mmio + ?Sized>(m: &mut M, timeout_ms: u32, mut now: impl FnMut() -> u32) -> bool {
     let a = m.rd(PIPE_A_FRMCOUNT);
     if a == 0xFFFF_FFFF { return false; }

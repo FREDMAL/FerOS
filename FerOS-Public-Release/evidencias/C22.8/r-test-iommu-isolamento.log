@@ -1,0 +1,17 @@
+python3 tools/qemu/test-iommu-isolamento.py
+  ok: traducao ligada com fer.iommu=1
+  ok: dispositivos PCI em passagem direta: 8
+      ('00:03.0', '1', '1', '0')
+      ('00:04.0', '2', '98', '0')
+      ('00:03.0', '22', '1', '0x8997000', '22')
+      ('00:04.0', '256', '98', '0x8ab1000', '256')
+  ok: o NVMe do disk-svc ganhou dominio proprio com as 22 paginas de DMA dele (e so elas)
+  ok: o xHCI do usb-svc tambem ganhou dominio proprio (2 dominio(s))
+  ok: o disk-svc achou o NVMe
+  ok: o NVMe respondeu com a traducao ligada: NVMe 0018: 'QEMU NVMe Ctrl' ns 1 blocos de 512 B, 131072 setores
+  ok: o xHCI achou o teclado USB do QEMU com a traducao ligada (DMA pelo dominio)
+  ok: nenhum DMA bloqueado (os drivers so usam as paginas deles)
+  ok: autotestes do kernel com o IOMMU ligado: SELFTEST COMPLETE: 76/76
+  ok: sem PANIC
+
+IOMMU (isolamento): TUDO OK

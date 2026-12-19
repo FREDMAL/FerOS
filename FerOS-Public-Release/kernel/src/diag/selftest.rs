@@ -43,11 +43,22 @@ unsafe extern "C" {
     fn uprog_tree_flat();
 }
 
-pub struct Tally { pub total: u32, pub ok: u32 }
+pub struct Tally { pub total: u32, pub ok: u32, pub critical: u32 }
+
+/// C27.4: um autoteste reprovado que torna inseguro seguir: a protecao de memoria do proprio kernel (W^X, guardas, NULL).
+/// Os demais medem tempo ou conferem servicos; num aparelho real um deles pode falhar sem impedir o uso (no relogio sob
+/// demanda com 4 processadores, "pior sono de 5 ms <= 12 ms" falha de vez em quando), e isso nao pode prender a tela em 0%.
+fn is_critical(name: &str) -> bool { name.starts_with("paging:") }
+
+/// Quantos autotestes criticos falharam neste boot.
+static CRITICAL: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub fn critical_failures() -> u32 { CRITICAL.load(core::sync::atomic::Ordering::Relaxed) }
+
 impl Tally {
     fn check(&mut self, name: &str, cond: bool) {
         self.total += 1;
-        if cond { self.ok += 1; }
+        if cond { self.ok += 1; } else if is_critical(name) { self.critical += 1; }
+        crate::platform::tela::stage_detail(6, "AUTOTESTES", self.total + 1);
         kprintln!("[TEST] {}: {}", name, if cond { "OK" } else { "FALHOU" });
         // 56% -> 96% conforme os autotestes terminam (~70 no total)
         crate::platform::bootfx::progress(56 + (self.total * 40 / 70).min(40));
@@ -406,8 +417,11 @@ fn disk_tests(t: &mut Tally, kind: RootKind) {
     let (trips, carried) = crate::runtime::disk_batch_totals();
     kprintln!("[DISK] C22: {} idas ao driver levaram {} setores ({}.{} por ida; antes 1)", trips, carried,
         if trips > 0 { carried / trips } else { 0 }, if trips > 0 { carried * 10 / trips % 10 } else { 0 });
-    let (h, m) = crate::io::storage::cache_totals();
-    kprintln!("[DISK] cache de setores: {} acertos, {} erros ({}% das leituras sem ir ao driver)", h, m, if h + m > 0 { h * 100 / (h + m) } else { 0 });
+    if let Some(j) = crate::runtime::journal_stats() {
+        let (h, m) = (j.hits, j.misses);
+        kprintln!("[DISK] cache de setores: {} acertos, {} erros ({}% das leituras sem ir ao driver)", h, m, if h + m > 0 { h * 100 / (h + m) } else { 0 });
+        kprintln!("[DISK] C22.8 journal: {} transacoes, {} setores, {} FLUSH CACHE, {} barreiras do NextFS sem ida ao disco", j.commits, j.committed_sectors, j.flushes, j.barriers);
+    }
     t.check("disco: com NextFS na raiz o driver ATA (Ring 3) esta vivo; o kernel nao tem ATA proprio", kind != RootKind::NextFsDisk || s.alive);
     if kind == RootKind::NextFsDisk {
         t.check("disco: o NextFS leu e gravou setores atraves do driver Ring 3", s.reads > 0 && s.writes > 0 && s.sectors > 0);
@@ -444,9 +458,11 @@ fn expect_spawn(t: &mut Tally, desc: &str, sp: Spawn, want: RunResult) {
 // absorvido por `init::kernel_main`, que nunca retorna, e ficaria preso na pilha de boot.
 #[inline(never)]
 pub fn run(kind: RootKind, kroot: u64) -> (u32, u32) {
-    let mut t = Tally { total: 0, ok: 0 };
+    let mut t = Tally { total: 0, ok: 0, critical: 0 };
     let frames0 = free_frames();
     kprintln!("[MM] Pool de frames: {} livres de {}", frames0, KernelFrames::capacity());
+    // C27.4: nenhum grupo de teste prende o boot; o mais longo (loop infinito contra o vigia) leva ~1 s
+    crate::runtime::GROUP_LIMIT_MS.store(5_000, core::sync::atomic::Ordering::Relaxed);
     paging_tests(&mut t, kroot);
     fs_tests(&mut t, kind);
     ring3_tests(&mut t);
@@ -459,5 +475,7 @@ pub fn run(kind: RootKind, kroot: u64) -> (u32, u32) {
     t.check("stack: pico da pilha de boot abaixo de 75% (longe da guarda)", bp < bs / 4 * 3);
     t.check("stack: pico da pilha de syscall abaixo de 75% (longe da guarda)", kp < ks / 4 * 3);
     t.check("mm: nenhum frame vazou em todos os processos", free_frames() == frames0);
+    crate::runtime::GROUP_LIMIT_MS.store(0, core::sync::atomic::Ordering::Relaxed);
+    CRITICAL.store(t.critical, core::sync::atomic::Ordering::Relaxed);
     (t.ok, t.total)
 }

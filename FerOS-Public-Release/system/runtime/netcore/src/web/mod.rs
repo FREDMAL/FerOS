@@ -33,8 +33,12 @@ pub struct Prepared {
 }
 
 /// Lê o HTML e calcula os estilos. `external`: o texto das folhas externas já baixadas, na ordem da página.
-pub fn prepare(html: &[u8], external: &[&str], vp: Viewport) -> Prepared {
-    let mut dom = dom::parse(html);
+pub fn prepare(html: &[u8], external: &[&str], vp: Viewport) -> Prepared { prepare_dom(dom::parse(html), external, vp) }
+
+/// C24 (um DOM só): prepara direto a árvore que os scripts montaram, sem análise de novo.
+pub fn prepare_tree(t: &html5::Tree, external: &[&str], vp: Viewport) -> Prepared { prepare_dom(dom::from_tree(t), external, vp) }
+
+fn prepare_dom(mut dom: dom::Dom, external: &[&str], vp: Viewport) -> Prepared {
     let mut ua = css::Sheet::default();
     ua.add(style::UA_CSS, vp);
     let mut author = css::Sheet::default();

@@ -43,9 +43,11 @@ pub struct Som {
     stream_on: bool,
     track: Option<String>,
     embedded: Option<Track>,
-    ctl: (u32, bool),
+    ctl: (u32, bool, bool),
     misses: u32,
     restream: Option<f32>,
+    /// C22.9: um OP_STOP que não coube na fila do serviço (vai de novo na próxima volta)
+    stop_pending: bool,
     pub crash_at: u64,
     /// teste: toca a 1a faixa embutida por uns segundos e confere a posição e o relógio que voltam do serviço
     pub selftest: bool,
@@ -56,7 +58,7 @@ pub struct Som {
 impl Som {
     pub fn new() -> Som {
         Som { cli: None, sup: Supervised::new("audio-svc"), pcm: None, status: "som: ainda nao iniciado".into(), ready: false, hello: false,
-              stream: None, stream_on: false, track: None, embedded: None, ctl: (u32::MAX, false), misses: 0, restream: None, crash_at: 0, selftest: false, test_t0: 0, test_logged: 0 }
+              stream: None, stream_on: false, track: None, embedded: None, ctl: (u32::MAX, false, false), misses: 0, restream: None, stop_pending: false, crash_at: 0, selftest: false, test_t0: 0, test_logged: 0 }
     }
 
     fn h64(&self, off: usize) -> Option<&'static AtomicU64> {
@@ -85,7 +87,7 @@ impl Som {
                 self.cli = Some(c);
                 self.hello = false;
                 self.ready = false;
-                self.ctl = (u32::MAX, false);
+                self.ctl = (u32::MAX, false, false);
                 self.misses = 0;
                 self.status = "som: iniciando o audio-svc".into();
                 println!("[fer] audio-svc lancado (pid {}, endpoint {}): som fora da interface", pid, ep);
@@ -116,7 +118,7 @@ impl Som {
         let r = cli.call(op, a, b, &[], 400,
             // SEGURANCA: um fio só; `self` não é tocado por mais ninguém durante a chamada
             &mut || { crate::ipc::pump(); while let Some(m) = crate::ipc::next_audio() { if let Some(r) = unsafe { (*me).absorb(&m) } { return Some(r); } } None },
-            &mut || sys::sleep_ms(1));
+            &mut || crate::jobs::pause_reply());
         self.cli = Some(cli);
         match r {
             Ok((res, _)) => { self.misses = 0; Some(res) }
@@ -129,10 +131,12 @@ impl Som {
             }
         }
     }
-    fn post(&mut self, op: u16, a: u64, b: u64) { if let Some(c) = self.cli.as_mut() { let _ = c.post(op, a, b); } }
+    /// Comando sem resposta; `false` = não entrou na fila do serviço (cheia) ou sem serviço.
+    fn post(&mut self, op: u16, a: u64, b: u64) -> bool { self.cli.as_mut().is_some_and(|c| c.post(op, a, b)) }
 
     /// Começa um fluxo no serviço a partir de `start` (s): o anel compartilhado volta a zero.
     fn begin(&mut self, ring: SharedRing, start: f32) {
+        self.stop_pending = false; // o fluxo novo substitui o que havia: um OP_STOP velho não pode matá-lo
         let (rate, base) = { let r = ring.borrow(); (r.rate, r.base()) };
         let from = (start.max(0.0) as f64 * rate as f64) as u64;
         let mut start = start;
@@ -168,7 +172,7 @@ impl Som {
             w.store(st.w, Ordering::Release);
         }
         let done = { let rr = st.ring.borrow(); rr.eof && st.sent >= rr.end() };
-        if done && !st.eof_sent { st.eof_sent = true; self.post(OP_EOF, 0, 0); }
+        if done && !st.eof_sent { st.eof_sent = true; if !self.post(OP_EOF, 0, 0) { if let Some(st) = self.stream.as_mut() { st.eof_sent = false; } } }
     }
 
     /// Faixa embutida: converte aos poucos (mantém ~2 s à frente da posição do serviço).
@@ -201,7 +205,7 @@ impl Som {
                 self.embedded = Some(Track { wav, next });
                 self.begin(ring, start);
             }
-            None => { self.embedded = None; self.stream = None; self.post(OP_STOP, 0, 0); }
+            None => { self.embedded = None; self.stream = None; self.stop_pending = !self.post(OP_STOP, 0, 0); }
         }
     }
 
@@ -231,8 +235,9 @@ impl Som {
         }
     }
 
-    /// A cada quadro. `title`/`pos`/`playing` vêm do app Música e `vol` é o volume do sistema (0..1).
-    pub fn update(&mut self, title: Option<&str>, pos: f32, playing: bool, vol: f32) {
+    /// A cada quadro. `title`/`pos`/`playing` vêm do app Música e `vol` é o volume do sistema (0..1, até 2 com o
+    /// reforço liberado) e `envolvente` liga o realce do `hdacore::realce` (C27.5).
+    pub fn update(&mut self, title: Option<&str>, pos: f32, playing: bool, vol: f32, envolvente: bool) {
         let now = sys::time_ms();
         self.supervise(now);
         if self.cli.is_none() { return; }
@@ -253,7 +258,10 @@ impl Som {
         }
         // teste: a 1a faixa embutida por 4 s, duas vezes (antes e depois da queda de teste), tocando
         let (mut title, mut playing) = (title, playing);
-        if self.selftest && self.test_logged < 2 && title.is_none() {
+        // C22.8: a 2a janela de 4 s só começa depois da queda de teste e com o serviço recriado pronto (antes ela podia
+        // começar antes da queda e acabar 0,1 s depois da volta: a medida dependia do relógio da máquina)
+        let wait_crash = self.test_logged == 1 && self.crash_at != 0;
+        if self.selftest && self.test_logged < 2 && title.is_none() && !wait_crash {
             if self.test_t0 == 0 { self.test_t0 = now; }
             if now.saturating_sub(self.test_t0) < 4_000 { title = Some(crate::music_data::TRACKS[0].2); playing = true; }
             else {
@@ -274,8 +282,11 @@ impl Som {
             }
             self.top_up();
         }
-        let key = (vol.to_bits(), playing);
-        if key != self.ctl { self.ctl = key; self.post(OP_CTL, vol.to_bits() as u64, playing as u64); }
+        // C22.9: parar e tocar/pausar não podem se perder (a fila do serviço cheia jogava o comando fora: o som do vídeo
+        // seguia tocando depois de fechado). Sem vaga, tenta de novo na volta seguinte.
+        if self.stop_pending && self.post(OP_STOP, 0, 0) { self.stop_pending = false; }
+        let key = (vol.to_bits(), playing, envolvente);
+        if key != self.ctl && self.post(OP_CTL, vol.to_bits() as u64, playing as u64 | (envolvente as u64) << 1) { self.ctl = key; }
         self.transfer();
         if !self.stream_on { self.trim_history(); }
     }
@@ -288,7 +299,7 @@ impl Som {
     }
     /// Volta às faixas embutidas (a próxima `update` reconfigura a fonte pelo título).
     pub fn clear_stream(&mut self) {
-        if self.stream_on { self.stream_on = false; self.track = None; self.stream = None; self.post(OP_STOP, 0, 0); }
+        if self.stream_on { self.stream_on = false; self.track = None; self.stream = None; self.stop_pending = !self.post(OP_STOP, 0, 0); }
     }
     pub fn streaming(&self) -> bool { self.stream_on }
     pub fn stream_pos(&self) -> f32 { self.hf(H_POS).unwrap_or(0.0) }
@@ -305,6 +316,25 @@ impl Som {
     }
     pub fn sound_ready(&self) -> bool { self.ready }
     /// Relógio do áudio: o que já saiu pelo alto-falante (o app Música e o vídeo seguem este).
+    /// C22.9: o relógio do áudio AGORA, em segundos: o último valor do serviço mais o tempo real desde que ele valia
+    /// (o serviço anda em voltas de 5 ms; lido uma vez por volta da interface, o relógio vinha em degraus de até 5 ms, e
+    /// o quadro escolhido por ele trocava de lugar perto da borda do vblank). `None` = sem relógio ou serviço antigo.
+    pub fn audio_clock_now(&self) -> Option<f64> {
+        let (seq, at) = (self.h32(H_CLOCK_SEQ)?, self.h64(H_CLOCK_AT)?);
+        for _ in 0..4 {
+            let s0 = seq.load(Ordering::Acquire);
+            if s0 & 1 != 0 { core::hint::spin_loop(); continue; }
+            let c = self.h32(H_CLOCK)?.load(Ordering::Acquire);
+            let a = at.load(Ordering::Acquire);
+            if seq.load(Ordering::Acquire) != s0 { continue; }
+            if !self.ready || c == u32::MAX || a == 0 { return None; }
+            let now = fer_rt::kernel_kit::system_time();
+            // no máximo 60 ms adiante (o serviço parou de publicar: não inventa)
+            let ahead = now.saturating_sub(a).min(60_000) as f64 / 1e6;
+            return Some(f32::from_bits(c) as f64 + ahead);
+        }
+        None
+    }
     pub fn audio_clock(&self) -> Option<f32> {
         let c = self.h32(H_CLOCK)?.load(Ordering::Acquire);
         (self.ready && c != u32::MAX).then(|| f32::from_bits(c))
@@ -315,12 +345,30 @@ impl Som {
             self.sup.restarts, self.status, if self.stream_on { "sim" } else { "não" }, self.stream_buffered(), self.stream_pos(),
             self.h32(H_UNDERRUNS).map_or(0, |u| u.load(Ordering::Relaxed)))
     }
+    /// C22.9: linha "Som" do Monitor (vazia sem música tocando): falhas do fluxo, estouros do DMA, folga e atraso do
+    /// serviço. Diz de onde vem um estalo: falta de música no anel (decodificação/interface), estouro (o serviço chegou
+    /// tarde) ou nenhum dos dois (chiado de hardware: snoop/TCSEL, ver `/downloads/som.txt`).
+    pub fn monitor_line(&self) -> String {
+        if !self.ready || !self.ctl.1 || self.stream.is_none() { return String::new(); }
+        let g = |o: usize| self.h32(o).map_or(0, |v| v.load(Ordering::Relaxed));
+        let (starve, late, low, dma) = (g(H_STARVE), g(H_LATE_MAX), g(H_LOW_AHEAD), g(H_UNDERRUNS));
+        format!("Som: faltas da música {} ms · estouros do DMA {} · folga mínima {} · pior atraso do serviço {:.1} ms · anel {:.1} s",
+            starve / 48, dma, if low == u32::MAX { String::from("—") } else { format!("{:.0} ms", low as f32 / 1000.0) }, late as f32 / 1000.0, self.stream_buffered())
+    }
     /// O som é alimentado pelo serviço em tempo real: nada a silenciar aqui.
     pub fn quiesce_now(&mut self) {}
     /// Toca um som do sistema (sem driver, o pedido é descartado).
     pub fn play(&mut self, s: Sound) {
         if !self.ready { return; }
         if let Some(i) = SOUNDS.iter().position(|&n| n == s.file()) { self.post(OP_SOUND, i as u64, 0); }
+    }
+    /// C30: banco de sons de um app `.fer` (área clonável com `G8BK` + WAVs): o serviço guarda os sons.
+    pub fn load_bank(&mut self, area: i32) -> bool { self.ready && self.call(OP_BANK, area as u64, 0) == Some(0) }
+    /// C30: toca/para um som do banco (`op`: 0 toca, 1 loop, 2 para o loop desse som, 3 para todos).
+    pub fn bank_sound(&mut self, slot: u8, gain: f32, op: u8) {
+        if !self.ready { return; }
+        let g = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
+        self.post(OP_BANK_SOUND, slot as u64 | (op as u64) << 8, g.to_bits() as u64);
     }
     /// Há fluxo indo para o serviço: o laço principal volta logo para manter o anel cheio.
     pub fn busy(&self) -> bool { self.stream.is_some() && self.ctl.1 } // C22.1: pausado não acelera o laço

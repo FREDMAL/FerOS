@@ -16,17 +16,10 @@ if [ "${#FER_UPDATE_PUBKEY}" -ne 64 ]; then
   echo "ERRO: nao consegui a chave publica de atualizacao (tools/build/feros_update.py pubkey)" >&2
   exit 1
 fi
-# Builds públicos não incorporam endereços de rede local/QEMU e mantêm a atualização automática desativada.
-if [ "${FER_PUBLIC_RELEASE:-0}" = "1" ]; then
-  export FER_PUBLIC_RELEASE=1
-  export FER_UPDATE_URL=""
-  echo "[userland] perfil PUBLIC RELEASE: sem endpoints embutidos; atualização automática desativada"
-else
-  unset FER_PUBLIC_RELEASE
-  source tools/build/update-urls.sh
-fi
+# C18: servidores de atualizacao gravados na interface: os enderecos deste computador na rede local e o do QEMU
+source tools/build/update-urls.sh
 echo "$FER_BUILD_ID" > build/build-id.txt
-echo "[userland] build $FER_BUILD_ID; chave de atualizacao ${FER_UPDATE_PUBKEY:0:16}...; servidores: ${FER_UPDATE_URL:-nenhum}"
+echo "[userland] build $FER_BUILD_ID; chave de atualizacao ${FER_UPDATE_PUBKEY:0:16}...; servidores: $FER_UPDATE_URL"
 
 echo "[userland] compilando fer-gui (alvo x86_64-fer-user, SSE2)..."
 ( cargo build --profile userland --ignore-rust-version "${BUILD_STD[@]}" \
@@ -67,6 +60,9 @@ echo "[userland] compilando files-app (C3.185: Arquivos em processo proprio)..."
 echo "[userland] compilando fer-demo (aplicativo grafico .fer de demonstracao)..."
 ( cargo build --profile userland --ignore-rust-version "${BUILD_STD[@]}" \
     -Z json-target-spec --target "$USER_TARGET" -p fer-demo )
+echo "[userland] compilando grid8 (C30: jogo de sinuca GRID8 como app .fer nativo)..."
+( cargo build --profile userland --ignore-rust-version "${BUILD_STD[@]}" \
+    -Z json-target-spec --target "$USER_TARGET" -p grid8 )
 echo "[userland] compilando display-svc (servidor de janelas em processo proprio; legado app-server C3.175)..."
 ( cargo build --profile userland --ignore-rust-version "${BUILD_STD[@]}" \
     -Z json-target-spec --target "$USER_TARGET" -p display-svc )
@@ -106,8 +102,14 @@ python3 tools/fer-pack/pack-image.py $USER_OUT/audio-svc build/audio.nximg \
 # C22: input-svc (C22: toque e sensor de rotacao fora da interface)
 python3 tools/fer-pack/pack-image.py $USER_OUT/input-svc build/input.nximg \
   --heap-pages 2048 --stack-pages 64
+# C22.8: display-svc (compositor) como modulo de boot: a interface o inicia e ele fica dono da tela
+python3 tools/fer-pack/pack-image.py $USER_OUT/display-svc build/display.nximg \
+  --heap-pages 2048 --stack-pages 16
 python3 tools/fer-pack/pack-image.py $USER_OUT/wifi-diag build/wifidiag.nximg \
   --heap-pages 4096 --stack-pages 64
+# C30: GRID8 (sinuca): quadro de ate 2048x2048, fundo e mesa pre-desenhados no tamanho da tela, sons sintetizados: 96 MiB
+python3 tools/fer-pack/pack-image.py $USER_OUT/grid8 build/grid8.nximg \
+  --heap-pages 24576 --stack-pages 64
 
 # C3.157: gera pacotes .fer instalaveis com a assinatura publica FERAPP1.
 mkdir -p build/apps
@@ -118,6 +120,12 @@ python3 tools/fer-pack/pack-image.py $USER_OUT/media-svc build/apps/media-svc.fe
 python3 tools/fer-pack/pack-image.py $USER_OUT/fer-demo build/apps/fer-demo.fer --fer --heap-pages 512 --stack-pages 16
 python3 tools/fer-pack/pack-image.py $USER_OUT/web-app build/apps/web-app.fer --fer --heap-pages 65536 --stack-pages 64
 python3 tools/fer-pack/pack-image.py $USER_OUT/files-app build/apps/files-app.fer --fer --heap-pages 16384 --stack-pages 64
+python3 tools/fer-pack/pack-image.py $USER_OUT/grid8 build/apps/grid8.fer --fer --heap-pages 24576 --stack-pages 64
+cat > build/apps/grid8.fer.manifest <<'MANIFEST'
+name=GRID8
+icon=GRID8
+version=1.0-C30
+MANIFEST
 cat > build/apps/fer-demo.fer.manifest <<'MANIFEST'
 name=FerOS App Demo
 icon=Demo

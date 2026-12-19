@@ -140,6 +140,18 @@ fn map_fields(page: &web::Page, doc: &Doc) -> Vec<Option<usize>> {
 /// Desenha a página com o motor. Devolve `false` se não deu (o chamador usa o desenho antigo).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, l: &Lay, st: &BrowserState, t: &BTab, doc: &Doc, status: u16, cut: bool) -> bool {
+    // C32: a página é conteúdo: as cores, os cantos e as fontes dela não mudam com o estilo do sistema
+    let (r0, f0) = (cv.raw, fonts.raw);
+    cv.raw = true;
+    fonts.raw = true;
+    let ok = draw_page(cv, fonts, u, l, st, t, doc, status, cut);
+    cv.raw = r0;
+    fonts.raw = f0;
+    ok
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_page(cv: &mut Canvas, fonts: &mut Fonts, u: f32, l: &Lay, st: &BrowserState, t: &BTab, doc: &Doc, status: u16, cut: bool) -> bool {
     let Some(src) = t.src.as_ref() else { return false };
     let vw = (l.page.w / u).clamp(MIN_VW, MAX_VW);
     let scale = l.page.w / vw;
@@ -159,7 +171,10 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, l: &Lay, st: &Bro
                     let refs: Vec<&str> = ext.iter().map(|s| s.as_str()).collect();
                     let vp = web::Viewport { w: vw, h: vh };
                     let bytes: &[u8] = src;
-                    Rc::new(jscore::stack::on_big_stack(|| web::prepare(bytes, &refs, vp)))
+                    match t.tree.as_deref() {
+                        Some(tree) => Rc::new(jscore::stack::on_big_stack(|| web::prepare_tree(tree, &refs, vp))),
+                        None => Rc::new(jscore::stack::on_big_stack(|| web::prepare(bytes, &refs, vp))),
+                    }
                 }
             };
             let extra = t.extra.borrow();

@@ -1,0 +1,1157 @@
+
+FerOS C16 - x86_64 kernel entry
+[OK] Multiboot2 magic
+
+--- C13 bring-up preflight ---
+[OK] IDT carregada (256 gates; excecoes 0..31)
+[OK] IDT vector 0xFF bound to dedicated spurious handler
+[OK] IDT vector 0x40 bound to controlled software-interrupt handler
+[OK] INT 0x40 dispatched through dedicated IDT stub
+[OK] Software interrupt returned with IRETQ; CPU IF remained disabled
+[OK] No APIC EOI required for software INT test
+[OK] SMP registry initialized (BSP only)
+[OK] CPU registry invariants
+CPUs online: 1 / 64
+APIC ID: read after guarded MMIO validation; MADT topology is separate
+
+--- C13.15 Framebuffer Mapping ---
+[OK] Multiboot2 framebuffer tag encontrado
+Framebuffer physical address: 0x00000000FD000000
+Resolution: 1024x768
+Pitch: 4096 bytes
+Pixel format: RGB, 32 bpp
+Framebuffer size: 0x0000000000300000 bytes
+RGB masks R/G/B positions: 16/8/0
+[INFO] Framebuffer range is NOT mapped by current bootstrap page tables
+[OK] Framebuffer mapping preflight passed
+Page-aligned physical base: 0x00000000FD000000
+Page-aligned virtual base: 0x00000000FD000000
+Offset inside first page: 0x0000000000000000
+Mapping length: 0x0000000000300000 bytes
+4 KiB pages required: 768
+[OK] Required attributes: READ|WRITE|DEVICE|NO_CACHE (UC policy)
+[OK] Framebuffer page tables installed (4 KiB pages)
+Mapped pages: 768
+[OK] First and last framebuffer pages verified through active page tables
+[INFO] Framebuffer pixels were NOT written in C13.15
+[OK] Framebuffer aperture mapped; pixel memory not accessed
+[OK] ACPI RSDP validada
+[OK] RSDT validada
+[OK] MADT validada
+Processadores habilitados na MADT: 2
+MADT Local APIC address: 0x00000000FEE00000
+MADT PC-AT compatibility: yes
+[OK] CPUID Local APIC supported
+CPUID x2APIC unsupported
+IA32_APIC_BASE: 0x00000000FEE00900
+Local APIC physical base: 0x00000000FEE00000
+[OK] Local APIC already enabled by firmware
+xAPIC mode selected
+[OK] Current CPU identified as BSP
+[OK] IA32_APIC_BASE matches MADT address
+[OK] Local APIC 4 KiB MMIO mapping installed (UC)
+[OK] Local APIC MMIO registers readable
+Local APIC ID register: 0x0000000000000000
+Local APIC ID: 0
+Local APIC Version register: 0x0000000000050014
+Local APIC Version: 0x0000000000000014; Max LVT entry: 5
+[OK] Local APIC firmware handoff state saved (TPR/SVR/LVT)
+[OK] Local APIC software delivery disabled (quiescent mode)
+[OK] Local APIC TPR: 0x00000000000000FF (all maskable priorities blocked)
+[OK] Local APIC LVT entries masked: 6
+[OK] Local APIC SVR vector: 0x00000000000000FF; software-enable=0
+[OK] Local APIC quiescent initialization readback
+[OK] Local APIC software-enable bit set on BSP
+[OK] SVR spurious vector remains: 0x00000000000000FF
+[OK] TPR remains: 0x00000000000000FF (all maskable priorities blocked)
+[OK] All implemented LVT entries remain masked: 6
+[OK] Local APIC software-enable readback; CPU IF remains disabled
+  CPU ACPI 0 APIC ID=0 (xAPIC) enabled
+  CPU ACPI 1 APIC ID=1 (xAPIC) enabled
+[C13] APs ligados depois pelo kernel completo (arch::x86_64::smp_hw, INIT/SIPI)
+Multiboot2 info bytes: 2384
+Memory map entries: 9
+Stored regions: 9
+Usable RAM reported: 1023 MiB
+Zone DMA16: 15 MiB
+Zone DMA32 tracked (16 MiB..1 GiB): 1007 MiB
+Memory above 1 GiB ignored by bootstrap: 0 MiB
+  [0] base=0x0000000000000000 length=0x000000000009FC00 type=1 available
+  [1] base=0x000000000009FC00 length=0x0000000000000400 type=2 reserved
+  [2] base=0x00000000000F0000 length=0x0000000000010000 type=2 reserved
+  [3] base=0x0000000000100000 length=0x000000003FED6000 type=1 available
+  [4] base=0x000000003FFD6000 length=0x000000000002A000 type=2 reserved
+  [5] base=0x00000000B0000000 length=0x0000000010000000 type=2 reserved
+  [6] base=0x00000000FED1C000 length=0x0000000000004000 type=2 reserved
+  [7] base=0x00000000FFFC0000 length=0x0000000000040000 type=2 reserved
+  [8] base=0x000000FD00000000 length=0x0000000300000000 type=2 reserved
+[OK] PMM inicializado
+[OK] PMM ownership invariants
+Frames rastreados: 262144
+Frames livres: 238904
+Capacidade rastreada: 1024 MiB
+PMM allocate test: 0x0000000005A9E000
+Buddy order-0 allocation: 0x0000000005A9F000
+[OK] PMM bloqueou liberacao de frame pertencente ao Buddy
+[OK] PMM + Buddy ownership unificado
+[OK] PMM/Buddy invariants validadas
+[OK] PMM + Buddy sob IRQ-safe lock
+[OK] Memory Discovery + PMM/Buddy ownership concluidos
+[OK] Local APIC devolvida ao estado do firmware (LINT0/TPR/SVR) para o kernel completo
+--- C13 preflight concluido; entregando ao kernel completo ---
+
+
+========================================
+       FerOS Kernel v0.25.0 (C14)
+       x86_64 Long Mode ativo
+       Boot Multiboot2: OK
+========================================
+[FB] 1024x768x32 pitch=4096 addr=0xfd000000 (R@16 G@8 B@0)
+[PANEL] modo ativo do firmware: 1024x768 @ framebuffer; EDID do painel ainda nao lido (resolucao nativa desconhecida)
+[DISPLAY-PCI] 00:01.0 1234:1111 class=03:00:00
+[DISPLAY-PCI] controladores de video encontrados: 1 (varredura 0..255)
+[INTEL-DISPLAY] Intel HD 615 8086:591E nao encontrada; framebuffer do firmware preservado
+[CPU] framebuffer do Ring 3: write-combining (PAT)
+[CPU] x87/SSE para Ring 3: ligado (kernel sem SSE; XMM salvo por processo com fxsave)
+[MM-C3128] faixa #0 0x8997000..0x3ffd6000 (886 MiB)
+[MM-C3128] pool: 1 faixas, 886 MiB (0 MiB acima de 1 GiB); EFI Runtime excluido; kernel, modulos e MBI tambem
+[MM] RAM: pool de frames 886 MiB (C3.128: toda a RAM livre do mapa GRUB menos reservas EFI Runtime, kernel, modulos e MBI)
+[MM] zonas (modelo C13): DMA16 0 MiB, DMA32 886 MiB, normal 0 MiB; livres 0 / 886 / 0 MiB; blocos DMA so abaixo de 4 GiB
+[EFI-C384] tags=0 efi_bs=0 descriptor_size=0 version=0 descriptors=0 trailing=0 malformed=0 intersecting=0
+[EFI-C384] sem descritor EFI sobreposto (tag ausente ou sem correspondencia); manter faixa 0x8bcde000..0x8bede000 BLOQUEADA
+[MMAP-C375] tags=1 entry_size=24 version=0 entradas=9 bytes_residuais=0 tipos_desconhecidos=0 bytes_desconhecidos=0x0
+[MMAP-C371] #0 base=0x0000000000000000 end=0x000000000009fc00 len=0x9fc00 type=1
+[MMAP-C371] #1 base=0x000000000009fc00 end=0x00000000000a0000 len=0x400 type=2
+[MMAP-C371] #2 base=0x00000000000f0000 end=0x0000000000100000 len=0x10000 type=2
+[MMAP-C371] #3 base=0x0000000000100000 end=0x000000003ffd6000 len=0x3fed6000 type=1
+[MMAP-C371] #4 base=0x000000003ffd6000 end=0x0000000040000000 len=0x2a000 type=2
+[MMAP-C371] #5 base=0x00000000b0000000 end=0x00000000c0000000 len=0x10000000 type=2
+[MMAP-C371] #6 base=0x00000000fed1c000 end=0x00000000fed20000 len=0x4000 type=2
+[MMAP-C371] #7 base=0x00000000fffc0000 end=0x0000000100000000 len=0x40000 type=2
+[MMAP-C371] #8 base=0x000000fd00000000 end=0x0000010000000000 len=0x300000000 type=2
+[MMAP-C371] resumo entradas=9 tipo1_RAM=2 tipo2_reservada=7 tipo3_ACPI_reclaim=0 tipo4_ACPI_NVS=0 outros=0 malformadas=0 sobreposicoes=0
+[BOOTFX] 1o quadro da animacao de boot na tela (1024x768); a interface continua dele
+[ACPI] mapa: 0x0 +0x9fc00 tipo 1
+[ACPI] mapa: 0x9fc00 +0x400 tipo 2
+[ACPI] mapa: 0xf0000 +0x10000 tipo 2
+[ACPI] mapa: 0x100000 +0x3fed6000 tipo 1
+[ACPI] mapa: 0x3ffd6000 +0x2a000 tipo 2
+[ACPI] mapa: 0xb0000000 +0x10000000 tipo 2
+[ACPI] mapa: 0xfed1c000 +0x4000 tipo 2
+[ACPI] mapa: 0xfffc0000 +0x40000 tipo 2
+[ACPI] mapa: 0xfd00000000 +0x300000000 tipo 2
+[IOMMU] DMAR: 1 unidade(s) VT-d, 9 dispositivo(s) com unidade propria, 0 regiao(oes) RMRR, enderecos de 39 bits, remapeamento de interrupcoes pedido
+[IOMMU]   unidade em 0xfed90000 segmento 0 (9 escopo(s))
+[IOMMU]   ff:00.0 IOAPIC -> unidade 0
+[IOMMU]   00:00.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:01.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:02.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:03.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:04.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:1f.0 dispositivo PCI -> unidade 0
+[IOMMU]   00:1f.2 dispositivo PCI -> unidade 0
+[IOMMU]   00:1f.3 dispositivo PCI -> unidade 0
+[IOMMU] traducao DESLIGADA ate fer.iommu=1 (C22.8: cada dispositivo so enxerga as paginas de DMA do seu driver)
+[ACPI] energia: FADT rev 3 (classica), PM1a_CNT 0x604, PM1b_CNT 0x0, SLEEP_CONTROL ausente
+[ACPI] reiniciar: RESET_REG espaco 1 endereco 0xcf9 valor 0xf (depois 0xCF9, 8042 e triple fault)
+[ACPI] desligar: S5 da DSDT SLP_TYPa=0 SLP_TYPb=0
+[ACPI] RSDP rev 0 · 5 regiao(oes) · 8 tabela(s) listada(s)
+[ACPI] janela GPIO dos botoes 0xfdac0000..0xfdb00000: mapeada
+[PAGING] CR3=0x3ffd5000: kernel remapeado em 4 KiB com W^X; NXE=true SMEP=true
+[GDT] GDT + TSS carregados (RSP0 e IST1 configurados).
+[IDT] IDT carregada: excecoes 0..31 tratadas (IST1 para #DF/NMI/#MC).
+[SYSCALL] STAR/LSTAR/FMASK configurados.
+[TIMER] PIC remapeado (0x20), PIT a 1000 Hz; watchdog de 1000 tick(s) por processo.
+[SCHED] preempcao por timer: LIGADA (quantum 20 ms)
+[SMP] MADT: 2 processador(es) habilitado(s) [0, 1], 0 slot(s) vazio(s)
+[SMP] APIC local em modo xAPIC (BSP id 0); timer: 996439 por tick; TSC: 2293098 kHz
+[SMP] 2 de 2 processador(es) trabalhando (trampolim em 0x8000)
+[SMP] kernel em 2 processador(es); trava global do kernel, processos em paralelo
+[TEMPO] relogio sob demanda indisponivel (o processador nao tem timer TSC-deadline (fer.tickless=1 usa o timer da APIC em disparo unico); TSC-deadline=false TSC invariante=false): PIT a 1000 Hz
+[BOOT] modo live (midia de instalacao); 16 modulo(s) do GRUB
+[IOMMU] unidade 0xfed90000 LIGADA (VT-d 1.0, tabelas de 3 niveis, sem coerencia: wbinvd)
+[IOMMU] traducao LIGADA: 8 dispositivo(s) em passagem direta; cada driver com DMA ganha um dominio so com as paginas dele
+[DISK] modulo 'disk' 34873 bytes; iniciando o driver em Ring 3...
+[SMP] CPU 1 (APIC id 1) trabalhando
+[disk-svc] sem disco ATA (codigo 1)
+[IOMMU] 00:03.0 isolado: dominio 1 do pid 1 (0 paginas de DMA visiveis)
+[IOMMU] 00:03.0 enxerga +22 paginas de DMA do pid 1 em 0x8997000 (total 22)
+[disk-svc] NVMe 0018: 'QEMU NVMe Ctrl' ns 1 blocos de 512 B, 131072 setores
+[DISK] driver Ring 3 pid 1 (caps 0x11c0) subiu em 19 ms; discos: NVMe 
+[DISK] disco 2 (NVMe): 131072 setores (64 MiB), modelo 'QEMU NVMe Ctrl'
+[DISK] Sem disco ATA de teste nem FerOS instalado; raiz sera RamFs (volatil).
+[VFS] Montagens: / (nextfs v3 em memoria, ate 442 MiB; gasta so o que for gravado), /tmp (ramfs), /cache (memoria, 32 MiB)
+[RING0] scheduler: RoundRobinAtKernelBoundaries
+[RING0] memoria: 4-level paging; per-process CR3; W^X; NX; U/S
+[RING0] syscall ABI: x86_64 SYSCALL/SYSRET (STAR/LSTAR)
+[ring0/storage] ponte de bloco ativa; driver Ring 3 alive=true
+[ring0/gpu] framebuffer disponivel
+[MM] Pool de frames: 226757 livres de 226879
+[TEST] paging: .text e R-X: OK
+[TEST] paging: .rodata e R-- NX: OK
+[TEST] paging: .data/.bss e RW- NX: OK
+[TEST] paging: pagina 0 (NULL) desmapeada: OK
+[TEST] paging: VGA 0xB8000 mapeado RW- NX: OK
+[PAGING] Imagem do kernel: 23033 paginas verificadas
+[TEST] paging: nenhuma pagina do kernel e W+X: OK
+[TEST] paging: nenhuma pagina do kernel e acessivel ao Ring 3: OK
+[TEST] paging: paginas de guarda das pilhas (boot, syscall, IST1) desmapeadas: OK
+[TEST] paging: pagina logo apos cada guarda (a pilha) continua mapeada RW- NX: OK
+[TEST] paging: janela de usuario vazia no PML4 do kernel: OK
+[TEST] nextfs: grava contador de boots: OK
+[TEST] nextfs: relê contador gravado: OK
+[NEXTFS] Boot numero 1
+[TEST] vfs: mkdir aninhado: OK
+[TEST] vfs: mkdir duplicado => EEXIST: OK
+[TEST] vfs: arquivo em subdiretorio: OK
+[TEST] vfs: le arquivo em subdiretorio: OK
+[TEST] vfs: '..' resolve lexicalmente: OK
+[TEST] vfs: readdir lista o filho: OK
+[TEST] vfs: rmdir de diretorio nao vazio => ENOTEMPTY: OK
+[TEST] vfs: unlink + rmdir limpam a arvore: OK
+[TEST] nextfs: escrita parcial no meio do arquivo: OK
+[NEXTFS] arquivo de 48 MiB gravado, conferido e apagado em 0 ms: Ok(())
+[TEST] nextfs: arquivo grande (acima do teto antigo) grava, le de volta e apaga: OK
+[TEST] vfs: /tmp (ramfs) leitura/escrita: OK
+[TEST] vfs: '/tmp/..' volta para a raiz do nextfs: OK
+[TEST] vfs: unlink de ponto de montagem => EBUSY: OK
+[TEST] vfs: umount com arquivo aberto => EBUSY: OK
+[BOOT-PROC] entrando Ring 3: pid 2 'fault_read_kernel' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x8000400694 err=0x5 cr2=0x100000 [protecao leitura usuario] modelo: SegmentationViolation -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 2 'fault_read_kernel' raw=0xfffffffffffffc0a
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 3 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [1, 0]; esperas pela trava global 3; acordes 2; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 2 'fault_read_kernel' terminou: Faulted(14)
+[TEST] ring3: ler memoria do kernel => #PF, processo morto, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 3 'fault_write_code' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x80004006a1 err=0x7 cr2=0x8000400000 [protecao escrita usuario] modelo: ProtectionViolation -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 3 'fault_write_code' raw=0xfffffffffffffc0a
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 5 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [2, 0]; esperas pela trava global 4; acordes 4; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 3 'fault_write_code' terminou: Faulted(14)
+[TEST] ring3: escrever no proprio codigo (W^X) => #PF, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 4 'fault_exec_data' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x8000500000 err=0x15 cr2=0x8000500000 [protecao leitura usuario busca-instrucao] modelo: ProtectionViolation -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 4 'fault_exec_data' raw=0xfffffffffffffc0a
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 7 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [3, 0]; esperas pela trava global 5; acordes 6; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 4 'fault_exec_data' terminou: Faulted(14)
+[TEST] ring3: executar codigo valido em pagina de dados (NX) => #PF, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 5 'fault_exec_kernel' (CPU 0)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x101000 err=0x15 cr2=0x101000 [protecao leitura usuario busca-instrucao] modelo: SegmentationViolation -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 5 'fault_exec_kernel' raw=0xfffffffffffffc0a
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 9 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [4, 0]; esperas pela trava global 6; acordes 8; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 5 'fault_exec_kernel' terminou: Faulted(14)
+[TEST] ring3: executar codigo do kernel => #PF, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 6 'fault_hlt' (CPU 0)
+[FAULT] Ring 3: vetor 13 (#GP general protection) rip=0x80004006d8 err=0x0 -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 6 'fault_hlt' raw=0xfffffffffffffc0b
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 11 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [5, 0]; esperas pela trava global 8; acordes 10; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 6 'fault_hlt' terminou: Faulted(13)
+[TEST] ring3: instrucao privilegiada (hlt) => #GP, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 7 'fault_io' (CPU 0)
+[FAULT] Ring 3: vetor 13 (#GP general protection) rip=0x80004006d9 err=0x0 -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 7 'fault_io' raw=0xfffffffffffffc0b
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 13 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6, 0]; esperas pela trava global 9; acordes 12; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 7 'fault_io' terminou: Faulted(13)
+[TEST] ring3: acesso a porta de E/S (in) => #GP, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 8 'fault_div0' (CPU 0)
+[FAULT] Ring 3: vetor 0 (#DE divide error) rip=0x80004006eb err=0x0 -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 8 'fault_div0' raw=0xfffffffffffffc18
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 15 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [7, 0]; esperas pela trava global 10; acordes 14; preempcoes 0 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 8 'fault_div0' terminou: Faulted(0)
+[TEST] ring3: divisao por zero => #DE, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 9 'hang' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 9 'hang' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 9 'hang' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffffa
+[WATCHDOG] Processo excedeu 1000 ticks de CPU (rip=0x80004006e0) -> encerrado
+[BOOT-PROC] retorno Ring 3: pid 9 'hang' raw=0xfffffffffffffbf8
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 115 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [57, 0]; esperas pela trava global 14; acordes 65; preempcoes 49 (pela interface 0); syscalls sem trava 39685 (rapidas 39685 + leves 0); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 9 'hang' terminou: Faulted(32)
+[TEST] ring3: loop infinito => watchdog do timer mata o processo, sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 10 'files_a' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 10 'files_a' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 10 'files_a' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0xffffffffffffffff
+[user] files_a ok
+[BOOT-PROC] retorno Ring 3: pid 10 'files_a' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 135 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [64, 0]; esperas pela trava global 15; acordes 67; preempcoes 49 (pela interface 0); syscalls sem trava 39686 (rapidas 39685 + leves 1); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 10 'files_a' terminou: Exited(0)
+[TEST] ring3: files_a (open/write/read, 2 fds abertos ao sair) sem vazar frames: OK
+[TEST] ring3: descritores abertos por A foram fechados pelo kernel na saida: OK
+[TEST] ring3: A criou /tmp/a.tmp (ramfs) e /data/shared.txt (16 bytes): OK
+[BOOT-PROC] entrando Ring 3: pid 11 'files_b' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 11 'files_b' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 11 'files_b' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0xffffffffffffffff
+[user] files_b ok
+[BOOT-PROC] retorno Ring 3: pid 11 'files_b' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 149 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [69, 0]; esperas pela trava global 16; acordes 69; preempcoes 49 (pela interface 0); syscalls sem trava 39688 (rapidas 39686 + leves 2); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 11 'files_b' terminou: Exited(0)
+[TEST] ring3: files_b (fd e offset proprios, nao ve fd de A, getpid) sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 12 'dirs' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 12 'dirs' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 12 'dirs' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0xffffffffffffffff
+[user] dirs ok
+[BOOT-PROC] retorno Ring 3: pid 12 'dirs' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 199 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [86, 0]; esperas pela trava global 17; acordes 71; preempcoes 49 (pela interface 0); syscalls sem trava 39689 (rapidas 39686 + leves 3); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 12 'dirs' terminou: Exited(0)
+[TEST] ring3: dirs (mkdir/stat/fstat/lseek/read/readdir/rmdir/unlink) sem vazar frames: OK
+[BOOT-PROC] entrando Ring 3: pid 13 'badptr' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 13 'badptr' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 13 'badptr' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0xffffffffffffffff
+[user] badptr ok
+[BOOT-PROC] retorno Ring 3: pid 13 'badptr' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 210 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [90, 0]; esperas pela trava global 18; acordes 73; preempcoes 49 (pela interface 0); syscalls sem trava 39695 (rapidas 39686 + leves 9); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 0; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 13 'badptr' terminou: Exited(0)
+[TEST] ring3: badptr (9 chamadas hostis => EFAULT/EINVAL/ENOSYS) sem vazar frames: OK
+[TEST] ipc: prepara /public (leitura liberada) e /system (segredo): OK
+[BOOT-PROC] entrando Ring 3: pid 14 'root_manager' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 15 'shell' (CPU 1)
+[RootManager] pronto em Ring 3; politica: somente /public/
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 15 'shell' (CPU 1)
+[Shell] pedido  : /public/readme.txt
+[BOOT-PROC] entrando Ring 3: pid 14 'root_manager' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0xffffffffffffffff
+[RootManager] SIM : /public/readme.txt
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 14 'root_manager' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 15 'shell' (CPU 0)
+[Shell] resposta: conteudo publico
+[Shell] pedido  : /public/sub/inner.txt
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0xffffffffffffffff
+[RootManager] SIM : /public/sub/inner.txt
+[Shell] resposta: conteudo publico
+[Shell] pedido  : /system/shadow_passwords
+[RootManager] NAO : /system/shadow_passwords
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/../system/shadow_passwords
+[RootManager] NAO : /public/../system/shadow_passwords
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/a/../../system/shadow_passwords
+[RootManager] NAO : /public/a/../../system/shadow_passwords
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/
+[RootManager] NAO : /public/
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /publicx/readme.txt
+[RootManager] NAO : /publicx/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : public/readme.txt
+[RootManager] NAO : public/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /PUBLIC/readme.txt
+[RootManager] NAO : /PUBLIC/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : //public/readme.txt
+[RootManager] NAO : //public/readme.txt
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/x..y
+[RootManager] NAO : /public/x..y
+[Shell] resposta: acesso negado pelo Root Manager
+[Shell] pedido  : /public/nao_existe.txt
+[RootManager] SIM : /public/nao_existe.txt
+[Shell] resposta: 
+[Shell] pedido  : /public/sub
+[RootManager] SIM : /public/sub
+[Shell] resposta: 
+[user] shell ok
+[BOOT-PROC] retorno Ring 3: pid 15 'shell' raw=0x0
+[RootManager] encerrando
+[BOOT-PROC] retorno Ring 3: pid 14 'root_manager' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 328 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [127, 3]; esperas pela trava global 44; acordes 127; preempcoes 49 (pela interface 0); syscalls sem trava 39871 (rapidas 39686 + leves 185); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 2; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 14 'root_manager' terminou: Exited(0)
+[PROC] pid 15 'shell' terminou: Exited(0)
+[TEST] ipc: Root Manager e Shell (Ring 3) trocam mensagens e terminam com sucesso: OK
+[TEST] ipc: nenhum frame vazou apos o grupo: OK
+[TEST] ipc: endpoints removidos ao encerrar os processos: OK
+[TEST] ipc: descritores do Root Manager fechados na saida: OK
+[TEST] ipc: segredo em /system continua intacto: OK
+[BOOT-PROC] entrando Ring 3: pid 16 'nocaps' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 16 'nocaps' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 16 'nocaps' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0xffffffffffffffff
+[user] nocaps ok
+[BOOT-PROC] retorno Ring 3: pid 16 'nocaps' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 339 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [131, 3]; esperas pela trava global 46; acordes 129; preempcoes 49 (pela interface 0); syscalls sem trava 39875 (rapidas 39687 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 2; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 16 'nocaps' terminou: Exited(0)
+[TEST] ipc: processo sem capabilities => EACCES em arquivos e IPC, console e getpid ok: OK
+[BOOT-PROC] entrando Ring 3: pid 17 'waiter' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 17 'waiter' raw=0xffffffffffffffff
+[SCHED] Deadlock: 'waiter' espera mensagem que nunca chegara -> encerrado
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 342 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [132, 3]; esperas pela trava global 46; acordes 130; preempcoes 49 (pela interface 0); syscalls sem trava 39875 (rapidas 39687 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 2; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 17 'waiter' terminou: Faulted(254)
+[TEST] ipc: recv sem remetente => deadlock detectado e processo encerrado (sem travar): OK
+[BOOT-PROC] entrando Ring 3: pid 19 'latency' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 18 'spinner' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 19 'latency' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 19 'latency' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 18 'spinner' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 18 'spinner' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0xfffffffffffffffa
+[BOOT-PROC] retorno Ring 3: pid 19 'latency' raw=0x6
+[BOOT-PROC] retorno Ring 3: pid 18 'spinner' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 436 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [150, 22]; esperas pela trava global 65; acordes 155; preempcoes 64 (pela interface 0); syscalls sem trava 2227815 (rapidas 2227627 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 6; relogio PIT (disparos 0, maior atraso 0 ms)
+[SCHED] C3.131: pior sono de 5 ms da interface com um processo de fundo girando: 6 ms
+[TEST] sched: a interface acorda na hora mesmo com processo de fundo girando (pior sono de 5 ms <= 12 ms): OK
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffffd
+[THREAD] pid 20 criou a thread 21 (entrada 1)
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 20 'threads' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0xfffffffffffffff9
+[BOOT-PROC] retorno Ring 3: pid 20 'threads' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 450 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [154, 24]; esperas pela trava global 73; acordes 161; preempcoes 64 (pela interface 0); syscalls sem trava 2227816 (rapidas 2227628 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 8; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 20 'threads' terminou: Exited(0)
+[TEST] thread: cria, roda junto, divide a memoria, sai com codigo e thread_join recolhe (7*7 = 49): OK
+[BOOT-PROC] entrando Ring 3: pid 22 'thr_fault' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 22 'thr_fault' raw=0xfffffffffffffffd
+[THREAD] pid 22 criou a thread 23 (entrada 1)
+[BOOT-PROC] entrando Ring 3: pid 22 'thr_fault' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 22 'thr_fault' (CPU 1)
+[FAULT] Ring 3: vetor 14 (#PF page fault) rip=0x8000400ec2 err=0x6 cr2=0x0 [nao-presente escrita usuario] modelo: SegmentationViolation -> processo encerrado
+[BOOT-PROC] retorno Ring 3: pid 22 'thr_fault' raw=0xfffffffffffffc0a
+[BOOT-PROC] retorno Ring 3: pid 22 'thr_fault' raw=0xfffffffffffffb1d
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 455 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [156, 25]; esperas pela trava global 77; acordes 164; preempcoes 64 (pela interface 0); syscalls sem trava 2227816 (rapidas 2227628 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 9; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 22 'thr_fault' terminou: Faulted(14)
+[TEST] thread: falta numa thread derruba o processo inteiro (#PF): OK
+[BOOT-PROC] entrando Ring 3: pid 24 'thr_orphan' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 24 'thr_orphan' raw=0xfffffffffffffffd
+[THREAD] pid 24 criou a thread 25 (entrada 1)
+[BOOT-PROC] entrando Ring 3: pid 24 'thr_orphan' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 24 'thr_orphan' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 24 'thr_orphan' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 24 'thr_orphan' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 24 'thr_orphan' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 24 'thr_orphan' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 24 'thr_orphan' raw=0x5
+[BOOT-PROC] retorno Ring 3: pid 24 'thr_orphan' raw=0xfffffffffffffb1d
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 465 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [159, 27]; esperas pela trava global 80; acordes 169; preempcoes 65 (pela interface 0); syscalls sem trava 2227816 (rapidas 2227628 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 10; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 24 'thr_orphan' terminou: Exited(5)
+[TEST] thread: a principal sai com uma thread girando => o processo termina com o codigo da principal: OK
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffd
+[THREAD] pid 26 criou a thread 27 (entrada 1)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffd
+[THREAD] pid 26 criou a thread 28 (entrada 2)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffd
+[THREAD] pid 26 criou a thread 29 (entrada 3)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 30 (entrada 4)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[THREAD] pid 26 criou a thread 31 (entrada 5)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 32 (entrada 6)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[THREAD] pid 26 criou a thread 33 (entrada 7)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 34 (entrada 8)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 35 (entrada 9)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 36 (entrada 10)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 37 (entrada 11)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 38 (entrada 12)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 39 (entrada 13)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 40 (entrada 14)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 41 (entrada 15)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 42 (entrada 16)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 43 (entrada 17)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 44 (entrada 18)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 45 (entrada 19)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 46 (entrada 20)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 47 (entrada 21)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 48 (entrada 22)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 49 (entrada 23)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 50 (entrada 24)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 51 (entrada 25)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 52 (entrada 26)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 53 (entrada 27)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 54 (entrada 28)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 55 (entrada 29)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[THREAD] pid 26 criou a thread 56 (entrada 30)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[THREAD] pid 26 criou a thread 57 (entrada 31)
+[BOOT-PROC] entrando Ring 3: pid 26 'thr_many' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 26 'thr_many' raw=0x1f
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 593 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [191, 59]; esperas pela trava global 143; acordes 191; preempcoes 65 (pela interface 0); syscalls sem trava 2227816 (rapidas 2227628 + leves 188); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 41; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 26 'thr_many' terminou: Exited(31)
+[TEST] thread: tabela cheia => EAGAIN (31 threads alem da principal) e todas param na saida: OK
+[TEST] thread: nenhum frame vazou e a tabela do escalonador voltou vazia: OK
+[TEST] travas finas: console e IPC dos processos atendidos sem a trava global: OK
+[BOOT-PROC] entrando Ring 3: pid 58 'pong' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 59 'ping' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 59 'ping' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 59 'ping' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 58 'pong' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 58 'pong' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 58 'pong' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 58 'pong' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 59 'ping' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 59 'ping' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 58 'pong' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 59 'ping' raw=0xffffffffffffffff
+[SCHED] Limite de 10000 trocas de contexto sem progresso excedido -> 2 entradas encerradas (interface e Root Manager ficam)
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30593 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6033, 4217]; esperas pela trava global 10167; acordes 13286; preempcoes 65 (pela interface 0); syscalls sem trava 2248181 (rapidas 2227628 + leves 20553); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1170; relogio PIT (disparos 0, maior atraso 0 ms)
+[TEST] ipc: ping-pong infinito => teto de trocas de contexto encerra o grupo: OK
+[TEST] ipc: run_group rejeita endpoint duplicado, id >= 32, entrada fora do blob e grupo vazio: OK
+[TEST] arvore: prepara /public/readme.txt: OK
+[BOOT-PROC] entrando Ring 3: pid 60 'tree_root' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 60 'tree_root' raw=0xfffffffffffffffd
+[BOOT-PROC] entrando Ring 3: pid 60 'tree_root' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 60 'tree_root' raw=0xfffffffffffffffd
+[BOOT-PROC] entrando Ring 3: pid 60 'tree_root' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 60 'tree_root' raw=0xfffffffffffffffd
+[TREE] pid 60 criou pid 61 'tree_mid' (caps 0x13, endpoint 3, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 61 'tree_mid' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 61 'tree_mid' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 61 'tree_mid' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 61 'tree_mid' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 61 'tree_mid' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 61 'tree_mid' raw=0xffffffffffffffff
+[TREE] pid 61 criou pid 62 'tree_leaf' (caps 0x3, endpoint 4, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 62 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 62 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 62 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 62 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 62 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 62 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 60 revogou caps 0x1 de pid 61 e descendentes (2 afetados)
+[user] arvore ok: delegacao, revogacao em cascata e orfaos
+[BOOT-PROC] retorno Ring 3: pid 60 'tree_root' raw=0x0
+[TREE] 'tree_mid' (pid 61) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 62) encerrado: o pai terminou
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30662 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6054, 4223]; esperas pela trava global 10179; acordes 13306; preempcoes 65 (pela interface 0); syscalls sem trava 2248204 (rapidas 2227634 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1175; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 60 'tree_root' terminou: Exited(0)
+[PROC] pid 61 'tree_mid' terminou: Faulted(252)
+[PROC] pid 62 'tree_leaf' terminou: Faulted(252)
+[TEST] arvore: raiz delega a um filho e a um neto, recusa escalada/destino/profundidade e revoga em cascata: OK
+[TEST] arvore: ao sair, a raiz leva consigo o filho e o neto (orfaos): OK
+[TEST] arvore: nenhum frame vazou: OK
+[TEST] arvore: endpoints dos filhos removidos: OK
+[TEST] arvore: descritores fechados: OK
+[BOOT-PROC] entrando Ring 3: pid 63 'tree_bomb' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 63 'tree_bomb' raw=0xfffffffffffffffd
+[TREE] pid 63 criou pid 64 'tree_bomb' (caps 0x12, endpoint 5, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 64 'tree_bomb' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 63 'tree_bomb' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 64 'tree_bomb' raw=0xfffffffffffffffd
+[TREE] pid 64 criou pid 65 'tree_bomb' (caps 0x12, endpoint 6, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 64 'tree_bomb' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 63 'tree_bomb' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 65 'tree_bomb' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 64 'tree_bomb' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 65 'tree_bomb' raw=0xfffffffffffffffd
+[TREE] pid 65 criou pid 66 'tree_bomb' (caps 0x12, endpoint 7, profundidade 3)
+[BOOT-PROC] entrando Ring 3: pid 66 'tree_bomb' (CPU 1)
+[BOOT-PROC] entrando Ring 3: pid 65 'tree_bomb' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 66 'tree_bomb' raw=0xfffffffffffffffd
+[TREE] pid 66 criou pid 67 'tree_bomb' (caps 0x12, endpoint 8, profundidade 4)
+[BOOT-PROC] entrando Ring 3: pid 67 'tree_bomb' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 65 'tree_bomb' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 66 'tree_bomb' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 67 'tree_bomb' raw=0xfffffffffffffffd
+[BOOT-PROC] entrando Ring 3: pid 67 'tree_bomb' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 66 'tree_bomb' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 67 'tree_bomb' raw=0x0
+[SCHED] Deadlock: 'tree_bomb' espera mensagem que nunca chegara -> encerrado
+[SCHED] Deadlock: 'tree_bomb' espera mensagem que nunca chegara -> encerrado
+[SCHED] Deadlock: 'tree_bomb' espera mensagem que nunca chegara -> encerrado
+[SCHED] Deadlock: 'tree_bomb' espera mensagem que nunca chegara -> encerrado
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30686 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6059, 4228]; esperas pela trava global 10191; acordes 13309; preempcoes 65 (pela interface 0); syscalls sem trava 2248204 (rapidas 2227634 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1178; relogio PIT (disparos 0, maior atraso 0 ms)
+[TEST] arvore: profundidade limitada a 5 niveis (1 sai pelo limite, 4 em deadlock): OK
+[TEST] arvore: nenhum frame vazou apos a cadeia: OK
+[BOOT-PROC] entrando Ring 3: pid 68 'tree_flat' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 68 'tree_flat' raw=0xfffffffffffffffd
+[TREE] pid 68 criou pid 69 'tree_leaf' (caps 0x2, endpoint 9, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 69 'tree_leaf' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 68 'tree_flat' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 69 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 68 'tree_flat' raw=0xfffffffffffffffd
+[TREE] pid 68 criou pid 70 'tree_leaf' (caps 0x2, endpoint 10, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 70 'tree_leaf' (CPU 1)
+[BOOT-PROC] entrando Ring 3: pid 68 'tree_flat' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 70 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 68 'tree_flat' raw=0xfffffffffffffffd
+[TREE] pid 68 criou pid 71 'tree_leaf' (caps 0x2, endpoint 11, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 71 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 71 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 68 criou pid 72 'tree_leaf' (caps 0x2, endpoint 12, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 72 'tree_leaf' (CPU 1)
+[TREE] pid 68 criou pid 73 'tree_leaf' (caps 0x2, endpoint 13, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 73 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 72 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 73 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 68 criou pid 74 'tree_leaf' (caps 0x2, endpoint 14, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 74 'tree_leaf' (CPU 1)
+[TREE] pid 68 criou pid 75 'tree_leaf' (caps 0x2, endpoint 15, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 75 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 74 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 75 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 68 criou pid 76 'tree_leaf' (caps 0x2, endpoint 16, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 76 'tree_leaf' (CPU 1)
+[TREE] pid 68 criou pid 77 'tree_leaf' (caps 0x2, endpoint 17, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 77 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 76 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 77 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 68 criou pid 78 'tree_leaf' (caps 0x2, endpoint 18, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 78 'tree_leaf' (CPU 1)
+[TREE] pid 68 criou pid 79 'tree_leaf' (caps 0x2, endpoint 19, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 79 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 78 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 79 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 68 criou pid 80 'tree_leaf' (caps 0x2, endpoint 20, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 80 'tree_leaf' (CPU 1)
+[TREE] pid 68 criou pid 81 'tree_leaf' (caps 0x2, endpoint 21, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 81 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 80 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 81 'tree_leaf' raw=0xffffffffffffffff
+[TREE] pid 68 criou pid 82 'tree_leaf' (caps 0x2, endpoint 22, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 82 'tree_leaf' (CPU 1)
+[TREE] pid 68 criou pid 83 'tree_leaf' (caps 0x2, endpoint 23, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 83 'tree_leaf' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 82 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 83 'tree_leaf' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 68 'tree_flat' raw=0x0
+[TREE] 'tree_leaf' (pid 69) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 70) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 71) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 72) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 73) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 74) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 75) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 76) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 77) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 78) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 79) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 80) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 81) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 82) encerrado: o pai terminou
+[TREE] 'tree_leaf' (pid 83) encerrado: o pai terminou
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30765 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6075, 4244]; esperas pela trava global 10226; acordes 13321; preempcoes 65 (pela interface 0); syscalls sem trava 2248204 (rapidas 2227634 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1193; relogio PIT (disparos 0, maior atraso 0 ms)
+[TEST] arvore: limite de processos do grupo => EAGAIN e filhos orfaos encerrados: OK
+[TEST] arvore: nenhum frame vazou apos a largura: OK
+[DISK] driver vivo: true | leituras 1 | escritas 0 | setores 0
+[DISK] C22: 5 idas ao driver levaram 5 setores (1.0 por ida; antes 1)
+[TEST] disco: com NextFS na raiz o driver ATA (Ring 3) esta vivo; o kernel nao tem ATA proprio: OK
+[BOOT-PROC] entrando Ring 3: pid 84 'io_probe' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 84 'io_probe' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30767 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6076, 4244]; esperas pela trava global 10228; acordes 13323; preempcoes 65 (pela interface 0); syscalls sem trava 2248205 (rapidas 2227635 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1193; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 84 'io_probe' terminou: Exited(0)
+[TEST] disco: sem CAP_IO nenhuma porta (nem a do ATA) nem drv_wait: OK
+[BOOT-PROC] entrando Ring 3: pid 85 'io_probe' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 85 'io_probe' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30769 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6077, 4244]; esperas pela trava global 10229; acordes 13325; preempcoes 65 (pela interface 0); syscalls sem trava 2248206 (rapidas 2227636 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1193; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 85 'io_probe' terminou: Exited(0)
+[TEST] disco: com CAP_IO so as portas do ATA (teclado, 8042, PIC e largura 4 negados) e drv_wait so do driver: OK
+[TEST] disco: o driver continua vivo depois das sondas: OK
+[BOOT-PROC] entrando Ring 3: pid 86 'pci_probe' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 86 'pci_probe' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30771 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6078, 4244]; esperas pela trava global 10231; acordes 13327; preempcoes 65 (pela interface 0); syscalls sem trava 2248207 (rapidas 2227637 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1193; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 86 'pci_probe' terminou: Exited(0)
+[TEST] pci: sem CAP_PCI tudo negado (lista, configuracao e mmio_map): OK
+[PCI] VGA do QEMU em 00:01.0
+[BOOT-PROC] entrando Ring 3: pid 87 'pci_probe' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 87 'pci_probe' raw=0x0
+[MODELO] escalonador Priority fatia 20 ms (relogio 1000 Hz): threads prontas 0 rodando 0 bloqueadas 0 dormindo 0 terminadas 0; fila de prontos da CPU 0: 0; ciclo de vida: 30773 transicoes, 0 fora do modelo; tabela de processos: 0 processo(s), pids unicos
+[SMP] ate aqui: entradas em Ring 3 por processador [6079, 4244]; esperas pela trava global 10232; acordes 13329; preempcoes 65 (pela interface 0); syscalls sem trava 2248208 (rapidas 2227638 + leves 20570); travas finas: esperas serial 0 frames 0 entrada 0; migracoes entre filas 1193; relogio PIT (disparos 0, maior atraso 0 ms)
+[PROC] pid 87 'pci_probe' terminou: Exited(0)
+[TEST] pci: com CAP_PCI so a lista (BAR0=framebuffer negada), BAR2 mapeada sem cache e lida do Ring 3: OK
+[STACK] pico de uso: pilha de boot 107096 de 262144 bytes; pilha de syscall 0 de 32768 bytes
+[TEST] stack: pico da pilha de boot abaixo de 75% (longe da guarda): OK
+[TEST] stack: pico da pilha de syscall abaixo de 75% (longe da guarda): OK
+[TEST] mm: nenhum frame vazou em todos os processos: OK
+[FER] SELFTEST COMPLETE: 76/76
+[H1] BEGIN version=1 tsc_unit=cycles single_core=true
+[H1] metric=ipc_broker_pingpong_2way status=OK unit=cycles/op samples=256 median=996 p95=2338 max=357492
+[H1] metric=scheduler_pick_policy_only status=OK unit=cycles/op samples=512 median=1266 p95=1310 max=800754
+[H1] metric=syscall_dispatch status=OK unit=cycles/call samples=12263 avg=6022 min=688 max=1724544 scope=rust_dispatch_only
+[H1] metric=irq0_interval status=OK unit=cycles/interval samples=2023 avg=2781714 min=50538 max=731730720 scope=tick_interval_not_delivery_latency
+[H1] metric=kernel_frame_pool status=OK unit=pages capacity=226879 free=214417 allocated=12462 largest_free_run=214416 fragmentation_permille=1
+[H1] metric=syscall_roundtrip status=NOT_MEASURED note=requires_ring3_tsc_wrapper
+[H1] metric=context_switch status=NOT_MEASURED note=scheduler_is_cooperative_no_preemptive_pair_benchmark
+[H1] metric=interrupt_delivery_latency status=NOT_MEASURED note=requires_independent_reference_clock_or_apic_measurement
+[H1] END report_schema=key_value_v1
+[FER] TODOS OS TESTES PASSARAM
+[BOOTFX] kernel pronto (ultima etapa 96%); o quadro fica para a interface animar
+[GUI] imagem valida: 5637 paginas carregadas (teto 24576), heap pedido 131072 paginas; frames livres 214417
+[GUI] modulo 'gui' 23035913 bytes; tela 1024x768; mouse PS/2: ok
+[NET] modulo 'net' 3110545 bytes
+[MEDIA] modulo 'media' 2383517 bytes (FerMedia Engine)
+[WEB] modulo 'web' 3153009 bytes (navegador em processo proprio)
+[FILES] modulo 'files' 2638081 bytes (Arquivos em processo proprio)
+[WIFIDIAG] modulo 'wifidiag' 1881389 bytes (diagnosticos do Wi-Fi em processo proprio)
+[APPS] modulo 'photos' 2573481 bytes (app em processo proprio)
+[APPS] modulo 'vids' 4581793 bytes (app em processo proprio)
+[APPS] modulo 'acpi' 527253 bytes (app em processo proprio)
+[APPS] modulo 'usb' 464909 bytes (app em processo proprio)
+[APPS] modulo 'audio' 1572001 bytes (app em processo proprio)
+[APPS] modulo 'input' 169404 bytes (app em processo proprio)
+[BOOT-GUI] iniciando grupo do Root Manager; proximo passo: entrada Ring 3
+[BOOT-PROC] entrando Ring 3: pid 88 'root_manager' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 88 'root_manager' raw=0xfffffffffffffffd
+[TREE] pid 88 criou pid 89 'fer' (caps 0xfbf, endpoint 24, profundidade 1)
+[BOOT-PROC] entrando Ring 3: pid 88 'root_manager' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[RootManager] lancou o Fer por spawn e delegou IPC|FB|INPUT|POWER + SPAWN|PCI|DMA (para o net-svc)
+[RootManager] pronto em Ring 3; politica: somente /public/
+[BOOT-PROC] retorno Ring 3: pid 88 'root_manager' raw=0xffffffffffffffff
+[fer] tela 1024x768 pitch 4096 cores R@16 G@8 B@0
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xffffffffffffffff
+[fer] boot: o kernel deixou o 1o quadro da animacao na tela; a interface continua dele
+[THREAD] pid 89 criou a thread 90 (entrada 2)
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 0)
+[fer] boot: animacao iniciada (Orbit)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[fer] resolucao: tela 1024x768, interna 1024x768 (1024 × 768 na tela de 1024 × 768 (1:1, sem escalonar)), heap 511 MiB
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[prefs] armazenamento: raiz=ram NAO persiste (Modo live (mídia de instalação): nada fica gravado; instale o FerOS para guardar as configurações)
+[fer] interface na prioridade 15 (B_DISPLAY)
+[THREAD] pid 89 criou a thread 91 (entrada 3)
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 0)
+[THREAD] pid 89 criou a thread 92 (entrada 4)
+[fer] nucleos: 2 auxiliar(es) de quadro pedidas, 2 criadas (threads do kernel)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffffe
+[LAT] vfs: 'fer' pid 89 syscall 9 esperou 17 ms na fila, rodou 0 ms (a fila ficou 17 ms parada 46 vezes: thread irma do dono da cabeca rodando)
+[apps] 0 pacote(s) .fer encontrado(s) em /apps
+[fer] wi-fi guardado: desligado
+[fer] musica: 15 faixas na biblioteca (o som toca pelo driver HDA se ele iniciar)
+[TREE] pid 89 criou pid 93 'input-svc' (caps 0x83, endpoint 25, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 93 'input-svc' (CPU 1)
+[fer] input-svc lancado (pid 93, endpoint 25): toque e sensor de rotacao fora da interface
+[BOOT-PROC] retorno Ring 3: pid 93 'input-svc' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 93 'input-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 93 'input-svc' raw=0xfffffffffffffffa
+[BOOT-PROC] entrando Ring 3: pid 93 'input-svc' (CPU 0)
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[BOOT-PROC] retorno Ring 3: pid 93 'input-svc' raw=0xffffffffffffffff
+[toque] nenhum controlador I2C do chipset encontrado
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[video] Fer 0.25.0 — diagnostico do video (Intel HD 615 8086:591E; leitura; so escreve o PWM da luz de fundo se video.cfg tiver brilho=1)
+[video] resultado: GPU 8086:591E nao encontrada (errno 19); este aparelho/QEMU nao tem a HD 615
+[input-svc] toque e sensor de rotacao em processo proprio (C22)
+[input-svc] toque na prioridade 100 (acima da interface)
+[input-svc] no processador 0x2 (o dos drivers)
+[instalador] atualizacao automatica: ligada (a cada 360 min); servidores: http://192.0.2.2:8090/feros/stable/ http://10.0.2.2:8090/feros/stable/
+[instalador] build 20261209.2320
+[arquivos] em processo proprio (modulo files ou /apps/files-app.fer)
+[imagens] em processo proprio
+[videos] em processo proprio
+[navegador] em processo proprio (modulo web ou /apps/web-app.fer)
+[fer] porta de acordar pelo toque criada (gui-acorda)
+[fer] pasta /imagens: criada
+[fer] pasta /videos: criada
+[fer] pasta /documentos: criada
+[fer] pasta /musicas: criada
+[fer] relogio (RTC) 04:38
+[fer] boot: interface pronta em 151 ms; esperando a animacao terminar
+[fer] boot: Dive em 2619 ms (29%)
+[fer] boot: Fusion em 3615 ms (40%)
+[fer] boot: Pulses em 4062 ms (40%)
+[fer] boot: Hold em 6716 ms (100%)
+[fer] boot: Fade em 7095 ms (100%)
+[fer] boot: Done em 7642 ms (100%)
+[fer] boot: animacao terminou (421 quadros em 7642 ms)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffff9
+[video] escrita no framebuffer (16 MiB por teste) | 32 bits (um pixel por vez): 3 ms = 5333 MiB/s | 128 bits (16 bytes por vez): 1 ms = 16000 MiB/s | veredito: write-combining efetivo | 
+[instalador] boot: live=true slot=None teste=false raiz=ram (abas Instalar e Atualizar)
+[THREAD] pid 89 criou a thread 94 (entrada 2)
+[fer] estado: tela Lock, app None
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 89 'fer' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xffffffffffffffff
+[BOOT-PROC] retorno Ring 3: pid 89 'fer' raw=0xfffffffffffffff9
+[fer] primeiro quadro em 55 ms (desde o inicio 7718 ms); heap 9581 KiB (pico 10243 KiB)
+[audio] Fer 0.25.0 — diagnostico do audio (Intel HD Audio; ESTAGIO 1, SOMENTE LEITURA: nada e escrito no controlador)
+[audio] [1] ler o controlador (somente leitura) — FEITO
+[audio] [2] liberar DMA/bus-master para o controlador no kernel — FEITO (9D71/QEMU)
+[audio] [3] resetar o controlador, iniciar o link e enumerar o codec (CORB/RIRB) — FEITO (nao testado no aparelho)
+[audio] [4] caminho de saida do codec e fluxo com BDL, audio cíclico por DMA — FEITO (nao testado no aparelho)
+[audio] [5] no Surface Go 1: confirmar se o audio e HDA puro ou DSP SST — o diagnostico /downloads/som.txt mostra
+[audio] [6] mixer/volume do sistema ligado ao app Musica — FEITO (volume por software)
+[audio] resultado: nenhum controlador HDA conhecido (9D71/9D70/2668/293E) encontrado; no Surface Go o audio pode ser um DSP SST de outro ID
+[fer] boot tardio: etapa 0 (diagnosticos ACPI/Wi-Fi/audio) em 6 ms; 7724 ms desde o inicio
+[TREE] pid 89 criou pid 95 'acpi-svc' (caps 0x83, endpoint 26, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 95 'acpi-svc' (CPU 1)
+[fer] acpi-svc lancado (pid 95, endpoint 26): bateria e botoes fora da interface
+[acpi-svc] bateria e botoes em processo proprio (interface no endpoint 24)
+[TREE] pid 89 criou pid 96 'audio-svc' (caps 0x183, endpoint 27, profundidade 2)
+[BOOT-PROC] retorno Ring 3: pid 95 'acpi-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 96 'audio-svc' (CPU 1)
+[fer] audio-svc lancado (pid 96, endpoint 27): som fora da interface
+[fer] som: audio-svc lancado (pid 96)
+[BOOT-PROC] retorno Ring 3: pid 96 'audio-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 95 'acpi-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 95 'acpi-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 95 'acpi-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 95 'acpi-svc' raw=0xfffffffffffffffa
+[TREE] pid 89 criou pid 97 'wifi-diag' (caps 0x183, endpoint 28, profundidade 2)
+[wifi-diag] diagnostico 0 no PID 97 (endpoint 28)
+[BOOT-PROC] entrando Ring 3: pid 97 'wifi-diag' (CPU 0)
+[BOOT-PROC] entrando Ring 3: pid 96 'audio-svc' (CPU 1)
+[wifi-diag] diagnostico 0 (processo proprio)
+[BOOT-PROC] retorno Ring 3: pid 96 'audio-svc' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 96 'audio-svc' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 97 'wifi-diag' raw=0xffffffffffffffff
+[toque] nenhum controlador I2C do chipset encontrado
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[toque] nova procura do painel: nenhum controlador I2C do chipset encontrado
+[toque] tentativa 1 em 88 ms: ainda sem toque
+[BOOT-PROC] retorno Ring 3: pid 96 'audio-svc' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 97 'wifi-diag' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 97 'wifi-diag' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 97 'wifi-diag' (CPU 0)
+[wifi] Fer 0.24.0 — diagnostico do Wi-Fi (Marvell 88W8897 11AB:2B38; ESTAGIO 1, SOMENTE LEITURA: nada e escrito no chip)
+[wifi] dispositivos PCI visiveis (barras 0..7): bus:dev.fn vendor:device classe
+[wifi]   00:00.0 8086:29c0 classe 0600
+[wifi]   00:01.0 1234:1111 classe 0300
+[wifi]   00:02.0 8086:10d3 classe 0200
+[wifi]   00:03.0 1b36:0010 classe 0108
+[wifi]   00:04.0 1b36:000d classe 0c03
+[wifi]   00:1f.0 8086:2918 classe 0601
+[wifi]   00:1f.2 8086:2922 classe 0106
+[wifi]   00:1f.3 8086:2930 classe 0c05
+[wifi] 8 dispositivos; algum da Marvell (11AB): NAO
+[wifi] [1] ler o chip (somente leitura) — FEITO (este diagnóstico)
+[wifi] [2] arquivo de firmware mrvl/pcie8897_uapsta.bin — NÃO ENCONTRADO; copie-o para /downloads (a Marvell não permite redistribuí-lo)
+[wifi] [3] liberar DMA/bus-master para o 88W8897 no kernel (hoje dma:false) — A FAZER
+[wifi] [4] baixar o firmware e iniciar as filas de descritores (comando, resposta, eventos, TX, RX) — A FAZER
+[wifi] [5] comandos do firmware: ligar o rádio, varrer redes (scan), associar — A FAZER
+[wifi] [6] WPA2-PSK (PBKDF2 + 4-way handshake + AES-CCMP) e pilha IP sobre o Wi-Fi — A FAZER
+[wifi] resultado: chip 11AB:2B38 nao encontrado (errno 19); 8 dispositivos PCI visiveis, Marvell: nenhuma
+[BOOT-PROC] retorno Ring 3: pid 97 'wifi-diag' raw=0xffffffffffffffff
+[acpi] Fer 0.26.0 — diagnostico ACPI (so leitura)
+[acpi] 8 tabelas: RSDT FACP DSDT APIC HPET MCFG DMAR WAET + 0 SSDT; DSDT 8507 bytes
+[acpi] FADT rev 3 perfil 0 SCI 9 PM1a_EVT 0x600 PM1a_CNT 0x604 GPE0 0x620
+[acpi] flags 0x84a5: botao de energia FIXO · sleep-button por metodo · HW reduzido nao
+[acpi] PNP0C0C: nao achado
+[acpi] PNP0C0E: nao achado
+[acpi] INT33D3: nao achado
+[acpi] MSHW0040: nao achado
+[acpi] MSHW0028: nao achado
+[acpi] INT344B: nao achado
+[acpi] INT3452: nao achado
+[acpi] INT34BB: nao achado
+[acpi] INT3453: nao achado
+[wifi-diag] diagnostico 0 terminou em 23 ms
+[BOOT-PROC] retorno Ring 3: pid 97 'wifi-diag' raw=0x0
+[instalador] discos: nvme0n1=TooSmall; midia 20261209.2320
+[wifi-diag] diagnostico 0 terminou (25 ms)
+[aml] AML: 271 nos, 1 tabelas, 0 erros de carga
+[aml] _GPE: _E01 _E02 _HID
+[aml] memoria ACPI real: 0 leituras ok; fora das regioes (paginas): fed00000
+[aml] acessos a regioes (sandbox, 10 no total; esp end larg r/w valor):
+[aml]  2 1f00000060 8 R 0
+[aml]  2 1f00000061 8 R 0
+[aml]  2 1f00000062 8 R 0
+[aml]  2 1f00000063 8 R 0
+[aml]  2 1f00000068 8 R 0
+[aml]  2 1f00000069 8 R 0
+[aml]  2 1f0000006a 8 R 0
+[aml]  2 1f0000006b 8 R 0
+[aml]  0 fed00000 32 R 0
+[aml]  0 fed00004 32 R 0
+[aml] 37 dispositivos: caminho HID sta
+[aml] PCI0 PNP0A08 -
+[aml] DRAC PNP0C01 -
+[aml] LNKA PNP0C0F b
+[aml] LNKB PNP0C0F b
+[aml] LNKC PNP0C0F b
+[aml] LNKD PNP0C0F b
+[aml] LNKE PNP0C0F b
+[aml] LNKF PNP0C0F b
+[aml] LNKG PNP0C0F b
+[aml] LNKH PNP0C0F b
+[aml] GSIA PNP0C0F -
+[aml] GSIB PNP0C0F -
+[aml] GSIC PNP0C0F -
+[aml] GSID PNP0C0F -
+[aml] GSIE PNP0C0F -
+[aml] GSIF PNP0C0F -
+[aml] GSIG PNP0C0F -
+[aml] GSIH PNP0C0F -
+[aml] HPET PNP0103 0
+[aml] PCI0.PRES PNP0A06 -
+[aml] CPUS ACPI0010 -
+[aml] PCI0.GPE0 PNP0A06 b
+[aml] PCI0.PHPR PNP0A06 b
+[aml] PCI0.FWCF QEMU0002 b
+[aml] PCI0.S00 - -
+[aml] PCI0.S08 - -
+[aml] PCI0.S10 - -
+[aml] PCI0.S18 - -
+[aml] PCI0.S20 - -
+[aml] PCI0.SF8 - -
+[aml] PCI0.SF8.KBD PNP0303 f
+[aml] PCI0.SF8.MOU PNP0F13 f
+[aml] PCI0.SF8.LPT1 PNP0400 f
+[aml] PCI0.SF8.COM1 PNP0501 f
+[aml] PCI0.SF8.RTC PNP0B00 -
+[aml] PCI0.SFA - -
+[aml] PCI0.SFB - -
+[acpi-svc] diagnostico ACPI gravado em /downloads em 59 ms
+[bateria] ligando o driver ACPI
+[fer] mapa de memoria do boot: 9 entrada(s), relatorio /downloads/mapa-memoria-boot.txt
+[fer] boot tardio: etapa 1 (relatorios do mapa de memoria) em 4 ms; 7788 ms desde o inicio
+[TREE] pid 89 criou pid 98 'usb-svc' (caps 0x183, endpoint 29, profundidade 2)
+[BOOT-PROC] entrando Ring 3: pid 98 'usb-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 98 'usb-svc' raw=0xfffffffffffffffe
+[fer] usb-svc lancado (pid 98, endpoint 29): driver USB fora da interface
+[BOOT-PROC] entrando Ring 3: pid 98 'usb-svc' (CPU 0)
+[BOOT-PROC] retorno Ring 3: pid 98 'usb-svc' raw=0xfffffffffffffffe
+[BOOT-PROC] entrando Ring 3: pid 98 'usb-svc' (CPU 0)
+[usb-svc] driver USB em processo proprio (C22)
+[BOOT-PROC] retorno Ring 3: pid 98 'usb-svc' raw=0xfffffffffffffffe
+[audio-svc] som em processo proprio (C22): som: nenhum controlador HD Audio (9D71/2668/293E) encontrado; no Surface Go 1 o audio pode estar so no DSP SST 9D70 (67 ms)
+[audio-svc] saida de audio na prioridade 120 (tempo real)
+[audio-svc] no processador 0x2 (o dos drivers)
+[TREE] pid 89 criou pid 99 'net-svc' (caps 0x183, endpoint 30, profundidade 2)
+[fer] net-svc lancado (pid 99, endpoint 30)
+[fer] boot tardio: etapa 2 (net-svc) em 1 ms; 7816 ms desde o inicio
+[fer] audio-svc: som: nenhum controlador HD Audio (9D71/2668/293E) encontrado; no
+[IOMMU] 00:04.0 isolado: dominio 2 do pid 98 (0 paginas de DMA visiveis)
+[BOOT-PROC] entrando Ring 3: pid 99 'net-svc' (CPU 1)
+[IOMMU] 00:04.0 enxerga +256 paginas de DMA do pid 98 em 0x8ab1000 (total 256)
+[net] iniciando (caps 0x183); HTTPS: disponivel (RDRAND + relogio)
+[net] sem placa de rede (Nenhuma placa de rede encontrada)
+[BOOT-PROC] retorno Ring 3: pid 99 'net-svc' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 99 'net-svc' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 99 'net-svc' raw=0xffffffffffffffff
+[BOOT-PROC] entrando Ring 3: pid 99 'net-svc' (CPU 1)
+[BOOT-PROC] retorno Ring 3: pid 99 'net-svc' raw=0xffffffffffffffff
+[wifi] sem QCA6174
+[bateria] AML: 271 nos, 0 erros de carga
+[bateria] _PIC ok
+[bateria] _SB._INI nao existe
+[bateria] sem EC (PNP0C09)
+[bateria] sem bateria ACPI
+[bateria] sem adaptador ACPI0003/_PSR: tomada deduzida do _BST
+[acpi-svc] bateria: sem bateria ACPI
+[botoes] ligando o motor ACPI
+[botoes] motor: 271 nos AML, 0 erros de carga; PM1 600/4 GPE0 620/16
+[botoes] _PIC(1) ok
+[botoes] abrindo o EC
+[botoes] sem EC (PNP0C09)
+[botoes] lendo _AEI
+[botoes] sem controlador GPIO INT344B
+[botoes] PM1_STS=0001 GPE0_STS=0000000000000000
+[botoes] PM1_EN=0000 PM1_CNT=0000 (SCI_EN=0) GPE0_EN=0000000000000000
+[botoes] lendo GPIO (comunidades F E C)
+[botoes] GPIO: 480 pinos lidos (bases 400 400 400)
+[acpi-svc] bateria: sem bateria ACPI
+[botoes] modo ACPI LIGAR: SMI_CMD=02 escrito -> SCI_EN=1
+[botoes] volume chega por: sem pinos de volume pelo GPIO (modo ACPI mantido pelo botao de energia; crie /downloads/sem-acpi.txt para o volume pelo teclado do firmware)
+[acpi-svc] botoes: Ligado (GPIO: 480 pinos lidos (bases 400 400 400)). Aperte os botões; o log está em /downloads/botoes-1.txt e botoes-2.txt
+[acpi-svc] botoes: Ligado (GPIO: 480 pinos lidos (bases 400 400 400)). Aper
+[usb-svc] usb: USB: xHCI 1.00, 8 portas; 0 dispositivo(s), 0 de armazenamento (130 ms)
+[fer] usb: USB: xHCI 1.00, 8 portas; 0 dispositivo(s), 0 de armazename (usb-svc pid 98, 140 ms)
+[usb] dispositivo 0627:0001 (slot 1)
+[fer] pendrives: []
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[toque] nova procura do painel: nenhum controlador I2C do chipset encontrado
+[toque] tentativa 2 em 64 ms: ainda sem toque
+[prefs] gravado: brilho 100% volume 60%
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[toque] nova procura do painel: nenhum controlador I2C do chipset encontrado
+[toque] tentativa 3 em 63 ms: ainda sem toque
+[toque] Fer 0.26.0 — diagnostico do toque (Surface Go 1: painel ELAN por I2C-HID; sem ACPI, entao varre o barramento)
+[toque] I2C0: 8086:9D60 nao encontrado (errno 19)
+[toque] I2C1: 8086:9D61 nao encontrado (errno 19)
+[toque] I2C2: 8086:9D62 nao encontrado (errno 19)
+[toque] I2C3: 8086:9D63 nao encontrado (errno 19)
+[toque] I2C4: 8086:9D64 nao encontrado (errno 19)
+[toque] I2C5: 8086:9D65 nao encontrado (errno 19)
+[toque] resultado: nenhum controlador I2C do chipset encontrado
+[toque] PCI: dispositivos presentes (bdf vendor:device classe):
+[toque] PCI: 00:00.0 8086:29c0 c0600; 00:01.0 1234:1111 c0300; 00:02.0 8086:10d3 c0200; 00:03.0 1b36:0010 c0108;
+[toque] PCI: 00:04.0 1b36:000d c0c03; 00:1f.0 8086:2918 c0601; 00:1f.2 8086:2922 c0106; 00:1f.3 8086:2930 c0c05;
+[toque] nova procura do painel: nenhum controlador I2C do chipset encontrado
+[toque] tentativa 4 em 66 ms: ainda sem toque

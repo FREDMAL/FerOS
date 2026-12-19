@@ -7,6 +7,9 @@ use super::*;
 #[unsafe(no_mangle)]
 pub extern "C" fn exception_dispatch(f: &mut TrapFrame) -> *mut TrapFrame {
     let v = f.vector as usize;
+    // C27.4: NMI (a LINT1 do processador de boot fica em NMI, como no Linux). No aparelho ela pode vir do chipset sem
+    // ser um defeito do kernel: conta e segue. So atomicos: pode chegar antes do SWAPGS da entrada de syscall.
+    if v == 2 { NMIS.fetch_add(1, Ordering::Relaxed); return f as *mut TrapFrame; }
     // C3.129: o PIT (vetor 32) so chega no BSP e e o relogio do sistema; os APs tem o timer da APIC local (VEC_TIMER).
     if v == WATCHDOG_VECTOR as usize || v == crate::sched::smp::VEC_TIMER as usize {
         let tickless = crate::arch::x86_64::smp_hw::tickless();
@@ -28,7 +31,8 @@ pub extern "C" fn exception_dispatch(f: &mut TrapFrame) -> *mut TrapFrame {
             }
             if GROUP_ACTIVE.load(Ordering::Relaxed) && now_ms() >= NEXT_WAKE_MS.load(Ordering::Acquire) {
                 NEXT_WAKE_MS.store(u64::MAX, Ordering::Release);
-                crate::arch::x86_64::smp_hw::wake_for_timer();
+                // C22.9: acorda um processador em que o dorminhoco pode rodar (o som só roda no dos drivers)
+                crate::arch::x86_64::smp_hw::wake_for_mask(NEXT_WAKE_CPUS.load(Ordering::Acquire));
             }
         }
         let me = arch::cpu();
@@ -125,6 +129,7 @@ pub extern "C" fn exception_dispatch(f: &mut TrapFrame) -> *mut TrapFrame {
     }
     if v == crate::sched::smp::VEC_SPURIOUS as usize { return f as *mut TrapFrame; } // espuria: sem EOI
     if v == crate::sched::smp::VEC_HALT as usize { arch::halt_forever(); }
+    if v > WATCHDOG_VECTOR as usize { stray(v); return f as *mut TrapFrame; }
     // Falta de verdade: vinda do Ring 3 mata o processo (precisa da trava); no kernel, panico.
     BKL.acquire(arch::cpu());
     let name = arch::EXCEPTION_NAMES.get(v).copied().unwrap_or("?");
@@ -151,5 +156,20 @@ pub extern "C" fn exception_dispatch(f: &mut TrapFrame) -> *mut TrapFrame {
     kprintln!("  rip={:#x} cs={:#x} rflags={:#x} rsp={:#x}", f.rip, f.cs, f.rflags, f.rsp);
     kprintln!("  rax={:#x} rbx={:#x} rcx={:#x} rdx={:#x}", f.rax, f.rbx, f.rcx, f.rdx);
     if v == 14 { kprintln!("  cr2={:#x}", unsafe { arch::read_cr2() }); }
+    crate::platform::tela::fatal("EXCECAO NO KERNEL");
     arch::halt_forever()
+}
+
+/// C27.4: NMIs e interrupcoes sem dono recebidas (diagnostico).
+pub(super) static NMIS: AtomicU64 = AtomicU64::new(0);
+pub(super) static STRAYS: AtomicU64 = AtomicU64::new(0);
+pub(super) static STRAY_LAST: AtomicU32 = AtomicU32::new(0);
+
+/// C27.4: interrupcao num vetor sem dono: uma espuria do PIC (0x27/0x2F) ou uma que o firmware deixou ligada. Da o fim
+/// de interrupcao certo a quem a entregou (senao ela bloqueia as de prioridade menor) e segue. Antes: panico calado.
+fn stray(v: usize) {
+    STRAYS.fetch_add(1, Ordering::Relaxed);
+    STRAY_LAST.store(v as u32, Ordering::Relaxed);
+    if crate::arch::x86_64::smp_hw::in_service(v as u32) { crate::arch::x86_64::smp_hw::eoi(); return; }
+    if (0x20..0x30).contains(&v) { unsafe { arch::pic_eoi_if_in_service(v as u8 - 0x20); } }
 }

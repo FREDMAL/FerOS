@@ -29,7 +29,8 @@ checks = {
     "controlled descendant termination syscall exists": "SYS_TERMINATE: u64 = 59" in syscall and "TreeReq::Terminate" in kernel,
     "kernel permits termination only by strict ancestor": "tree::is_ancestor(&nodes, caller, pid)" in kernel and "process_die(g, target, RunResult::Exited(code))" in kernel,
     "nxrt exposes dynamic image and terminate ABI": "SYS_SPAWN_IMAGE: u64 = 58" in abi and "SYS_TERMINATE: u64 = 59" in abi and "pub fn spawn_image" in sys and "pub fn terminate" in sys,
-    "AppManager exposes IPC send to a running app endpoint": "pub fn send_to(&self, pid: u32, kind: u16, payload: &[u8])" in app and "sys::send(process.endpoint" in app,
+    # C27: os eventos da interface vão pela VOLTA do app (rodovia::avisar)
+    "AppManager exposes IPC send to a running app endpoint": "pub fn send_to(&self, pid: u32, kind: u16, payload: &[u8])" in app and "rodovia::avisar(process.endpoint" in app,
     "VFS creates the default apps directory": 'for dir in ["/data", "/tmp", "/apps"]' in kernel,
 }
 failed = [name for name, ok in checks.items() if not ok]

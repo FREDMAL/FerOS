@@ -1,0 +1,30 @@
+python3 tools/qemu/test-persist.py
+  ok   disco instalado com GPT (2 particoes)
+  ok   boot.cfg do slot A lido da EFI
+  ok   teste de persistencia ligado no boot.cfg (fer.test.persist=1)
+  ok   configuracao antiga gravada em /downloads (formato C22.7)
+== boot 0
+  ok   o shell contou o que voltou do disco: [persist] boot 0: papel=9 foto=- brilho=100 volume=60 apagar=1
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   configuracoes migradas para /config: [fer] configuracoes: 1 movidas de /downloads para /config, 0 sobras apagadas, 0 falharam
+  ok   a configuracao antiga (nucleos.cfg, auxiliares=1) foi lida de /config: [fer] nucleos: 1 auxiliar
+  ok   mudou papel de parede, brilho, volume e apagar a tela
+  ok   brilho e volume gravados depois de parar de mudar
+  ok   reiniciou pelo SYS_POWER
+  ok   o cache do disco foi descarregado antes de reiniciar: [prefs] discos descarregados antes de reiniciar em 146 ms: 0=ok
+== boot 1
+  ok   o shell contou o que voltou do disco: [persist] boot 1: papel=3 foto=- brilho=42 volume=27 apagar=9
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   tudo voltou depois de reiniciar: papel 3 (3) brilho 42 (42) volume 27 (27) apagar 9 (9)
+  ok   trocou para uma foto: [persist] mudou: foto=640x400/7cdc19c5 brilho=77
+  ok   a foto foi gravada no disco (wallpaper.qoi)
+  ok   reiniciou pelo SYS_POWER
+  ok   o cache do disco foi descarregado antes de reiniciar: [prefs] discos descarregados antes de reiniciar em 356 ms: 0=ok
+== boot 2
+  ok   o shell contou o que voltou do disco: [persist] boot 2: papel=10 foto=640x400/7cdc19c5 brilho=77 volume=27 apagar=9
+  ok   raiz no disco: [prefs] armazenamento: raiz=nextfs-gpt PERSISTE
+  ok   a mesma foto voltou depois de reiniciar: 640x400/7cdc19c5 (esperado 640x400/7cdc19c5)
+  ok   brilho 77 (77), volume 27 (27), apagar 9 (9)
+  ok   teste terminou
+
+RESULTADO: TUDO OK

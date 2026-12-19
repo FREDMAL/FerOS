@@ -31,6 +31,8 @@ pub const AS_DESKTOP_DETACH: i32 = 0x4153_0014;
 pub const AS_DESKTOP_UNFOCUS: i32 = 0x4153_0015;
 pub const AS_INPUT_POINTER: i32 = 0x4153_0016;
 pub const AS_INPUT_KEY: i32 = 0x4153_0017;
+/// C22.8: dano por retângulo (antes só faixa de linhas).
+pub const AS_DESKTOP_DAMAGE_RECT: i32 = 0x4153_0018;
 /// Interno: a thread da janela pinta a parte dela deste quadro.
 pub const AS_SW_DRAW: i32 = 0x4153_0020;
 pub const AS_SW_QUIT: i32 = 0x4153_0021;
@@ -53,6 +55,8 @@ pub enum ToServer {
     /// `fb_off`: bytes a partir do início da abertura mapeada (`FB_BASE`) onde começa a imagem que o painel mostra.
     DesktopAttach { reply: i32, area: i32, w: u16, h: u16, stride: u16, fb_off: u32, fb_pitch: u16, red: u8, green: u8, blue: u8, bright: u16 },
     DesktopDamage { y0: u16, y1: u16 },
+    /// C22.8: o retângulo `x0..x1` x `y0..y1` da camada mudou (o servidor copia só ele).
+    DesktopDamageRect { x0: u16, y0: u16, x1: u16, y1: u16 },
     /// Retângulo do vídeo que a GUI escreve direto na tela (`w == 0`: nenhum).
     DesktopOverlay { r: Rect },
     DesktopFormat { red: u8, green: u8, blue: u8, bright: u16 },
@@ -110,6 +114,7 @@ impl ToServer {
             ToServer::DesktopAttach { reply, area, w: ww, h, stride, fb_off, fb_pitch, red, green, blue, bright } => {
                 w.i32(*reply).i32(*area).u16(*ww).u16(*h).u16(*stride).u32(*fb_off).u16(*fb_pitch).u8(*red).u8(*green).u8(*blue).u16(*bright); AS_DESKTOP_ATTACH }
             ToServer::DesktopDamage { y0, y1 } => { w.u16(*y0).u16(*y1); AS_DESKTOP_DAMAGE }
+            ToServer::DesktopDamageRect { x0, y0, x1, y1 } => { w.u16(*x0).u16(*y0).u16(*x1).u16(*y1); AS_DESKTOP_DAMAGE_RECT }
             ToServer::DesktopOverlay { r } => { w.i16(r.x as i16).i16(r.y as i16).i16(r.w as i16).i16(r.h as i16); AS_DESKTOP_OVERLAY }
             ToServer::DesktopFormat { red, green, blue, bright } => { w.u8(*red).u8(*green).u8(*blue).u16(*bright); AS_DESKTOP_FORMAT }
             ToServer::DesktopDetach => AS_DESKTOP_DETACH,
@@ -130,6 +135,7 @@ impl ToServer {
             AS_CLOSE_WINDOW => ToServer::CloseWindow { win: r.u32()? },
             AS_DESKTOP_ATTACH => ToServer::DesktopAttach { reply: r.i32()?, area: r.i32()?, w: r.u16()?, h: r.u16()?, stride: r.u16()?, fb_off: r.u32()?, fb_pitch: r.u16()?, red: r.u8()?, green: r.u8()?, blue: r.u8()?, bright: r.u16()? },
             AS_DESKTOP_DAMAGE => ToServer::DesktopDamage { y0: r.u16()?, y1: r.u16()? },
+            AS_DESKTOP_DAMAGE_RECT => ToServer::DesktopDamageRect { x0: r.u16()?, y0: r.u16()?, x1: r.u16()?, y1: r.u16()? },
             AS_DESKTOP_OVERLAY => ToServer::DesktopOverlay { r: Rect::new(r.i16()? as i32, r.i16()? as i32, r.i16()? as i32, r.i16()? as i32) },
             AS_DESKTOP_FORMAT => ToServer::DesktopFormat { red: r.u8()?, green: r.u8()?, blue: r.u8()?, bright: r.u16()? },
             AS_DESKTOP_DETACH => ToServer::DesktopDetach,
@@ -203,6 +209,7 @@ mod tests {
             ToServer::CloseWindow { win: 3 },
             ToServer::DesktopAttach { reply: 4, area: 5, w: 1800, h: 1200, stride: 1800, fb_off: 0x40_0000, fb_pitch: 1856, red: 16, green: 8, blue: 0, bright: 200 },
             ToServer::DesktopDamage { y0: 10, y1: 900 },
+            ToServer::DesktopDamageRect { x0: 5, y0: 10, x1: 300, y1: 40 },
             ToServer::DesktopOverlay { r: Rect::new(0, 94, 1800, 1012) },
             ToServer::DesktopFormat { red: 0, green: 8, blue: 16, bright: 256 },
             ToServer::DesktopDetach, ToServer::DesktopUnfocus,

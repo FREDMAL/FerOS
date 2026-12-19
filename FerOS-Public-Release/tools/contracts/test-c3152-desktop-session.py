@@ -13,7 +13,7 @@ checks = {
     'restore remains behind lock': 'self.win.resume_after_unlock = active' in win,
     'unlock restores pane even without foreground app': 'let Some(id) = self.win.resume_after_unlock.take() else { self.dirty = true; return };' in win,
     'lock preserves saved foreground': 'self.win.resume_after_unlock.and_then' in win,
-    'persistent file path': '/downloads/desktop-session.cfg' in gui,
+    'persistent file path': 'fer_rt::paths::DESKTOP_SESSION' in gui,
     'startup read is bounded': 'read_file(DESKTOP_SESSION_FILE, 4096)' in gui,
     'truncated snapshots rejected': 'if !truncated' in gui,
     'periodic save only on change': 'snapshot != last_session_snapshot' in gui,

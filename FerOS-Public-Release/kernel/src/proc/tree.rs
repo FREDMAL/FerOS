@@ -6,11 +6,12 @@
 //! * A profundidade da árvore e o nº de processos são limitados.
 //!
 //! O kernel (`kernel.rs`) só executa o que estas funções decidem; os testes de host cobrem as regras.
-use crate::syscall::{CAP_DMA, CAP_FB, CAP_FS, CAP_INPUT, CAP_IO, CAP_IPC, CAP_PCI, CAP_POWER, CAP_SPAWN, CAP_BOOTMAP, CAP_APP_SURFACE, CAP_BLOCK};
+use crate::syscall::{CAP_DMA, CAP_FB, CAP_FS, CAP_INPUT, CAP_IO, CAP_IPC, CAP_PCI, CAP_POWER, CAP_SPAWN, CAP_BOOTMAP, CAP_APP_SURFACE, CAP_BLOCK, CAP_SANDBOX};
 
 /// Todas as capabilities conhecidas.
 // C17: CAP_BLOCK (bit 11) entra na mascara: o Root Manager a delega a interface (Instalador)
-pub const CAP_MASK: u32 = CAP_FS | CAP_IPC | CAP_FB | CAP_INPUT | CAP_SPAWN | CAP_POWER | CAP_IO | CAP_PCI | CAP_DMA | CAP_BOOTMAP | CAP_APP_SURFACE | CAP_BLOCK;
+// C22.8: CAP_SANDBOX (bit 13) também (sem ela na máscara o navegador em sandbox não nascia: EINVAL)
+pub const CAP_MASK: u32 = CAP_FS | CAP_IPC | CAP_FB | CAP_INPUT | CAP_SPAWN | CAP_POWER | CAP_IO | CAP_PCI | CAP_DMA | CAP_BOOTMAP | CAP_APP_SURFACE | CAP_BLOCK | CAP_SANDBOX;
 /// Profundidade máxima (a raiz do grupo tem profundidade 0).
 pub const MAX_DEPTH: u8 = 4;
 /// Bit 0 da máscara de destinos de `spawn`: "o filho pode enviar ao próprio pai".
@@ -106,6 +107,14 @@ mod tests {
         assert_eq!(check_spawn(&gui, app, 1 << 2), Err(EPERM), "o endpoint 2 não é da interface");
         assert_eq!(check_spawn(&gui, app, TO_PARENT), Ok(1 << 3), "o filho fala com o endpoint de verdade da interface");
         assert_eq!(check_spawn(&gui, app, TO_PARENT | (1 << 4)), Ok((1 << 3) | (1 << 4)), "navegador: a interface e a rede");
+    }
+    /// C22.8: o navegador em sandbox nasce com IPC + superfície + sandbox (a interface tem o bit para delegar).
+    #[test]
+    fn c228_navegador_em_sandbox_nasce() {
+        let gui = node(5, 1, 2, CAP_FS | CAP_IPC | CAP_SPAWN | CAP_FB | CAP_APP_SURFACE | CAP_SANDBOX, (1 << 1) | (1 << 4), 3);
+        assert_eq!(check_spawn(&gui, CAP_IPC | CAP_APP_SURFACE | CAP_SANDBOX, TO_PARENT | (1 << 4)), Ok((1 << 3) | (1 << 4)));
+        let old = node(5, 1, 2, CAP_FS | CAP_IPC | CAP_SPAWN | CAP_APP_SURFACE, 1 << 4, 3);
+        assert_eq!(check_spawn(&old, CAP_IPC | CAP_SANDBOX, TO_PARENT), Err(EPERM), "sem o bit no pai: não delega");
     }
     const ALL3: u32 = CAP_FS | CAP_IPC | CAP_SPAWN;
 

@@ -6,6 +6,7 @@ use crate::rt::*;
 use crate::value::Value;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// Teto de código de uma página (todos os scripts somados) e de um script externo.
@@ -45,6 +46,9 @@ pub struct Page {
     js_bytes: usize,
     /// Mensagens novas do console (o navegador grava num registro).
     pub log_from: usize,
+    /// C31: `<script type="module">` (rodam depois dos clássicos, em ordem, antes do `DOMContentLoaded`).
+    modules: Vec<u32>,
+    modules_started: bool,
 }
 
 fn is_js(ty: Option<&str>) -> bool {
@@ -62,6 +66,10 @@ impl Page {
         rt.host.tz_offset_min = tz_offset_min;
         rt.host.viewport = viewport;
         rt.budget = LOAD_STEPS;
+        // o documento em branco do motor sai: entra o da página
+        rt.dom.nodes.truncate(1);
+        rt.dom.nodes[0].children.clear();
+        rt.node_objs.truncate(1);
         rt.dom.parse_document(html);
         // atributos on… do HTML viram ouvintes
         let mut handlers = Vec::new();
@@ -71,9 +79,11 @@ impl Page {
             }
         }
         for (n, ev, code) in handlers { dom::compile_handler(&mut rt, n, &ev, &code); }
-        let scripts = rt.dom.descendants(DOC).into_iter().filter(|n| rt.dom.tag(*n) == "script" && is_js(rt.dom.attr(*n, "type"))).collect();
+        // C31: com módulos funcionando, `<script nomodule>` (a versão antiga para navegadores sem módulos) não roda
+        let scripts = rt.dom.descendants(DOC).into_iter().filter(|n| rt.dom.tag(*n) == "script" && is_js(rt.dom.attr(*n, "type")) && rt.dom.attr(*n, "nomodule").is_none()).collect();
+        let modules = rt.dom.descendants(DOC).into_iter().filter(|n| rt.dom.tag(*n) == "script" && rt.dom.attr(*n, "type").is_some_and(|t| t.trim().eq_ignore_ascii_case("module"))).collect();
         rt.dom.dirty = false;
-        Page { rt, scripts, next: 0, waiting: false, loaded: false, js_bytes: 0, log_from: 0 }
+        Page { rt, scripts, next: 0, waiting: false, loaded: false, js_bytes: 0, log_from: 0, modules, modules_started: false }
     }
 
     /// Roda os scripts até precisar de um externo (ou até o fim).
@@ -101,20 +111,56 @@ impl Page {
             self.next += 1;
             ran = true;
         }
-        if !self.loaded {
-            self.loaded = true;
-            self.rt.dom.dirty = true;
-            let budget = self.rt.budget;
-            self.rt.phase(0, EVENT_MS);
-            self.rt.budget = budget;
-            dom::dispatch(&mut self.rt, DOC, "DOMContentLoaded", None);
-            dom::dispatch(&mut self.rt, DOC, "load", None);
-            if let Some(b) = self.rt.dom.body() {
-                // onload do <body>
-                let _ = b;
-            }
+        // C31: os módulos baixam pela rede da página (como um fetch) e rodam em ordem; a carga só termina com eles
+        if !self.modules.is_empty() {
+            if !self.modules_started { self.modules_started = true; self.start_modules(); self.rt.run_jobs(); }
+            if !self.rt.host.modules_done { return Step::Done; }
         }
+        self.finish_load();
         Step::Done
+    }
+
+    /// `DOMContentLoaded` e `load` (uma vez).
+    fn finish_load(&mut self) {
+        if self.loaded { return; }
+        self.loaded = true;
+        self.rt.dom.dirty = true;
+        let budget = self.rt.budget;
+        self.rt.phase(0, EVENT_MS);
+        self.rt.budget = budget;
+        dom::dispatch(&mut self.rt, DOC, "DOMContentLoaded", None);
+        dom::dispatch(&mut self.rt, DOC, "load", None);
+    }
+
+    /// C31: entrega a lista de `<script type="module">` ao carregador (endereço; código, se for embutido).
+    fn start_modules(&mut self) {
+        let mut items = Vec::new();
+        for (i, &n) in self.modules.clone().iter().enumerate() {
+            let pair = match self.rt.dom.attr(n, "src").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                Some(src) => vec![Value::str(&resolve_url(&self.rt.host.url, &src)), Value::Undef],
+                None => {
+                    let code = self.rt.dom.text_content(n);
+                    if self.js_bytes + code.len() > MAX_PAGE_JS { continue; }
+                    self.js_bytes += code.len();
+                    let base = self.rt.host.url.split('#').next().unwrap_or("").to_string();
+                    vec![Value::str(&format!("{base}#module-{i}")), Value::str(&code)]
+                }
+            };
+            if let Ok(a) = self.rt.new_array(pair) { items.push(a); }
+        }
+        let budget = self.rt.budget;
+        self.rt.phase(0, SCRIPT_MS);
+        self.rt.budget = budget;
+        let Ok(list) = self.rt.new_array(items) else { self.rt.host.modules_done = true; return };
+        let g = Value::Obj(self.rt.global);
+        match self.rt.get(&g, "__fer_module_page") {
+            Ok(f) if self.rt.is_callable(&f) => { let _ = self.rt.call_task(&f, Value::Undef, &[list]); }
+            _ => self.rt.host.modules_done = true,
+        }
+    }
+    /// C31: os módulos terminaram depois de uma resposta da rede: fecha a carga.
+    fn modules_settled(&mut self) {
+        if self.modules_started && !self.loaded && self.rt.host.modules_done && self.next >= self.scripts.len() && !self.waiting { self.finish_load(); }
     }
 
     /// Chegou o script externo pedido (`None` = falhou: segue sem ele).
@@ -155,6 +201,8 @@ impl Page {
 
     /// HTML atual para o desenhista.
     pub fn html(&mut self) -> String { let c = self.clickable(); self.rt.dom.dirty = false; self.rt.dom.to_html(&c) }
+    /// A árvore do DOM para o motor de CSS (sem passar por HTML). Não limpa `dirty`: vai junto com [`Page::html`].
+    pub fn tree(&self) -> html5::Tree { let c = self.clickable(); self.rt.dom.to_tree(&c) }
     pub fn dirty(&self) -> bool { self.rt.dom.dirty }
 
     /// Toque num elemento com ouvinte (`fer-js:N`). Devolve para onde navegar, se for o caso (um `<a href>` cujo
@@ -236,6 +284,7 @@ impl Page {
             match self.rt.new_array(v.to_vec()) { Ok(a) => { let _ = crate::builtins::resolve_promise(&mut self.rt, p, a); } Err(_) => return false }
         }
         self.rt.run_jobs();
+        self.modules_settled();
         self.rt.dom.dirty
     }
     /// Pedidos de rede ainda sem resposta.
@@ -251,6 +300,28 @@ impl Page {
         self.rt.dom.dirty
     }
     pub fn next_timer(&self) -> Option<u64> { self.rt.next_timer_due() }
+
+    /// C24 (N2½): a página pediu `requestAnimationFrame` (o navegador precisa de quadros do Compasso).
+    pub fn wants_frame(&self) -> bool { !self.rt.raf.is_empty() }
+    /// Um quadro: roda os `requestAnimationFrame` pedidos até agora com `t_ms` (ms desde a abertura da página, na hora
+    /// em que o quadro aparece). Os pedidos feitos dentro deles ficam para o quadro seguinte, como manda a especificação.
+    /// `true` se o DOM mudou.
+    pub fn frame(&mut self, t_ms: f64) -> bool {
+        if self.rt.raf.is_empty() { return self.rt.dom.dirty; }
+        self.phase(TIMER_STEPS, TIMER_MS);
+        let t_ms = if t_ms.is_finite() { t_ms.max(0.0) } else { 0.0 };
+        // `performance.now()` dentro do quadro não fica atrás do carimbo dele
+        self.rt.now_ms = self.rt.now_ms.max(t_ms as u64);
+        let cbs = core::mem::take(&mut self.rt.raf);
+        self.rt.in_frame = true;
+        for (id, f) in cbs {
+            // cancelado por um anterior do mesmo quadro
+            if self.rt.raf_cancelled(id) { continue; }
+            self.rt.call_task(&f, Value::Undef, &[Value::Num(t_ms)]);
+        }
+        self.rt.raf_cancel_clear();
+        self.rt.dom.dirty
+    }
 
     /// Mensagens novas do console.
     pub fn take_log(&mut self) -> Vec<String> { let v = self.rt.console[self.log_from..].to_vec(); self.log_from = self.rt.console.len(); v }

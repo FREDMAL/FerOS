@@ -19,10 +19,14 @@ use hashbrown::HashMap;
 mod browser;
 mod files;
 mod perf;
+mod somui;
+pub use somui::VOL_BOOST_MAX;
 mod qs;
 mod clock;
 mod music;
 mod settings;
+mod stylekit;
+use stylekit::{ferstyle_toggle, rainbow_line, round_button, style_slider, window_buttons_preview};
 mod text;
 mod photos;
 mod win;
@@ -40,6 +44,9 @@ mod vidsapp;
 mod installer;
 /// C20: Calculadora.
 mod calc;
+/// C25: bateria, modo de energia, dica ao kernel e o testador do Monitor.
+mod energia;
+pub use energia::{BatteryDetail, PowerCfg, EnergySample, SleepEvent, SleepResult, TestView as BatteryTestView};
 pub use installer::{BgProgress, BootInfo, ScanTask, InstallerHost, InstallerUi, NET_ID_BASE as INSTALLER_NET_ID_BASE};
 /// C17: a biblioteca do Instalador (o laço principal monta os discos e a mídia com os mesmos tipos).
 pub use fer_install;
@@ -67,7 +74,7 @@ pub struct DisplayMode {
 #[cfg(test)]
 mod feel;
 pub use qs::PowerAction;
-pub use perf::{PerfData, BootMapRegion, BootMapAudit};
+pub use perf::{PerfData, BootMapRegion, BootMapAudit, extra_lines as perf_extra_lines, advise as perf_advise};
 pub use files::FsEntry;
 pub use browser::{NetInfo, NetRequest};
 pub use settings::SysInfo;
@@ -157,9 +164,11 @@ enum Drag {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExternalAppSurface { pub pid: u32, pub title: String, pub width: usize, pub height: usize, pub pixels: Vec<u32> }
+pub struct ExternalAppSurface { pub pid: u32, pub title: String, pub width: usize, pub height: usize, pub pixels: Vec<u32>, pub fullscreen: bool }
 
 pub const MAX_EXTERNAL_APP_WINDOWS: usize = 4;
+/// C22.9: uma janela saindo que já encolheu abaixo disto não engole mais o toque na home.
+const HOME_TAP_SHRINK: f32 = 0.35;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledApp {
@@ -207,6 +216,8 @@ pub struct Shell {
     max_scroll: f32,
     toast: Option<(String, f32)>,
     sprites: HashMap<(AppId, u32, u32), Sprite>,
+    /// C32: o estilo mudou e os apps separados ainda não sabem.
+    style_changed: bool,
     hit_icons: Vec<(Rect, AppId)>,
     installed_apps: Vec<InstalledApp>,
     /// C17: app Instalador (instalar no modo live, atualizar com slots A/B).
@@ -216,9 +227,29 @@ pub struct Shell {
     pub(super) app_mode: bool,
     pub(super) app_osk: Option<bool>,
     external_app_capture: Option<u32>,
+    /// C30: apps que saíram da tela cheia pela tecla Super (o laço manda o tamanho novo).
+    ext_mode_changes: Vec<u32>,
     app_launch_request: Option<String>,
     hit_search: Option<Rect>,
     dirty: bool,
+    /// C22.9: só estas áreas precisam ser redesenhadas (ex.: o ícone da bateria carregando); `dirty` = tela inteira.
+    /// C22.10: várias áreas (antes um retângulo só: a bateria em cima e a barra do vídeo embaixo viravam a tela inteira).
+    dirty_rects: Vec<Rect>,
+    /// C24: há painel de toque (o "Nunca apagar" vira 10 min; ver `idle_limit`).
+    touch_guard: bool,
+    /// Área do último `render` (pixels; `None` = tela inteira) e quantos quadros parciais/inteiros desde o boot.
+    last_damage: Option<(i32, i32, i32, i32)>,
+    /// C22.10: as passadas do último `render` parcial (retângulos `(x0, y0, x1, y1)` planejados pelo custo).
+    last_rects: Vec<(i32, i32, i32, i32)>,
+    /// C22.10: custo de uma passada de desenho (µs) e por Mpx (µs), aprendidos pelo Compasso (planejam as passadas).
+    damage_costs: (f32, f32),
+    /// C22.10: quanto o relógio das animações (`time`) está à frente do tempo real (s): o quadro é calculado para o
+    /// instante em que aparece; a entrada (rastro do dedo) continua no tempo real.
+    clock_lead: f32,
+    /// C24 (N2½): esta volta produz um quadro do Compasso (o `requestAnimationFrame` das páginas roda só nelas).
+    frame_planned: bool,
+    pub frames_partial: u64,
+    pub frames_full: u64,
     /// Onde o toque atual comecou.
     start: (f32, f32),
     /// Tamanho FISICO da tela (w,h mudam com a rotacao).
@@ -272,6 +303,22 @@ pub struct Shell {
     off_tap: (f32, f32, f32),
     pwr_count: u8,
     battery: Option<BatteryInfo>,
+    /// C25: detalhe da bateria, nomes (modelo, fabricante, química), escolhas de energia, medições do kernel e o testador.
+    battery_detail: Option<energia::BatteryDetail>,
+    battery_names: (String, String, String),
+    power_cfg: energia::PowerCfg,
+    power_changed: bool,
+    energy: Option<energia::EnergySample>,
+    bat_test: energia::BatteryTest,
+    bat_report: Option<String>,
+    bat_saved_at: u32,
+    /// C26: sono profundo, o que de fundo o impede, a hora real (s desde 1970) e o registro dos sonos.
+    deep: energia::DeepSleep,
+    bg_busy: bool,
+    work_since: Option<f32>,
+    low_off_done: bool,
+    unix_now: u64,
+    sleep_log: String,
     blink_drawn: bool,
     charge_drawn: u32,
     alarm_on: bool,
@@ -319,6 +366,8 @@ pub struct Shell {
     modeset_armed: bool,
     /// Volume do sistema (0..1). Sem driver de som ainda: so o valor e a interface existem.
     volume: f32,
+    /// C27.5: som envolvente, volume acima de 100 % e o aviso.
+    som_ui: somui::SomUi,
     /// Sons pedidos pela interface desde a ultima chamada de `take_sounds` (o laco principal toca).
     sfx: Vec<Sound>,
     /// ultimo volume que soou um "tique" ao arrastar a barra (-1 = nenhum)
@@ -329,11 +378,15 @@ pub struct Shell {
 pub const BLANK_OPTS: [(&str, f32); 10] = [("1 minuto", 60.0), ("2 minutos", 120.0), ("3 minutos", 180.0), ("4 minutos", 240.0), ("5 minutos", 300.0),
     ("8 minutos", 480.0), ("10 minutos", 600.0), ("12 minutos", 720.0), ("15 minutos", 900.0), ("Nunca", 0.0)];
 /// Atraso entre a tela apagar e o bloqueio automático: (rótulo, segundos).
+/// C24: com um app na frente ou música tocando, a tela espera pelo menos isto (s) antes de apagar.
+pub const APP_IDLE_S: f32 = 300.0;
+/// C24: com "Nunca" e painel de toque, a tela apaga (e bloqueia) depois disto (s) parada.
+pub const TOUCH_GUARD_S: f32 = 600.0;
 pub const LOCK_DELAY_OPTS: [(&str, f32); 8] = [("Ao desligar a tela", 0.0), ("30 segundos", 30.0), ("1 minuto", 60.0), ("2 minutos", 120.0),
     ("3 minutos", 180.0), ("5 minutos", 300.0), ("30 minutos", 1800.0), ("1 hora", 3600.0)];
 
 /// Ajustes da **tela de bloqueio** (Configurações → Privacidade e segurança). Salvos pelo laço principal em
-/// `/downloads/sleep.cfg` (`LockCfg::to_text`).
+/// `/config/sleep.cfg` (`LockCfg::to_text`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockCfg {
     /// Índice em `BLANK_OPTS`.
@@ -475,6 +528,7 @@ impl Shell {
             fonts: Fonts::new(),
             cv: Canvas::new(w, h),
             wall: if app_mode { Canvas::new(1, 1) } else { wallpaper::render(wall, w, h) },
+
             app_mode,
             app_osk: None,
             wall_src: None,
@@ -502,14 +556,25 @@ impl Shell {
             max_scroll: 0.0,
             toast: None,
             sprites: HashMap::new(),
+            style_changed: false,
             hit_icons: Vec::new(),
             installed_apps: Vec::new(),
             installer: installer::InstallerUi::default(),
             external_app_surfaces: Vec::new(),
             external_app_capture: None,
+            ext_mode_changes: Vec::new(),
             app_launch_request: None,
             hit_search: None,
             dirty: true,
+            dirty_rects: Vec::new(),
+            touch_guard: false,
+            last_damage: None,
+            last_rects: Vec::new(),
+            damage_costs: (1_000.0, 8_000.0),
+            clock_lead: 0.0,
+            frame_planned: true,
+            frames_partial: 0,
+            frames_full: 0,
             start: (0.0, 0.0),
             phys: (w, h),
             disp_cfg: crate::display::DisplayCfg::default(),
@@ -547,6 +612,20 @@ impl Shell {
             off_tap: (-10.0, 0.0, 0.0),
             pwr_count: 0,
             battery: None,
+            battery_detail: None,
+            battery_names: Default::default(),
+            power_cfg: energia::PowerCfg::default(),
+            power_changed: false,
+            energy: None,
+            bat_test: Default::default(),
+            bat_report: None,
+            bat_saved_at: 0,
+            deep: Default::default(),
+            bg_busy: false,
+            work_since: None,
+            low_off_done: false,
+            unix_now: 0,
+            sleep_log: String::new(),
             blink_drawn: true,
             charge_drawn: 0,
             alarm_on: false,
@@ -590,6 +669,7 @@ impl Shell {
             modeset_req: false,
             modeset_armed: false,
             volume: 0.6,
+            som_ui: Default::default(),
             sfx: Vec::new(),
             tick_vol: -1.0,
         };
@@ -605,9 +685,10 @@ impl Shell {
     pub fn set_external_app_surface(&mut self, pid: u32, title: String, width: usize, height: usize, pixels: Vec<u32>) {
         if pid == 0 || width == 0 || height == 0 || width.saturating_mul(height) != pixels.len() { return; }
         if let Some(i) = self.external_app_surfaces.iter().position(|s| s.pid == pid) {
-            self.external_app_surfaces[i] = ExternalAppSurface { pid, title, width, height, pixels };
+            let fullscreen = self.external_app_surfaces[i].fullscreen;
+            self.external_app_surfaces[i] = ExternalAppSurface { pid, title, width, height, pixels, fullscreen };
         } else if self.external_app_surfaces.len() < MAX_EXTERNAL_APP_WINDOWS {
-            self.external_app_surfaces.push(ExternalAppSurface { pid, title, width, height, pixels });
+            self.external_app_surfaces.push(ExternalAppSurface { pid, title, width, height, pixels, fullscreen: false });
         } else { return; }
         self.dirty = true;
     }
@@ -616,7 +697,7 @@ impl Shell {
         let index = match self.external_app_surfaces.iter().position(|s| s.pid == pid) {
             Some(i) => i,
             None if self.external_app_surfaces.len() < MAX_EXTERNAL_APP_WINDOWS => {
-                self.external_app_surfaces.push(ExternalAppSurface { pid, title: String::new(), width, height, pixels: Vec::new() });
+                self.external_app_surfaces.push(ExternalAppSurface { pid, title: String::new(), width, height, pixels: Vec::new(), fullscreen: false });
                 self.external_app_surfaces.len() - 1
             }
             None => return,
@@ -645,9 +726,49 @@ impl Shell {
     }
     pub fn clear_external_app_surface(&mut self) { if !self.external_app_surfaces.is_empty() { self.external_app_surfaces.clear(); self.dirty = true; } self.external_app_capture = None; }
     pub fn has_external_app_surface(&self) -> bool { !self.external_app_surfaces.is_empty() }
+    /// C30: app `.fer` em tela cheia (jogos): cobre a tela inteira, barra de status inclusive, e fica com o toque e as
+    /// teclas. A tecla Windows/Super o devolve para a janela.
+    pub fn set_external_app_fullscreen(&mut self, pid: u32, on: bool) -> bool {
+        let Some(i) = self.external_app_surfaces.iter().position(|s| s.pid == pid) else { return false };
+        self.external_app_surfaces[i].fullscreen = on;
+        if on { let _ = self.activate_external_app_surface(pid); }
+        self.external_app_capture = None;
+        self.dirty = true;
+        true
+    }
+    /// C30: o app da frente está em tela cheia (na tela inicial, sem o bloqueio por cima).
+    pub fn external_app_fullscreen(&self) -> Option<u32> {
+        if self.screen != Screen::Home { return None; }
+        self.external_app_surfaces.last().filter(|s| s.fullscreen).map(|s| s.pid)
+    }
+    fn ext_window_geom(&self, i: usize) -> (f32, f32, f32, f32, f32) {
+        let u = self.u; let ww = self.w as f32 * 0.76; let wh = self.h as f32 * 0.68;
+        let offset = i as f32 * 26.0 * u;
+        let wx = ((self.w as f32 - ww) * 0.5 + offset).min((self.w as f32 - ww - 8.0*u).max(8.0*u));
+        let wy = (self.h as f32 * 0.10 + offset).min((self.h as f32 - wh - 8.0*u).max(8.0*u));
+        (wx, wy, ww, wh, 42.0 * u)
+    }
+    /// C30: o tamanho (pixels) que a superfície do app ocupa agora: a tela inteira em tela cheia, a área da janela
+    /// fora dela. O laço principal manda isso ao app (`KIND_RESIZE`) para ele desenhar 1:1.
+    pub fn external_app_target_size(&self, pid: u32) -> Option<(u16, u16, bool)> {
+        let i = self.external_app_surfaces.iter().position(|s| s.pid == pid)?;
+        if self.external_app_surfaces[i].fullscreen { return Some((self.w.min(2048) as u16, self.h.min(2048) as u16, true)); }
+        let (_, _, ww, wh, bar) = self.ext_window_geom(i);
+        let u = self.u;
+        Some(((ww - 16.0 * u).max(64.0) as u16, (wh - bar - 8.0 * u).max(64.0) as u16, false))
+    }
+    /// C30: apps que saíram da tela cheia pela tecla Super desde a última chamada (o laço avisa cada um).
+    pub fn take_external_mode_changes(&mut self) -> Vec<u32> { core::mem::take(&mut self.ext_mode_changes) }
     pub fn external_app_window_count(&self) -> usize { self.external_app_surfaces.len() }
     /// Resolve a janela superior sob o ponteiro e devolve PID + coordenadas locais.
     pub fn external_app_pointer(&mut self, x: f32, y: f32) -> Option<(u32, u16, u16, u8)> {
+        // C30: em tela cheia o app da frente fica com a tela toda
+        if let Some(pid) = self.external_app_fullscreen() {
+            let s = self.external_app_surfaces.last()?;
+            let lx = (x * s.width as f32 / self.w.max(1) as f32).clamp(0.0, s.width.saturating_sub(1) as f32) as u16;
+            let ly = (y * s.height as f32 / self.h.max(1) as f32).clamp(0.0, s.height.saturating_sub(1) as f32) as u16;
+            return Some((pid, lx, ly, self.down as u8));
+        }
         let u = self.u; let ww = self.w as f32 * 0.76; let wh = self.h as f32 * 0.68;
         let bar = 42.0 * u;
         let captured = self.external_app_capture;
@@ -666,7 +787,7 @@ impl Shell {
         let wx = ((self.w as f32 - ww) * 0.5 + offset).min((self.w as f32 - ww - 8.0*u).max(8.0*u));
         let wy = (self.h as f32 * 0.10 + offset).min((self.h as f32 - wh - 8.0*u).max(8.0*u));
         let s = &self.external_app_surfaces[i];
-        let cw = ww - 16.0 * u; let ch = wh - bar - 16.0 * u;
+        let cw = ww - 16.0 * u; let ch = wh - bar - 8.0 * u; // C30: a mesma área que o desenho usa
         let lx = ((x - wx - 8.0*u) * s.width as f32 / cw).clamp(0.0, s.width.saturating_sub(1) as f32) as u16;
         let ly = ((y - wy - bar) * s.height as f32 / ch).clamp(0.0, s.height.saturating_sub(1) as f32) as u16;
         if self.down { self.external_app_capture = Some(pid); }
@@ -692,7 +813,10 @@ impl Shell {
     /// Medicoes do laco principal para o app Monitor; so redesenha se o Monitor estiver na frente (o resto nao depende disto).
     pub fn set_perf(&mut self, p: PerfData) {
         if self.foreground() == Some(AppId::Tasks) && self.screen == Screen::Home { self.dirty = true; }
+        // C25: o testador vive na interface; a medição nova chega sem ele
+        let bat = core::mem::take(&mut self.perf.bat);
         self.perf = p;
+        self.perf.bat = if self.bat_test.running || bat.elapsed_s > 0 { self.bat_test.view.clone() } else { bat };
     }
     /// Linhas de diagnostico desenhadas no canto da tela de bloqueio (vazio = nada). So redesenha se mudarem.
     pub fn set_debug(&mut self, lines: Vec<String>) { if lines != self.debug { self.debug = lines; self.dirty = true; } }
@@ -703,20 +827,73 @@ impl Shell {
             match self.drag { Some(Drag::Lock { y0 }) => alloc::format!("lock y0={:.0}", y0), Some(_) => "outro".into(), None => "nenhum".into() },
             self.ptr.0, self.ptr.1, self.lock.x, if self.lock_dbg.is_empty() { "sem soltura ainda" } else { &self.lock_dbg })
     }
-    pub fn needs_redraw(&self) -> bool { self.dirty }
+    pub fn needs_redraw(&self) -> bool { self.dirty || !self.dirty_rects.is_empty() }
+    /// C22.9: o próximo `render` redesenha a tela inteira (não só uma área).
+    pub fn needs_full_redraw(&self) -> bool { self.dirty }
+    /// C22.9: pede o redesenho só de `r` (somado ao que já estava pedido).
+    /// C22.10: cada pedido fica com a sua área; o `render` decide pelo custo quais se juntam numa passada.
+    pub fn request_redraw_rect(&mut self, r: Rect) {
+        if r.w <= 0.0 || r.h <= 0.0 { return; }
+        let inside = |a: &Rect| r.x >= a.x && r.y >= a.y && r.x + r.w <= a.x + a.w && r.y + r.h <= a.y + a.h;
+        if self.dirty_rects.iter().any(inside) { return; }
+        self.dirty_rects.push(r);
+        if self.dirty_rects.len() > 16 {
+            let b = self.dirty_rects.iter().fold(r, |a, q| { let (x0, y0) = (a.x.min(q.x), a.y.min(q.y)); Rect::new(x0, y0, (a.x + a.w).max(q.x + q.w) - x0, (a.y + a.h).max(q.y + q.h) - y0) });
+            self.dirty_rects.clear();
+            self.dirty_rects.push(b);
+        }
+    }
+    /// Área que o último `render` mudou (pixels x0, y0, x1, y1; o contorno de todas as passadas); `None` = a tela inteira.
+    pub fn last_damage(&self) -> Option<(i32, i32, i32, i32)> { self.last_damage }
+    /// C22.10: as passadas do último `render` parcial (vazio = tela inteira).
+    pub fn last_damage_rects(&self) -> &[(i32, i32, i32, i32)] { if self.last_damage.is_some() { &self.last_rects } else { &[] } }
+    /// C22.10: custos aprendidos pelo Compasso para planejar as passadas: µs por passada e µs por Mpx.
+    pub fn set_damage_costs(&mut self, passada_us: f32, mpx_us: f32) {
+        if passada_us.is_finite() && mpx_us.is_finite() && passada_us > 0.0 && mpx_us > 0.0 { self.damage_costs = (passada_us, mpx_us); }
+    }
+    /// C22.10: o relógio das animações está `s` segundos à frente do tempo real (o quadro é do instante em que aparece).
+    /// C24 (N2½): o laço avisa, antes do `update`, se esta volta vai desenhar um quadro (com o Compasso, o tempo do
+    /// `update` é então a hora em que o quadro aparece). Sem aviso, toda volta conta como quadro.
+    pub fn set_frame_planned(&mut self, yes: bool) { self.frame_planned = yes; }
+    pub fn set_clock_lead(&mut self, s: f32) { self.clock_lead = if s.is_finite() { s.clamp(0.0, 0.1) } else { 0.0 }; }
+    /// C22.10: o instante (relógio do shell) em que a entrada chega: o tempo real, não o do quadro.
+    fn input_now(&self) -> f32 { self.time - self.clock_lead }
+    /// C22.10: megapixels e passadas do próximo `render` (para o Compasso prever o custo antes de começar).
+    pub fn pending_work(&self) -> (f32, u32) {
+        let full = (self.w * self.h) as f32 / 1e6;
+        if self.dirty || self.dirty_rects.is_empty() { return (full, 1); }
+        let mut plan = Vec::new();
+        crate::compasso::planejar_dano(&self.pixel_rects(), self.damage_costs.0, self.damage_costs.1, &mut plan);
+        let mpx: f32 = plan.iter().map(|r| ((r.2 - r.0) as f32) * ((r.3 - r.1) as f32)).sum::<f32>() / 1e6;
+        (mpx.min(full), plan.len().max(1) as u32)
+    }
+    /// Os pedidos de área em pixels inteiros, cortados pela tela.
+    fn pixel_rects(&self) -> Vec<(i32, i32, i32, i32)> {
+        self.dirty_rects.iter().map(|r| ((r.x.floor() as i32).max(0), (r.y.floor() as i32).max(0), ((r.x + r.w).ceil() as i32).min(self.w as i32), ((r.y + r.h).ceil() as i32).min(self.h as i32)))
+            .filter(|r| r.2 > r.0 && r.3 > r.1).collect()
+    }
+    /// Faixa da barra de status onde ficam bateria e Wi-Fi.
+    pub(crate) fn status_icons_rect(&self) -> Rect { Rect::new(self.w as f32 * 0.5, 0.0, self.w as f32 * 0.5, 32.0 * self.u) }
     /// C3.176: a tela foi pintada por outro processo (o App Server devolveu a tela): o proximo quadro sai inteiro.
     pub fn request_redraw(&mut self) { self.dirty = true; }
     /// `true` quando ha animacao em andamento (o laco principal deve manter ~60 quadros).
     pub fn is_animating(&self) -> bool {
-        !self.lock.settled() || self.scroll_busy() || self.qs_busy() || self.win_busy() || (self.lock.x > 0.2 && self.enter_t < 1.6) || self.toast.is_some() || self.drag.is_some() || self.volume_hud_visible() || self.fs_busy() || self.browser_scrolling()
+        !self.lock.settled() || self.scroll_busy() || self.qs_busy() || self.win_busy() || (self.lock.x > 0.2 && self.enter_t < 1.6) || self.toast.is_some() || self.drag.is_some() || self.volume_hud_visible() || self.fs_busy() || self.browser_scrolling() || self.browser_wants_frames() || self.vids.fs.moving()
     }
     /// A tela de bloqueio tem uma seta que pulsa: pede quadros baixos (~15/s) mesmo parada.
     pub fn is_ambient(&self) -> bool { self.screen == Screen::Lock || self.battery.map_or(false, |b| b.blinking() || b.charging) }
 
     pub fn set_unix_time(&mut self, secs: u64) {
+        self.unix_now = secs;
         let c = calendar::from_unix(secs);
         self.browser.epoch_ms = secs * 1000;
-        if (c.min, c.hour, c.day) != (self.civil.min, self.civil.hour, self.civil.day) { self.dirty = true; }
+        if (c.min, c.hour, c.day) != (self.civil.min, self.civil.hour, self.civil.day) {
+            // C22.9: vídeo tocando no plano com um app cobrindo a tela: a virada do minuto só muda o relógio da barra de
+            // status (o redesenho inteiro, uma vez por minuto, passava da borda do vblank)
+            if c.day == self.civil.day && self.video.playing && self.video.plane.is_some() && self.screen == Screen::Home && self.win_covers_screen() {
+                self.request_redraw_rect(Rect::new(0.0, 0.0, self.w as f32, 32.0 * self.u));
+            } else { self.dirty = true; }
+        }
         self.civil = c;
     }
 
@@ -728,7 +905,14 @@ impl Shell {
     pub(super) fn volume_tick(&mut self, v: f32) {
         if (v - self.tick_vol).abs() >= 0.05 || self.tick_vol < 0.0 { self.tick_vol = v; self.sound(Sound::VolumeTick); }
     }
-    pub fn set_volume(&mut self, v: f32) { let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.6 }; if (v - self.volume).abs() > 1e-4 || (v != self.volume) { self.volume = v; self.dirty = true; } }
+    pub fn set_volume(&mut self, v: f32) {
+        let v = if v.is_finite() { v.clamp(0.0, self.volume_max()) } else { 0.6 };
+        if v == self.volume { return; }
+        let crossed = v > 1.0 && self.volume <= 1.0; // C27.5
+        self.volume = v;
+        self.dirty = true;
+        if crossed { self.vol_crossed(); }
+    }
     pub fn lock_cfg(&self) -> LockCfg { self.lock_cfg }
     pub fn set_lock_cfg(&mut self, c: LockCfg) {
         let c = LockCfg { blank: c.blank.min(BLANK_OPTS.len() - 1), delay: c.delay.min(LOCK_DELAY_OPTS.len() - 1), ..c };
@@ -765,8 +949,21 @@ impl Shell {
     /// Atividade que exige o display permanentemente acordado. Um app em primeiro plano mantém a tela visível;
     /// áudio em reprodução continua protegendo o display mesmo quando o player está minimizado, e vídeo ativo
     /// também inibe o apagamento. Pausar/parar ou minimizar/fechar o app libera novamente o temporizador.
-    fn display_activity_inhibits_idle(&self) -> bool {
-        self.win_app_active() || self.music.playing || self.video.playing
+    /// C24: só o vídeo tocando segura a tela acesa sem prazo (a pessoa está assistindo).
+    fn display_activity_inhibits_idle(&self) -> bool { self.video.playing }
+
+    /// C24: o painel de toque existe (a interface avisa). Com ele, "Nunca apagar" vira 10 min: o painel do Surface às
+    /// vezes fica mudo sem dar erro, e a única saída é a tela apagar/bloquear e a pessoa acordar pelo botão (que
+    /// reabre o painel). Sem painel (teclado e mouse), "Nunca" continua nunca.
+    pub fn set_touch_guard(&mut self, on: bool) { self.touch_guard = on; }
+
+    /// C24: quanto tempo parado até a tela apagar. Antes, qualquer app aberto (ou música tocando) segurava a tela acesa
+    /// PARA SEMPRE: com o painel de toque mudo (defeito do ELAN no Surface), nada apagava nem bloqueava, e o toque só
+    /// voltava se a pessoa apertasse o botão. Agora o app aberto e a música só esticam o prazo para pelo menos 5 min.
+    fn idle_limit(&self) -> Option<f32> {
+        let base = BLANK_OPTS[self.lock_cfg.blank].1;
+        let base = if base > 0.0 { base } else if self.touch_guard { TOUCH_GUARD_S } else { return None };
+        Some(if self.win_app_active() || self.music.playing { base.max(APP_IDLE_S) } else { base })
     }
 
     /// Ociosidade (Configurações → Privacidade e segurança → Tela de bloqueio): apaga a tela depois do atraso escolhido e,
@@ -789,8 +986,7 @@ impl Shell {
             }
             return;
         }
-        let limit = BLANK_OPTS[c.blank].1;
-        if limit <= 0.0 { return; }
+        let Some(limit) = self.idle_limit() else { return };
         // dedo na tela ou arrastando: nao esta ocioso
         if self.down { self.idle = 0.0; return; }
         self.idle += dt;
@@ -802,6 +998,19 @@ impl Shell {
     }
 
     pub fn wallpaper(&self) -> usize { self.wall_idx }
+    /// C32: o estilo do sistema (`theme::FER`, o padrão, ou `theme::FERSTYLE`).
+    pub fn style(&self) -> u8 { crate::theme::get() }
+    /// C32: troca o estilo (paleta, fonte, cantos, ícones e controles): tudo é redesenhado no estilo novo.
+    pub fn set_style(&mut self, s: u8) {
+        let s = if s < crate::theme::COUNT { s } else { crate::theme::FER };
+        let changed = s != crate::theme::get();
+        crate::theme::set(s);
+        self.sprites.clear();
+        self.dirty = true;
+        if changed { self.style_changed = true; }
+    }
+    /// `Some(estilo)` uma vez depois de o estilo mudar (o laço principal avisa os apps separados).
+    pub fn take_style_change(&mut self) -> Option<u8> { if core::mem::take(&mut self.style_changed) { Some(crate::theme::get()) } else { None } }
     pub fn set_wallpaper(&mut self, i: usize) {
         // índice de uma foto embutida antiga (saíram na C3.103) ou inválido: volta ao padrão
         let i = if i < wallpaper::COUNT { i } else { wallpaper::DEFAULT };
@@ -972,7 +1181,9 @@ impl Shell {
                 self.dirty = true;
             }
             1 | 2 => {
-                let v = (self.volume + if kind == 1 { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
+                // C27.5: no teto de 100 %, o botão diz onde liberar mais
+                if kind == 1 && self.volume >= 1.0 && !self.volume_boost() { self.say("Volume no máximo. Para ir até 200%: painel de ajustes rápidos".into()); }
+                let v = self.volume + if kind == 1 { 0.1 } else { -0.1 };
                 self.set_volume(v);
                 self.show_volume_hud();
                 self.sound(Sound::VolumeTick);
@@ -992,7 +1203,7 @@ impl Shell {
         if p < 0.01 { return; }
         let (pw, ph) = (250.0 * u, 46.0 * u);
         let r = Rect::new((w - pw) * 0.5, self.status_h() + 8.0 * u - (1.0 - p) * (ph + 20.0 * u), pw, ph);
-        let vol = self.volume;
+        let (vol, frac, alto) = (self.volume, self.vol_frac(), self.volume > 1.0);
         self.cv.shadow(r, 23.0 * u, 12.0 * u, 4.0 * u, argb((170.0 * p) as u8, 0, 0, 0));
         self.cv.rrect(r, 23.0 * u, Paint::Solid(fade(rgb(0x22, 0x22, 0x2a), p)), 1.0);
         self.cv.rrect_stroke(r, 23.0 * u, 1.0, argb((60.0 * p) as u8, 255, 255, 255));
@@ -1008,9 +1219,9 @@ impl Shell {
         }
         let bar = Rect::new(r.x + 54.0 * u, r.cy() - 3.0 * u, pw - 54.0 * u - 62.0 * u, 6.0 * u);
         self.cv.rrect(bar, 3.0 * u, Paint::Solid(argb((90.0 * p) as u8, 255, 255, 255)), 1.0);
-        if vol > 0.0 { self.cv.rrect(Rect::new(bar.x, bar.y, bar.w * vol, bar.h), 3.0 * u, Paint::Solid(col), 1.0); }
+        if vol > 0.0 { self.cv.rrect(Rect::new(bar.x, bar.y, bar.w * frac, bar.h), 3.0 * u, Paint::Solid(if alto { fade(somui::ALERTA, p) } else { col }), 1.0); }
         let pct = format!("{}", (vol * 100.0).round() as u32);
-        self.cv.text(&mut self.fonts, Weight::Semi, 15.0 * u, &pct, r.x + r.w - 20.0 * u, r.y + 13.0 * u, Align::Right, fade(TEXT, p));
+        self.cv.text(&mut self.fonts, Weight::Semi, 15.0 * u, &pct, r.x + r.w - 20.0 * u, r.y + 13.0 * u, Align::Right, fade(if alto { somui::ALERTA } else { TEXT }, p));
     }
     /// Mostra um aviso (toast) vindo do laco principal.
     pub fn notify(&mut self, msg: String) { self.say(msg); }
@@ -1064,13 +1275,23 @@ impl Shell {
         self.pointer_move(x, y);
     }
 
+    /// C27.5: o dedo subiu perto de onde desceu: é um toque. A folga acompanha o tamanho da tela: 10 pixels fixos, numa
+    /// tela de 1800x1200, são 1 mm, e um dedo anda mais que isso num toque normal (o toque se perdia e parecia que o
+    /// app não respondia).
+    pub(crate) fn is_tap(&self, x: f32, y: f32) -> bool {
+        let s = TAP_SLOP * self.u.max(1.0);
+        (x - self.start.0).abs() < s && (y - self.start.1).abs() < s
+    }
+
     pub fn pointer_move(&mut self, x: f32, y: f32) {
         if self.swallow { self.ptr = (x, y); return; }
+        // C30: app em tela cheia: o toque é só dele (a interface só guarda onde o dedo está)
+        if self.external_app_fullscreen().is_some() && !self.qs_is_open() && !self.power_menu_open() { self.ptr = (x, y); return; }
         let moved = (x - self.ptr.0).abs() + (y - self.ptr.1).abs() > 0.5;
         if moved || self.down { self.wake_check(); }
         self.ptr = (x, y);
         self.dirty = true;
-        if self.down { self.trail.push((self.time, x, y)); if self.trail.len() > 12 { self.trail.remove(0); } }
+        if self.down { let t = self.input_now(); self.trail.push((t, x, y)); if self.trail.len() > 12 { self.trail.remove(0); } }
         match self.drag {
             Some(Drag::Lock { y0 }) => {
                 let p = ((y0 - y) / (self.h as f32 * 0.6)).clamp(0.0, 1.0);
@@ -1159,7 +1380,7 @@ impl Shell {
         self.qs.open0 = self.qs.p.target > 0.5;
         self.start = (x, y);
         self.trail.clear();
-        self.trail.push((self.time, x, y));
+        self.trail.push((self.input_now(), x, y));
         match self.screen {
             Screen::Lock => {
                 // pegar a tela no meio da animação continua dali (sem pular para 0)
@@ -1172,7 +1393,11 @@ impl Shell {
                 if self.win_pointer_down(x, y) { return; }
                 // FOCO: enquanto uma janela ainda esta encolhendo (minimizando/fechando) por cima da home, o toque nao chega nos
                 // icones de fundo (antes um toque durante a animacao abria outro app por engano)
-                if self.win.wins.iter().any(|w| w.t.x > 0.03) { self.swallow = true; return; }
+                // C22.9: engole só enquanto a janela ainda cobre a home (abrindo, ou saindo mas ainda com mais de 35% do
+                // tamanho: o toque ali é o eco do "voltar"). Já encolhida, a home está à vista: a animação termina na hora e
+                // o toque vale (antes era engolido até o fim da animação e era preciso tocar duas vezes no ícone)
+                if self.win.wins.iter().any(|w| w.t.x > 0.03 && (w.t.target > 0.5 || w.t.x > HOME_TAP_SHRINK)) { self.swallow = true; return; }
+                for w in self.win.wins.iter_mut().filter(|w| w.t.x > 0.03 && w.t.target < 0.5) { w.t.snap(0.0); }
                 if (self.win.pane.x - 1.0).abs() > 0.02 || self.win.pane.target != 1.0 {
                     self.win.sw_v = 0.0; // pegar a lista em movimento a para
                     self.drag = Some(Drag::Cards { x0: x, y0: y, moved: false, s0: self.win.sw_scroll, vert: false });
@@ -1192,7 +1417,7 @@ impl Shell {
         self.ptr = (x, y);
         self.down = false;
         self.dirty = true;
-        self.trail.push((self.time, x, y));
+        self.trail.push((self.input_now(), x, y));
         let drag = self.drag.take();
         // da borda de baixo para cima, com as abas laterais abertas e nenhum app: volta para a aba do meio
         if self.screen == Screen::Home && !self.win_app_active() && (self.win.pane.target - 1.0).abs() > 0.01 {
@@ -1246,7 +1471,7 @@ impl Shell {
             }
             (Screen::Home, Some(Drag::Grid { moved: true, .. })) => {
                 // dedo parado antes de soltar => sem arremesso (evita "tranco")
-                let idle = self.trail.iter().rev().nth(1).map_or(0.0, |t| self.time - t.0);
+                let idle = self.trail.iter().rev().nth(1).map_or(0.0, |t| self.input_now() - t.0);
                 let (_, vy) = trail_velocity(&self.trail);
                 let v = if idle > 0.07 { 0.0 } else { -vy };
                 self.scroll_v = v.clamp(-9000.0 * self.u, 9000.0 * self.u);
@@ -1290,6 +1515,11 @@ impl Shell {
     pub fn button_state(&mut self, buttons: u8) {
         let left = buttons & 1 != 0;
         let (x, y) = self.ptr;
+        if self.external_app_fullscreen().is_some() && !self.qs_is_open() && !self.power_menu_open() {
+            if left && !self.down { self.wake_check(); }
+            self.down = left;
+            return;
+        }
         if left && !self.down { self.pointer_down(x, y); }
         if !left && self.down { self.pointer_up(x, y); }
     }
@@ -1298,6 +1528,8 @@ impl Shell {
     pub fn key(&mut self, k: Key) {
         self.dirty = true;
         if self.wake_check() { return; }
+        // C30: app em tela cheia: as teclas são dele
+        if self.external_app_fullscreen().is_some() { return; }
         if self.screen == Screen::Home && self.qs_key(k) { return; }
         if self.screen == Screen::Home && self.foreground() == Some(AppId::Settings) && self.settings_key(k) { return; }
         if self.screen == Screen::Home && self.foreground() == Some(AppId::Installer) && self.installer_key(k) { return; }
@@ -1363,6 +1595,9 @@ impl Shell {
         self.dirty = true;
         if self.wake_check() { return; }
         if self.screen != Screen::Home { return; }
+        // C30: Super num app em tela cheia: ele volta para a janela (e é avisado do tamanho novo)
+        if let Some(pid) = self.external_app_fullscreen() { self.set_external_app_fullscreen(pid, false); self.ext_mode_changes.push(pid); return; }
+        if self.volume_warning_open() { self.vol_warn_answer(false); return; }
         if self.power_menu_open() { self.power_menu_hide(); return; }
         if self.qs_is_open() { self.close_qs(); return; }
         if self.win_app_active() { self.win_minimize(); }
@@ -1379,6 +1614,7 @@ impl Shell {
         self.apps_drawer_target = 0.0;
         self.apps_drawer_wait = 0.0;
         self.idle_tick(dt);
+        self.energy_tick();
         self.osk_follow_window();
         if self.osk_animating() { self.dirty = true; }
         self.web_tick();
@@ -1388,8 +1624,10 @@ impl Shell {
         self.browser_js_update();
         if self.browser_scrolling() { self.browser_fling(dt); }
         self.video_update(dt);
-        if self.battery.map_or(false, |b| b.blinking()) && self.blink_on() != self.blink_drawn { self.dirty = true; }
-        if self.battery.map_or(false, |b| b.charging) && self.charge_step() != self.charge_drawn { self.dirty = true; }
+        self.vids_fs_update(dt); // C28
+        // C22.9: a bateria piscando/carregando muda só o ícone dela: redesenha só aquele canto (antes: a tela inteira 10x/s)
+        if self.battery.map_or(false, |b| b.blinking()) && self.blink_on() != self.blink_drawn { let r = self.status_icons_rect(); self.request_redraw_rect(r); }
+        if self.battery.map_or(false, |b| b.charging) && self.charge_step() != self.charge_drawn { let r = self.status_icons_rect(); self.request_redraw_rect(r); }
         self.music_update(dt);
         if self.lock.update(dt) { self.dirty = true; }
         if self.screen == Screen::Lock && self.lock.x >= 0.999 && self.lock.target >= 0.999 && self.drag.is_none() {
@@ -1405,6 +1643,7 @@ impl Shell {
         if self.qs_update(dt) { self.dirty = true; }
         self.win_update(dt);
         self.files_update(dt);
+        self.vids_sel_update(dt); // C27.5
         if let Some((_, ttl)) = self.toast.as_mut() {
             *ttl -= dt;
             self.dirty = true;
@@ -1455,17 +1694,39 @@ impl Shell {
     }
 
     fn draw_wall(&mut self, dy: i32) {
-        let w = self.w;
-        for y in 0..self.h as i32 {
-            let ty = y + dy;
-            if ty < 0 || ty >= self.h as i32 { continue; }
-            let (s, d) = (y as usize * w, ty as usize * w);
-            self.cv.px[d..d + w].copy_from_slice(&self.wall.px[s..s + w]);
-        }
+        // linha `y` do papel vai para a linha `y + dy` da tela (dentro do clip: redesenho parcial)
+        self.cv.copy_rows_from(&self.wall, -dy);
     }
 
     /// O canvas do último `render` (sem redesenhar).
     pub fn canvas(&self) -> &Canvas { &self.cv }
+    /// C30: o app em tela cheia cobre a tela: 1:1 quando a superfície tem o tamanho da tela (o caso normal, depois do
+    /// `KIND_RESIZE`), senão escala pelo vizinho mais próximo com a tabela de colunas calculada uma vez por quadro.
+    fn draw_external_fullscreen(&mut self) {
+        let Some(s) = self.external_app_surfaces.last() else { return };
+        if s.width == 0 || s.height == 0 || s.pixels.len() < s.width * s.height { return; }
+        let (w, h) = (self.w, self.h);
+        let cl = self.cv.get_clip();
+        let (x0, y0) = (cl.0.max(0) as usize, cl.1.max(0) as usize);
+        let (x1, y1) = ((cl.2.max(0) as usize).min(w), (cl.3.max(0) as usize).min(h));
+        if x0 >= x1 || y0 >= y1 { return; }
+        if s.width == w && s.height == h {
+            for y in y0..y1 {
+                let src = &s.pixels[y * w + x0..y * w + x1];
+                let dst = &mut self.cv.px[y * w + x0..y * w + x1];
+                for (d, p) in dst.iter_mut().zip(src) { *d = 0xFF00_0000 | (p & 0x00FF_FFFF); }
+            }
+            return;
+        }
+        let cols: Vec<usize> = (x0..x1).map(|x| ((x * s.width) / w).min(s.width - 1)).collect();
+        for y in y0..y1 {
+            let sy = ((y * s.height) / h).min(s.height - 1);
+            let row = &s.pixels[sy * s.width..sy * s.width + s.width];
+            let dst = &mut self.cv.px[y * w + x0..y * w + x1];
+            for (d, &sx) in dst.iter_mut().zip(&cols) { *d = 0xFF00_0000 | (row[sx] & 0x00FF_FFFF); }
+        }
+    }
+
     fn draw_external_app_surface(&mut self) {
         let u = self.u; let screen_w = self.w as f32; let screen_h = self.h as f32;
         let ww = screen_w * 0.76; let wh = screen_h * 0.68; let bar = 42.0 * u;
@@ -1481,9 +1742,10 @@ impl Shell {
             self.cv.text(&mut self.fonts, Weight::Semi, 15.0*u, &s.title, wx + 18.0*u, wy + 27.0*u, Align::Left, rgb(245, 247, 250));
             let content = Rect::new(wx + 8.0*u, wy + bar, ww - 16.0*u, wh - bar - 8.0*u);
             self.cv.rrect(content, 7.0*u, Paint::Solid(rgb(8, 10, 14)), 1.0);
-            let x0 = content.x.max(0.0) as usize; let y0 = content.y.max(0.0) as usize;
-            let x1 = (content.x + content.w).min(screen_w).max(0.0) as usize;
-            let y1 = (content.y + content.h).min(screen_h).max(0.0) as usize;
+            let cl = self.cv.get_clip();
+            let x0 = (content.x.max(0.0) as usize).max(cl.0.max(0) as usize); let y0 = (content.y.max(0.0) as usize).max(cl.1.max(0) as usize);
+            let x1 = ((content.x + content.w).min(screen_w).max(0.0) as usize).min(cl.2.max(0) as usize);
+            let y1 = ((content.y + content.h).min(screen_h).max(0.0) as usize).min(cl.3.max(0) as usize);
             if s.width > 0 && s.height > 0 {
                 for y in y0..y1 { let sy = (((y as f32 + 0.5 - content.y) * s.height as f32 / content.h).max(0.0) as usize).min(s.height-1);
                     for x in x0..x1 { let sx = (((x as f32 + 0.5 - content.x) * s.width as f32 / content.w).max(0.0) as usize).min(s.width-1);
@@ -1496,29 +1758,64 @@ impl Shell {
 
 
     pub fn render(&mut self) -> &Canvas {
+        // C22.9: redesenho parcial (só a área pedida; nada de vídeo na tela, que tem regras próprias de buraco/plano)
+        // C22.9: com o plano de vídeo na tela, o parcial só vale fora dele (a barra de progresso embaixo do vídeo)
+        // C22.10: várias áreas; o Compasso (custo por passada contra custo por pixel) decide quais viram uma passada só
+        let mut plan: Vec<(i32, i32, i32, i32)> = Vec::new();
+        if !self.dirty {
+            let rects = self.pixel_rects();
+            let over_plane = self.video_plane().is_some_and(|(px, py, pw, ph)| rects.iter().any(|p| p.0 < (px + pw) as i32 && p.2 > px as i32 && p.1 < (py + ph) as i32 && p.3 > py as i32));
+            if !over_plane { crate::compasso::planejar_dano(&rects, self.damage_costs.0, self.damage_costs.1, &mut plan); }
+        }
+        self.dirty_rects.clear();
+        let partial = !plan.is_empty();
+        self.last_damage = plan.iter().copied().reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+        if partial { self.frames_partial += 1; } else { self.frames_full += 1; }
         self.video_plane_begin();
+        if partial {
+            for &r in &plan { self.cv.set_limit(Some(r)); self.draw_scene(); }
+        } else {
+            self.cv.set_limit(None);
+            self.draw_scene();
+        }
+        self.last_rects = plan;
+        self.dirty = false;
+        self.video_plane_finish(partial); // C3.121: depois de TUDO desenhado; pode pedir redesenho (dirty) se algo cobriu o vídeo
+        self.cv.set_limit(None);
+        &self.cv
+    }
+
+    /// Uma passada do quadro (dentro do limite do canvas).
+    fn draw_scene(&mut self) {
         let (w, h, u) = (self.w as f32, self.h as f32, self.u);
-        self.hit_icons.clear();
-        self.hit_search = None;
+        // C27.6: painel andando: o fundo vem pronto (e os toques dos ícones de baixo ficam como estavam)
+        let pronto = self.qs_fundo_pronto(self.cv.sem_limite());
+        if !pronto { self.hit_icons.clear(); self.hit_search = None; }
         // a home fica por baixo enquanto a tela de bloqueio sobe ou desce (como no original); a camada do bloqueio vem por cima
-        if self.screen == Screen::Home || self.lock.x > 0.001 {
-            self.draw_home_panes(w, h, u);
-            self.draw_windows();
-            self.draw_external_app_surface();
+        if !pronto && (self.screen == Screen::Home || self.lock.x > 0.001) {
+            // C22.9: app aberto em tela cheia (parado) cobre tudo: a home e as outras janelas por baixo não aparecem
+            if self.external_app_fullscreen().is_some() && self.screen == Screen::Home {
+                // C30: app .fer em tela cheia: nada da home nem das outras janelas aparece por baixo
+                self.draw_external_fullscreen();
+            } else {
+                if self.win_covers_screen() { self.win.cards.clear(); self.win.close_all = None; } else { self.draw_home_panes(w, h, u); }
+                self.draw_windows();
+                self.draw_external_app_surface();
+            }
             self.draw_osk();
-            if self.qs.p.x > 0.001 { self.cv.darken(Rect::new(0.0, 0.0, w, h), 0.65 * self.qs.p.x.clamp(0.0, 1.0)); }
+            self.qs_fundo_guarda(w, h);
         }
         if self.screen == Screen::Lock { self.draw_lock(w, h, u); }
-        self.draw_status(w, u);
+        if self.external_app_fullscreen().is_none() { self.draw_status(w, u); }
+        // C28: vídeo em tela cheia (ou abrindo/fechando) cobre também a barra de status
+        self.draw_vids_fullscreen();
         self.draw_qs();
         self.draw_power_menu();
+        self.draw_vol_warn();
         self.draw_power_pending();
         self.draw_toast(w, h, u);
         self.draw_vol_hud(w, u);
         if self.cursor_visible { self.draw_cursor(u); }
-        self.dirty = false;
-        self.video_plane_finish(); // C3.121: depois de TUDO desenhado; pode pedir redesenho (dirty) se algo cobriu o vídeo
-        &self.cv
     }
 
     fn draw_lock(&mut self, w: f32, h: f32, u: f32) {
@@ -1588,7 +1885,11 @@ impl Shell {
         if self.ox.abs() < 1.0 { self.hit_search = Some(sr); }
         self.cv.shadow(sr, 22.0 * u, 8.0 * u, 3.0 * u, argb(90, 0, 0, 0));
         self.cv.rrect(sr, 22.0 * u, Paint::Solid(argb(225, 0x0f, 0x11, 0x16)), 1.0);
-        self.cv.rrect_stroke(sr, 22.0 * u, 1.2, if self.search_focus { ACCENT } else { argb(42, 255, 255, 255) });
+        if self.search_focus && crate::theme::ferstyle() {
+            // C32: FerStyle: a busca em foco ganha o brilho azul do espécime
+            self.cv.rrect_stroke(sr.inset(-2.0 * u), 24.0 * u, 3.0 * u, argb(70, 0x00, 0x7a, 0xff));
+        }
+        self.cv.rrect_stroke(sr, 22.0 * u, if crate::theme::ferstyle() && self.search_focus { 1.8 * u } else { 1.2 }, if self.search_focus { ACCENT } else { argb(42, 255, 255, 255) });
         let (mx, my) = (sr.x + 27.0 * u, sr.cy() - 2.0 * u);
         self.cv.ring(mx, my, 7.0 * u, 2.0 * u, DIM);
         self.cv.line(mx + 5.0 * u, my + 5.0 * u, mx + 11.0 * u, my + 11.0 * u, 2.2 * u, DIM);
@@ -1772,7 +2073,7 @@ mod tests {
         let mut a = Shell::new(320, 480);
         assert!(a.wallpaper_image().is_none(), "predefinido: nada de foto para gravar");
         let mut foto = Canvas::new(40, 30);
-        for (i, p) in foto.px.iter_mut().enumerate() { *p = 0xFF00_0000 | (i as u32 * 2654435761) & 0xFFFFFF; }
+        for (i, p) in foto.px.iter_mut().enumerate() { *p = 0xFF00_0000 | (i as u32).wrapping_mul(2654435761) & 0xFFFFFF; }
         a.set_wallpaper_image(foto.clone());
         assert_eq!(a.take_wallpaper_change(), Some(wallpaper::COUNT));
         let salva = a.wallpaper_image().expect("a foto vai para o disco").clone();
@@ -2020,16 +2321,83 @@ mod tests {
     }
 
     #[test]
-    fn foreground_app_keeps_display_awake_until_the_app_is_minimized() {
+    fn c26_bloqueado_e_apagado_dorme_fundo_e_o_botao_acorda_com_o_resumo() {
+        use energia::{BatteryDetail, SleepEvent};
+        use fer_abi::energia as en;
+        let bat = |pct: u8, rem: u32| BatteryDetail { pct, state: 0, ac: Some(false), count: 1, remaining_mwh: rem, full_mwh: 25_300, design_mwh: 27_500, ..Default::default() };
+        let mut s = at_home();
+        s.set_unix_time(1_800_000_000);
+        s.set_battery_detail(Some(bat(70, 17_700)));
+        s.lock_now();
+        s.hw_button(0); // botão liga/desliga: apaga
+        assert!(s.screen_off());
+        wait(&mut s, 20.0);
+        assert!(!s.deep_sleeping(), "30 s bloqueado e apagado antes de dormir");
+        // música tocando segura o sono
+        s.set_background_busy(true);
+        wait(&mut s, 60.0);
+        assert!(!s.deep_sleeping());
+        s.set_background_busy(false);
+        s.installer_drain_for_test(); // o laço principal consome os pedidos do atualizador (aqui ninguém consome)
+        wait(&mut s, 31.0);
+        assert!(s.deep_sleeping());
+        assert!(en::deep_sleep(s.power_hint()), "o kernel fica sabendo");
+        assert_eq!(s.take_sleep_event(), Some(SleepEvent::Enter { wifi: true, panel: true }));
+        // a noite: 9 h, 2 Wh
+        s.set_unix_time(1_800_000_000 + 9 * 3600);
+        s.set_battery_detail(Some(bat(62, 15_700)));
+        s.hw_button(0); // acorda
+        s.update(0.1);
+        assert!(!s.screen_off() && !s.deep_sleeping());
+        assert!(!en::deep_sleep(s.power_hint()));
+        assert_eq!(s.take_sleep_event(), Some(SleepEvent::Exit));
+        let n = s.notices().iter().find(|n| n.title == "Bateria").expect("aviso do sono");
+        assert!(n.body.starts_with("Dormiu 8 h") || n.body.starts_with("Dormiu 9 h"), "{}", n.body);
+        assert!(n.body.contains("70% → 62%"));
+        assert!(s.take_sleep_log().is_some_and(|l| l.contains("Dormiu")));
+        // dormindo com 3% ou menos: desliga do jeito certo
+        s.hw_button(0);
+        s.installer_drain_for_test();
+        wait(&mut s, 31.0);
+        assert!(s.deep_sleeping());
+        s.set_battery_detail(Some(bat(3, 700)));
+        s.update(0.1);
+        assert_eq!(s.take_power_action(), Some(PowerAction::Shutdown));
+        // sono desligado nas Configurações: nunca dorme
+        let mut t = at_home();
+        t.set_power_cfg(PowerCfg { deep: false, ..PowerCfg::default() });
+        t.lock_now();
+        t.hw_button(0);
+        wait(&mut t, 200.0);
+        assert!(!t.deep_sleeping());
+    }
+
+    #[test]
+    fn c24_app_aberto_estica_o_prazo_para_5_min_mas_nao_segura_a_tela_para_sempre() {
         let mut s = at_home();
         s.set_lock_cfg(LockCfg { blank: 0, auto_lock: true, delay: 0, notif: true });
         s.win_open(AppId::Clock, Rect::new(10.0, 10.0, 40.0, 40.0));
         wait(&mut s, 75.0);
-        assert!(!s.screen_off(), "app em primeiro plano mantém o display ligado");
+        assert!(!s.screen_off(), "app em primeiro plano: 1 min não basta");
         assert_eq!(s.screen(), Screen::Home);
-        s.win_minimize();
-        wait(&mut s, 61.0);
-        assert!(s.screen_off(), "ao minimizar o app o temporizador volta a funcionar");
+        wait(&mut s, APP_IDLE_S - 70.0);
+        assert!(s.screen_off() && s.screen() == Screen::Lock, "C24: com o app aberto a tela apaga e bloqueia em 5 min (o toque mudo tem saída)");
+    }
+
+    #[test]
+    fn c24_nunca_apagar_com_painel_de_toque_vira_10_min_e_sem_painel_continua_nunca() {
+        let nunca = BLANK_OPTS.len() - 1;
+        let mut s = at_home();
+        s.set_lock_cfg(LockCfg { blank: nunca, auto_lock: true, delay: 0, notif: true });
+        wait(&mut s, TOUCH_GUARD_S + 5.0);
+        assert!(!s.screen_off(), "sem painel de toque (teclado/mouse): Nunca é nunca");
+        let mut s = at_home();
+        s.set_touch_guard(true);
+        s.set_lock_cfg(LockCfg { blank: nunca, auto_lock: true, delay: 0, notif: true });
+        wait(&mut s, TOUCH_GUARD_S - 5.0);
+        assert!(!s.screen_off());
+        wait(&mut s, 10.0);
+        assert!(s.screen_off() && s.screen() == Screen::Lock, "com painel: apaga e bloqueia em 10 min");
     }
 
     #[test]
@@ -2039,6 +2407,8 @@ mod tests {
         s.win_open(AppId::Web, Rect::new(10.0, 10.0, 40.0, 40.0));
         wait(&mut s, 75.0);
         assert!(!s.screen_off(), "navegador em primeiro plano mantém o display ligado mesmo sem mídia");
+        wait(&mut s, APP_IDLE_S);
+        assert!(s.screen_off(), "C24: mas não para sempre");
     }
 
     #[test]
@@ -2051,7 +2421,7 @@ mod tests {
         wait(&mut s, 75.0);
         assert!(!s.screen_off(), "música em reprodução mantém o display ligado em segundo plano");
         s.music.playing = false;
-        wait(&mut s, 61.0);
+        wait(&mut s, APP_IDLE_S);
         assert!(s.screen_off(), "ao parar a música o temporizador volta a funcionar");
     }
 
@@ -2228,9 +2598,32 @@ mod tests {
         let first = s.icon_rect(0, 0.0);
         assert!(first.y >= 112.0 * s.u, "a primeira linha fica abaixo da barra de busca");
         assert_eq!(s.filtered()[0].id, AppId::Phone, "a ordem original do catálogo é preservada");
-        assert_eq!(s.filtered().last().unwrap().id, AppId::Manual, "novos apps devem ser anexados ao fim de APPS");
+        assert_eq!(s.filtered().last().unwrap().id, AppId::Grid8, "novos apps devem ser anexados ao fim de APPS (C30: GRID8)");
         let (cw, _, _) = s.cell();
         assert!(cw >= 1.0, "a grade calcula a largura de cada coluna");
+    }
+
+    /// C30: app `.fer` em tela cheia: ocupa a tela toda (toque mapeado nela), Super o devolve à janela e avisa o laço.
+    #[test]
+    fn c30_app_em_tela_cheia_e_super_volta_para_a_janela() {
+        let mut s = home();
+        let (w, h) = (s.w, s.h);
+        s.update_external_app_surface(77, "GRID8".into(), 64, 48, &alloc::vec![0x00ff_0000; 64 * 48]);
+        assert!(!s.set_external_app_fullscreen(5, true), "pid sem janela não entra em tela cheia");
+        assert!(s.set_external_app_fullscreen(77, true));
+        assert_eq!(s.external_app_fullscreen(), Some(77));
+        assert_eq!(s.external_app_target_size(77), Some((w.min(2048) as u16, h.min(2048) as u16, true)));
+        s.update_external_app_surface(77, "GRID8".into(), w, h, &alloc::vec![0x0000_ff00; w * h]);
+        let c = s.render();
+        assert_eq!(c.px[(h / 2) * w + w / 2] & 0x00ff_ffff, 0x0000_ff00, "o quadro do app cobre a tela");
+        assert_eq!(c.px[2 * w + 2] & 0x00ff_ffff, 0x0000_ff00, "sem barra de status por cima");
+        let p = s.external_app_pointer(w as f32 - 1.0, h as f32 - 1.0).map(|(pid, x, y, _)| (pid, x as usize, y as usize));
+        assert_eq!(p, Some((77, w - 1, h - 1)), "o toque vale na tela inteira");
+        s.home_key();
+        assert_eq!(s.external_app_fullscreen(), None, "Super tira da tela cheia");
+        assert_eq!(s.take_external_mode_changes(), alloc::vec![77u32], "o laço avisa o app do tamanho novo");
+        let (tw, th, fs) = s.external_app_target_size(77).unwrap();
+        assert!(!fs && (tw as usize) < w && (th as usize) < h, "na janela o tamanho é menor que a tela");
     }
 
     #[test]

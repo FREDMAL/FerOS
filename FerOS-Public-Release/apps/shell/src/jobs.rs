@@ -17,6 +17,12 @@ const SLICE_MS: u64 = 6;
 static RESUMED_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Ponto de espera do driver USB: dentro de uma tarefa cede a vez à tela; fora dela dorme de verdade.
+/// C27: esperando a resposta de um serviço. Dentro de uma tarefa, cede a vez (a tela anda); fora, dorme na volta da
+/// interface: a resposta a acorda na hora (antes, olhava a fila a cada 1 ms).
+pub fn pause_reply() {
+    if corocore::inside() { pause(1); } else { crate::ipc::wait(2_000, false); }
+}
+
 pub fn pause(ms: u32) {
     if !corocore::inside() { sys::sleep_ms(ms as u64); return; }
     let now = sys::time_ms();

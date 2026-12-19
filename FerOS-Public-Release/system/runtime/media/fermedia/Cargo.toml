@@ -7,7 +7,10 @@ description = "FerMedia Engine: camada de midia do Fer (decodificacao por hardwa
 
 [dependencies]
 gpucore = { path = "../../../drivers/display/gpucore" }
+# C27.6: SPS/PPS, cabecalho de fatia, conjunto de referencias e DPB do HEVC: os mesmos do decodificador por software
+filmcraft-hevc = { path = "../../../../third_party/filmcraft-hevc" }
 
 [dev-dependencies]
 # nos testes: os MP4 de teste do player passam pelo mesmo caminho do media-svc (demux do mp3core -> VDBox simulado)
 mp3core = { path = "../mp3core" }
+filmcraft-hevc = { path = "../../../../third_party/filmcraft-hevc", features = ["std"] }

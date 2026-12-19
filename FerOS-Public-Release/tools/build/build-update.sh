@@ -10,6 +10,7 @@ cd "$(dirname "$0")/../.."
 test -s build/manifest.txt || { echo "ERRO: falta build/manifest.txt (rode make iso)"; exit 1; }
 OUT="${FER_UPDATE_REPO:-build/update/feros/stable}"
 FILES=(--file build/iso/boot/feros-x86_64.elf)
-for f in build/iso/boot/*.nximg build/iso/boot/efiboot.img; do [[ -s "$f" ]] && FILES+=(--file "$f"); done
+# C22.8: + o GRUB de reserva (grubx64.efi, arquivo de slot desde a C22.8; sem ele o aparelho parava num 404)
+for f in build/iso/boot/*.nximg build/iso/boot/efiboot.img build/iso/boot/grubx64.efi; do [[ -s "$f" ]] && FILES+=(--file "$f"); done
 python3 tools/build/feros_update.py repo --manifest build/manifest.txt --out "$OUT" "${FILES[@]}"
 echo "Repositorio pronto em $OUT (build $(grep '^build ' build/manifest.txt | cut -d' ' -f2))."

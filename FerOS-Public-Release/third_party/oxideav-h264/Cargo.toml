@@ -1,0 +1,30 @@
+# Cópia adaptada para o Fer (sem std, um fio só, só o decodificador) do crate oxideav-h264 0.2.1 (H.264 "clean-room" da
+# ITU-T H.264 2024-08, 8 a 14 bits, 4:0:0 a 4:4:4, quadros e campos), licença MIT. Veja LICENSE e NOTICE.md.
+# Mudanças (C27.6): codificador, demuxer, SEI (menos o ponto de recuperação) e testes retirados; #![no_std] + alloc;
+# `oxideav-core` trocado pelos poucos tipos que o decodificador usa (src/nucleo.rs); `std` trocado por src/padrao.rs
+# (fios que rodam na hora, travas de um fio só, sem variáveis de ambiente); `thiserror` sem std. Decodificação inalterada.
+[package]
+name = "oxideav-h264"
+version = "0.2.1"
+edition = "2024"
+license = "MIT"
+publish = false
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+name = "oxideav_h264"
+path = "src/lib.rs"
+
+[features]
+default = ["registry"]
+registry = []
+std = []
+
+[dependencies]
+thiserror = { version = "2", default-features = false }
+libm = "0.2"
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }

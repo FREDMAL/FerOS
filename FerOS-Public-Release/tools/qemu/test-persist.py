@@ -55,6 +55,14 @@ def main():
     cfg = re.sub(rf"(fer\.slot={slot})", r"\1 fer.test.persist=1", cfg, count=1)
     tmp = os.path.join(B, "boot.cfg"); open(tmp, "w").write(cfg)
     ok(ti.mput(d1, esp, tmp, f"/feros/{slot}/boot.cfg"), "teste de persistencia ligado no boot.cfg (fer.test.persist=1)")
+    # C22.8: uma configuracao no lugar antigo (/downloads, como ate a C22.7) tem que ir para /config no 1o boot
+    data = [p for p in parts if p[1] != parts[0][1]][0]
+    legacy = os.path.join(B, "nucleos.cfg"); open(legacy, "w").write("auxiliares=1\n")
+    penv = dict(os.environ, FER_IMG=d1, FER_IMG_LBA=str(data[1]), FER_IMG_SECTORS=str(data[2] - data[1] + 1), FER_PUT=legacy,
+                FER_PUT_DST="downloads/nucleos.cfg", RUSTUP_TOOLCHAIN=os.environ.get("RUSTUP_TOOLCHAIN", "stable-x86_64-unknown-linux-gnu"))
+    r = subprocess.run(["cargo", "test", "--ignore-rust-version", "--release", "-p", "fer-kernel", "--lib", "c225_grava_arquivo_na_imagem", "--", "--ignored", "--nocapture"],
+                       cwd=ROOT, env=penv, capture_output=True, text=True)
+    ok(r.returncode == 0 and "gravado downloads/nucleos.cfg" in r.stdout, "configuracao antiga gravada em /downloads (formato C22.7)" + ("" if r.returncode == 0 else ": " + r.stderr[-400:]))
     # o disco veio do test-install: o estado de teste (contador) comeca do zero, mas as configuracoes de antes ficam
     pat = r"\[persist\] boot (\d+): papel=(\d+) foto=(\S+) brilho=(\d+) volume=(\d+) apagar=(\d+)"
     seen = []
@@ -68,6 +76,10 @@ def main():
         root = re.search(r"\[prefs\] armazenamento: raiz=(\S+) (PERSISTE|NAO persiste)", vm.text())
         ok(root is not None and root.group(2) == "PERSISTE", "raiz no disco: " + (root.group(0) if root else "sem log"))
         if n == 0:
+            mig = re.search(r"\[fer\] configuracoes: (\d+) movidas de /downloads para /config, \d+ sobras apagadas, (\d+) falharam", vm.text())
+            ok(mig is not None and int(mig.group(1)) >= 1 and mig.group(2) == "0", "configuracoes migradas para /config: " + (mig.group(0) if mig else "sem log"))
+            nuc = re.search(r"\[fer\] nucleos: (\d+) auxiliar", vm.text())
+            ok(nuc is not None and nuc.group(1) == "1", "a configuracao antiga (nucleos.cfg, auxiliares=1) foi lida de /config: " + (nuc.group(0) if nuc else "sem log"))
             mud = vm.wait(r"\[persist\] mudou: papel=3 brilho=42 volume=27 apagar=9", 120)
             ok(mud is not None, "mudou papel de parede, brilho, volume e apagar a tela")
             ok(vm.wait(r"\[prefs\] gravado: brilho 42% volume 27%", 60) is not None, "brilho e volume gravados depois de parar de mudar")

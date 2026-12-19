@@ -35,6 +35,8 @@ pub enum AppId {
     Weather,
     Manual,
     Installer,
+    /// C30: GRID8 (sinuca), aplicativo `.fer` nativo: o ícone abre `/apps/grid8.fer`.
+    Grid8,
 }
 
 pub struct AppInfo {
@@ -50,7 +52,7 @@ const fn ai(id: AppId, name: &'static str, c1: Color, c2: Color) -> AppInfo {
 
 // Ordem fixa da tela inicial: preserve os apps existentes e acrescente novos itens no final,
 // para que instalações futuras apareçam nas linhas inferiores sem deslocar os primeiros ícones.
-pub const APPS: [AppInfo; 26] = [
+pub const APPS: [AppInfo; 27] = [
     ai(AppId::Phone, "Telefone", rgb(0x7c, 0xdc, 0x3e), rgb(0x2a, 0x84, 0x14)),
     ai(AppId::Contacts, "Contatos", rgb(0x6a, 0xa8, 0xf0), rgb(0x2a, 0x5a, 0xb0)),
     ai(AppId::Search, "Busca", rgb(0x8a, 0x90, 0xa6), rgb(0x3c, 0x40, 0x52)),
@@ -77,7 +79,11 @@ pub const APPS: [AppInfo; 26] = [
     ai(AppId::Feeds, "Feeds", rgb(0xff, 0xa8, 0x44), rgb(0xe0, 0x58, 0x10)),
     ai(AppId::Weather, "Clima", rgb(0x62, 0xcc, 0xfa), rgb(0x1e, 0x74, 0xd0)),
     ai(AppId::Manual, "Manual", rgb(0xcc, 0xcc, 0xd6), rgb(0x6c, 0x6c, 0x78)),
+    ai(AppId::Grid8, "GRID8", rgb(0x3a, 0x8c, 0x5a), rgb(0x16, 0x4a, 0x2c)),
 ];
+
+/// C30: apps de ícone que são pacotes `.fer` (o ícone pede ao laço principal para iniciar o processo).
+pub fn fer_package(id: AppId) -> Option<&'static str> { match id { AppId::Grid8 => Some("/apps/grid8.fer"), _ => None } }
 
 pub fn info(id: AppId) -> &'static AppInfo {
     APPS.iter().find(|a| a.id == id).unwrap()
@@ -93,16 +99,80 @@ pub struct IconCtx {
     pub wday: &'static str,
 }
 
+/// C32: o gradiente de cada ícone no estilo FerStyle (do espécime: Arquivos amarelo, Navegador azul, Config. cinza,
+/// Música vermelho, Monitor roxo, Terminal escuro com borda violeta, Câmera arco-íris) e a cor da borda brilhante.
+pub fn ferstyle_colors(id: AppId) -> (Color, Color, Color) {
+    let h = |x: u32| rgb((x >> 16) as u8, (x >> 8) as u8, x as u8);
+    let (a, b) = match id {
+        AppId::Phone => (0x5ee46e, 0x1a9a3a),
+        AppId::Contacts => (0xffb340, 0xff6a00),
+        AppId::Search => (0x9a9a9e, 0x4a4a4a),
+        AppId::Web => (0x4aa8ff, 0x0058e0),
+        AppId::Messages => (0x62ef80, 0x1fb84a),
+        AppId::Mail => (0x5ac8fa, 0x007aff),
+        AppId::Calendar | AppId::Clock => (0xffffff, 0xdcdcdc),
+        AppId::Camera => (0x3a3a3c, 0x111111),
+        AppId::Gallery => (0xff4f7b, 0x9c27b0),
+        AppId::Music => (0xff6a5f, 0xd7001a),
+        AppId::Videos => (0xc65ce0, 0x7b1fa2),
+        AppId::Maps => (0x6fdc4a, 0x0f9a4a),
+        AppId::Drive => (0x3ad868, 0x1c7a34),
+        AppId::Android => (0x48e090, 0x0f9d58),
+        AppId::Accounts => (0x6cb8ff, 0x0a60d8),
+        AppId::Files => (0xffdc3a, 0xffa200),
+        AppId::Notes => (0xffe866, 0xffc000),
+        AppId::Calc => (0x4a4a4a, 0x161616),
+        AppId::Settings => (0xbcbcc0, 0x5e5e62),
+        AppId::Terminal => (0x2c2c2e, 0x000000),
+        AppId::Installer => (0xffb84a, 0xff7a00),
+        AppId::Tasks => (0xc066f4, 0x7a22e0),
+        AppId::Feeds => (0xffa020, 0xff3b30),
+        AppId::Weather => (0x6ad6ff, 0x0a84ff),
+        AppId::Manual => (0x7472f0, 0x3a38b0),
+        AppId::Grid8 => (0x38d66a, 0x0b6e2e),
+    };
+    let border = match id { AppId::Terminal => h(0xb36bff), AppId::Calendar | AppId::Clock => h(0xffffff), _ => lerp_color(h(a), WHITE, 0.5) };
+    (h(a), h(b), border)
+}
+
 pub fn draw_icon(c: &mut Canvas, f: &mut Fonts, id: AppId, r: Rect, alpha: f32, press: f32, ic: &IconCtx) {
-    let a = info(id);
+    let fs = crate::theme::ferstyle() && !c.raw;
+    let a0 = info(id);
+    let fsc = ferstyle_colors(id);
+    let ai_fs = AppInfo { id, name: a0.name, c1: fsc.0, c2: fsc.1 };
+    let a = if fs { &ai_fs } else { a0 };
     let s = r.w;
     let rad = s * 0.225;
     c.shadow(r, rad, s * 0.07, s * 0.05, argb((130.0 * alpha) as u8, 0, 0, 0));
-    c.rrect(r, rad, Paint::VGrad(a.c1, a.c2), alpha);
-    // brilho de vidro
-    let g = Rect::new(r.x + s * 0.03, r.y + s * 0.03, s * 0.94, s * 0.5);
-    c.rrect(g, rad * 0.8, Paint::VGrad(argb(110, 255, 255, 255), argb(8, 255, 255, 255)), alpha);
-    c.rrect_stroke(r, rad, 1.0, argb((60.0 * alpha) as u8, 255, 255, 255));
+    if fs {
+        // C32: ladrilho "squircle" com o gradiente vivo do FerStyle (sem passar pelo mapa de cores), brilho e borda
+        c.raw = true;
+        let rad = crate::theme::radius(rad, s, s);
+        c.rrect(r, rad, Paint::VGrad(a.c1, a.c2), alpha);
+        if id == AppId::Camera {
+            // a lente arco-íris: faixas de cor por baixo do vidro
+            let saved = c.get_clip();
+            let n = 7;
+            for k in 0..n {
+                let y0 = r.y + r.h * k as f32 / n as f32;
+                c.set_clip_raw(saved);
+                c.clip_intersect(Rect::new(r.x, y0, r.w, r.h / n as f32 + 1.0));
+                let t0 = k as f32 / n as f32;
+                c.rrect(r.inset(s * 0.015), rad * 0.95, Paint::VGrad(crate::theme::rainbow(t0), crate::theme::rainbow(t0 + 1.0 / n as f32)), alpha * 0.92);
+            }
+            c.set_clip_raw(saved);
+        }
+        let g = Rect::new(r.x + s * 0.04, r.y + s * 0.03, s * 0.92, s * 0.46);
+        c.rrect(g, rad * 0.85, Paint::VGrad(argb(80, 255, 255, 255), argb(0, 255, 255, 255)), alpha);
+        c.rrect_stroke(r.inset(s * 0.012), rad - s * 0.012, (s * 0.022).max(1.0), fade(fsc.2, alpha * 0.85));
+        c.raw = false;
+    } else {
+        c.rrect(r, rad, Paint::VGrad(a.c1, a.c2), alpha);
+        // brilho de vidro
+        let g = Rect::new(r.x + s * 0.03, r.y + s * 0.03, s * 0.94, s * 0.5);
+        c.rrect(g, rad * 0.8, Paint::VGrad(argb(110, 255, 255, 255), argb(8, 255, 255, 255)), alpha);
+        c.rrect_stroke(r, rad, 1.0, argb((60.0 * alpha) as u8, 255, 255, 255));
+    }
 
     let saved = c.get_clip();
     c.clip_intersect(r);
@@ -283,7 +353,8 @@ pub fn draw_icon(c: &mut Canvas, f: &mut Fonts, id: AppId, r: Rect, alpha: f32, 
             c.circle(cx, cy, 0.1 * s, Paint::Solid(fade(base, alpha)), 1.0);
         }
         AppId::Terminal => {
-            c.text(f, Weight::Mono, s * 0.4, ">_", cx, cy - s * 0.27, Align::Center, fade(rgb(0x5c, 0xf0, 0x70), alpha));
+            let tc = if fs { rgb(0xd0, 0x9c, 0xff) } else { rgb(0x5c, 0xf0, 0x70) };
+            c.text(f, Weight::Mono, s * 0.4, ">_", cx, cy - s * 0.27, Align::Center, fade(tc, alpha));
         }
         AppId::Installer => {
             // disco com seta para baixo
@@ -319,6 +390,16 @@ pub fn draw_icon(c: &mut Canvas, f: &mut Fonts, id: AppId, r: Rect, alpha: f32, 
             let (x, y) = p(0.0, -0.2);
             c.circle(x, y, 0.06 * s, Paint::Solid(wc), 1.0);
             c.rrect(Rect::new(cx - 0.055 * s, cy - 0.1 * s, 0.11 * s, 0.34 * s), 0.03 * s, Paint::Solid(wc), 1.0);
+        }
+        AppId::Grid8 => {
+            // bola 8 sobre o feltro: sombra, esfera preta, disco branco com o 8 e o brilho
+            let (bx, by) = p(0.0, 0.02);
+            c.circle(bx + 0.04 * s, by + 0.06 * s, 0.29 * s, Paint::Solid(fade(BLACK, alpha * 0.35)), 1.0);
+            c.circle(bx, by, 0.29 * s, Paint::Solid(fade(rgb(0x14, 0x14, 0x16), alpha)), 1.0);
+            c.circle(bx - 0.05 * s, by - 0.06 * s, 0.2 * s, Paint::Solid(fade(rgb(0x2c, 0x2c, 0x30), alpha * 0.8)), 1.0);
+            c.circle(bx, by - 0.01 * s, 0.13 * s, Paint::Solid(fade(rgb(0xf2, 0xee, 0xe2), alpha)), 1.0);
+            c.text(f, Weight::Semi, s * 0.2, "8", bx, by - 0.115 * s, Align::Center, fade(rgb(0x14, 0x14, 0x14), alpha));
+            c.circle(bx - 0.14 * s, by - 0.16 * s, 0.035 * s, Paint::Solid(fade(WHITE, alpha * 0.85)), 1.0);
         }
     }
     c.set_clip_raw(saved);

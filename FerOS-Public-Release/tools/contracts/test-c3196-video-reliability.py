@@ -8,13 +8,14 @@ def read(rel):
     return (ROOT / rel).read_text()
 
 main = read("system/services/media-svc/src/main.rs")
+leitura = read("system/services/media-svc/src/leitura.rs")  # C27.5: a leitura do arquivo saiu do main
 gen9 = read("system/runtime/media/fermedia/src/gen9/mod.rs")
 hwavc = read("system/runtime/media/fermedia/src/gen9/hwavc.rs")
 
 checks = {
     "Link::send retorna sucesso/falha": "fn send(&self, kind: u16, p: &[u8]) -> bool" in main,
-    "fetch usa receive não bloqueante": "sys::recv_nowait(&mut msg)" in main,
-    "fetch possui timeout": "READ_TIMEOUT_MS: u64 = 2_000" in main,
+    "fetch usa receive não bloqueante": "sys::recv_nowait(&mut msg)" in leitura,
+    "fetch possui timeout": "PEDE_DE_NOVO_MS: u64 = 4_000" in leitura and "DESISTE_MS: u64 = 8_000" in leitura,  # C27.7
     "falha de K_FRAME devolve a superfície": "v.out.release(i, gen);" in main,
     "deliver propaga resultado": "-> bool {" in main[main.index("fn deliver("):main.index("fn read_cfg_overlay")],
     "reset exige READY_TO_RESET": "if p.now_ms().saturating_sub(t0) >= 20" in gen9 and

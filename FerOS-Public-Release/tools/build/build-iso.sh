@@ -6,11 +6,7 @@ cd "$(dirname "$0")/../.."
 source tools/build/toolchain.sh
 
 VERSION="0.25.0"
-if [ "${FER_PUBLIC_RELEASE:-0}" = "1" ]; then
-  ISO="${ISO_OUT:-build/FerOS-C22.7-Public-Release.iso}"
-else
-  ISO="${ISO_OUT:-build/feros-v${VERSION}.iso}"
-fi
+ISO="${ISO_OUT:-build/feros-v${VERSION}.iso}"
 
 echo "======================================"
 echo " FerOS v${VERSION} (C14) - build da ISO"
@@ -40,7 +36,7 @@ test -s build/disk.nximg || { echo "ERRO: falta build/disk.nximg (driver de disc
 # files <- build/files.nximg, wifidiag <- build/wifidiag.nximg, photos <- build/photos.nximg,
 # vids <- build/vids.nximg, acpi <- build/acpi.nximg (C21). So o disk e obrigatorio; sem os demais o app roda dentro da GUI.
 NET_IMG="${NET_IMG:-build/net.nximg}"   # tools/qemu/test-tls.py usa uma imagem de TESTE do net-svc (com CA extra)
-for m in disk gui net media web files wifidiag photos vids acpi usb audio input; do
+for m in disk gui net media web files wifidiag photos vids acpi usb audio input display grid8; do
   src="build/$m.nximg"
   [[ "$m" == net ]] && src="$NET_IMG"
   if [[ -s "$src" ]]; then
@@ -61,8 +57,17 @@ for d in /usr/lib/grub/x86_64-efi /usr/lib/grub2/x86_64-efi /usr/share/grub2/x86
 done
 if [[ -n "$EFI_DIR" && -n "$GRUB_MKIMAGE" ]]; then
   "$GRUB_MKIMAGE" -d "$EFI_DIR" -O x86_64-efi -p /boot/grub -o build/BOOTX64.EFI $EFI_MODS
-  cp build/BOOTX64.EFI build/iso/boot/efiboot.img
-  echo "  + GRUB UEFI para instalar: build/BOOTX64.EFI ($(stat -c %s build/BOOTX64.EFI) bytes, modulos de $EFI_DIR)"
+  # C22.8: no disco instalado o BOOTX64.EFI e o carregador do FerOS (sem GRUB no caminho); o GRUB vai para o slot
+  # (\feros\<slot>\grubx64.efi) e o carregador passa a vez a ele se algo falhar. A midia (ISO/pendrive) continua
+  # subindo pelo GRUB do grub-mkrescue.
+  cp build/BOOTX64.EFI build/iso/boot/grubx64.efi
+  echo "  + GRUB UEFI de reserva: build/iso/boot/grubx64.efi ($(stat -c %s build/BOOTX64.EFI) bytes, modulos de $EFI_DIR)"
+  if bash tools/build/build-uefi-loader.sh; then
+    cp build/FERLOAD.EFI build/iso/boot/efiboot.img
+  else
+    echo "  AVISO: carregador UEFI do FerOS nao compilou; o disco instalado sobe pelo GRUB"
+    cp build/BOOTX64.EFI build/iso/boot/efiboot.img
+  fi
 else
   echo "  AVISO: sem os modulos UEFI do GRUB (x86_64-efi): a ISO NAO sobe por UEFI (o Surface Go so inicia por UEFI)"
   echo "         e o Instalador recusa instalar. Instale e rode 'make iso' de novo:"
@@ -73,7 +78,9 @@ else
 fi
 BUILD_ID="$(cat build/build-id.txt 2>/dev/null || date +%Y%m%d.%H%M)"
 MODS=()
-for m in disk gui net media web files wifidiag photos vids acpi usb audio input; do [[ -s "build/iso/boot/$m.nximg" ]] && MODS+=(--module "$m=build/iso/boot/$m.nximg"); done
+for m in disk gui net media web files wifidiag photos vids acpi usb audio input display grid8; do [[ -s "build/iso/boot/$m.nximg" ]] && MODS+=(--module "$m=build/iso/boot/$m.nximg"); done
+# C22.8: o GRUB de reserva vai para o slot (nao entra no boot.cfg: o Instalador pula o modulo 'grubefi')
+[[ -s build/iso/boot/grubx64.efi ]] && MODS+=(--module "grubefi=build/iso/boot/grubx64.efi")
 BOOT_ARG=()
 [[ -s build/iso/boot/efiboot.img ]] && BOOT_ARG=(--boot build/iso/boot/efiboot.img)
 python3 tools/build/feros_update.py manifest --out build/iso/boot/manifest.txt --build "$BUILD_ID" --version 0.25.0 \

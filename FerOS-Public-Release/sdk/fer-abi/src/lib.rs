@@ -6,6 +6,10 @@
 
 /// Números de syscall e capabilities (fonte única para kernel, runtime e user.S).
 pub mod syscall;
+/// C25: bits da dica de energia (`SYS_POWER_HINT`).
+pub mod energia;
+/// C27: as duas rodovias do IPC (pistas de ida e de volta).
+pub mod rodovia;
 
 pub type FerStatus = u32;
 pub type FerObjectId = u64;

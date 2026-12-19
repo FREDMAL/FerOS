@@ -8,6 +8,7 @@ use fer_core::bootanim::BootAnim;
 use fer_core::gfx::Canvas;
 use fer_core::display::{self, DisplayCfg, DisplayEnv, Scratch};
 use fer_core::present::{present_ex, RowPresenter, Fmt};
+use fer_core::compasso::{Compasso, Feixe, Medida, Pedido, Plano};
 use alloc::{string::String, vec::Vec};
 use fer_core::shell::{FsEntry, PowerAction, Screen, Shell, SysInfo};
 use netcore::proto as np;
@@ -36,6 +37,7 @@ mod rotacao;
 mod prefs;
 mod kfile;
 mod videoteste;
+mod compteste;
 mod fileshost;
 mod instalador;
 
@@ -129,24 +131,34 @@ const PROG_NET: u32 = 17;
 /// FS (grava em /tmp e /downloads) | IPC | PCI (acha a placa) | DMA (buffers e bus-master da placa). Nada de FB/INPUT/POWER.
 const NET_CAPS: u32 = 1 | 2 | 128 | 256;
 /// C3.184: o navegador em processo proprio e as permissoes dele: arquivos, IPC e a superficie de app. Sem tela, toque,
-/// PCI ou DMA. `processo=0` em /downloads/navegador.cfg volta ao navegador dentro da interface.
+/// PCI ou DMA. `processo=0` em /config/navegador.cfg volta ao navegador dentro da interface.
 const WEB_APP: &str = "/apps/web-app.fer";
 /// Numero do navegador no catalogo do kernel (`kernel::PROG_WEB`, modulo `web` do GRUB).
 const PROG_WEB: u32 = 19;
-const WEB_CAPS: u32 = 1 | 2 | (1 << 10);
+/// C22.8: SANDBOX: sem CAP_FS (arquivos só em /cache: respostas da rede, console do JS) e Kernel Kit só dos próprios
+/// objetos; IPC só com a interface e o net-svc (máscara de envio). O que ele lê de /config a interface copia para /cache.
+/// C22.8: compositor (display-svc, módulo `display`): IPC + superfície + tela (CAP_FB).
+const PROG_DISPLAY: u32 = 28;
+const DISPLAY_CAPS: u32 = ((1 << 1) | (1 << 10) | fer_rt::abi::CAP_FB) as u32;
+const WEB_CAPS: u32 = (fer_rt::abi::CAP_IPC | fer_rt::abi::CAP_APP_SURFACE | fer_rt::abi::CAP_SANDBOX) as u32;
 /// C3.185: o app Arquivos em processo proprio (pastas do sistema, copiar/colar/excluir, miniaturas); os pendrives ele
 /// pede a interface pela caixa de correio. Arquivos, IPC e a superficie de app; nada mais. `processo=0` em
-/// /downloads/arquivos.cfg volta ao Arquivos de dentro da interface.
+/// /config/arquivos.cfg volta ao Arquivos de dentro da interface.
 const FILES_APP: &str = "/apps/files-app.fer";
+/// C30: GRID8 (sinuca) como app `.fer` nativo: módulo de boot `grid8` (ou `/apps/grid8.fer`, se instalado)
+const GRID8_APP: &str = "/apps/grid8.fer";
+const PROG_GRID8: u32 = 29;
+/// IPC + superfície própria + sandbox (grava só em /cache: opções, skins e vitórias)
+const GRID8_CAPS: u32 = (fer_rt::abi::CAP_IPC | fer_rt::abi::CAP_APP_SURFACE | fer_rt::abi::CAP_SANDBOX) as u32;
 /// Numero do Arquivos no catalogo do kernel (`kernel::PROG_FILES`, modulo `files` do GRUB).
 const PROG_FILES: u32 = 20;
 const FILES_CAPS: u32 = 1 | 2 | (1 << 10);
 /// C3.187: Imagens (JPEG/PNG) e a biblioteca do Vídeos (varredura, cabeçalhos, capas) em processos próprios; o player de
-/// vídeo continua aqui. Arquivos, IPC e a superfície de app. `processo=0` em /downloads/imagens.cfg ou
-/// /downloads/videos-processo.cfg volta ao app de dentro da interface.
+/// vídeo continua aqui. Arquivos, IPC e a superfície de app. `processo=0` em /config/imagens.cfg ou
+/// /config/videos-processo.cfg volta ao app de dentro da interface.
 const MEDIA_APPS: [(fer_core::shell::RemoteApp, u32, &str, &str, &str); 2] = [
-    (fer_core::shell::RemoteApp::Photos, 22, "/apps/photos-app.fer", "/downloads/imagens.cfg", "imagens"),
-    (fer_core::shell::RemoteApp::Videos, 23, "/apps/vids-app.fer", "/downloads/videos-processo.cfg", "videos"),
+    (fer_core::shell::RemoteApp::Photos, 22, "/apps/photos-app.fer", fer_rt::paths::IMAGENS, "imagens"),
+    (fer_core::shell::RemoteApp::Videos, 23, "/apps/vids-app.fer", fer_rt::paths::VIDEOS_PROC, "videos"),
 ];
 const MEDIA_CAPS: u32 = 1 | 2 | (1 << 10);
 /// Maximo lido do corpo de uma pagina para o texto (o resto do arquivo fica no disco, mas nao e mostrado).
@@ -154,7 +166,7 @@ const MEDIA_CAPS: u32 = 1 | 2 | (1 << 10);
 /// arquivo for absurdo.
 const MAX_PAGE_READ: usize = netcore::MAX_BODY;
 
-const DISPLAY_FILE: &str = "/downloads/display.cfg";
+const DISPLAY_FILE: &str = fer_rt::paths::DISPLAY;
 
 /// Escolha de resolucao salva (`preset=N|auto aspect=N smooth=0|1|auto`). So persiste se o sistema de arquivos persistir.
 fn load_display_cfg() -> DisplayCfg {
@@ -180,7 +192,7 @@ fn load_display_cfg() -> DisplayCfg {
     c
 }
 
-const SLEEP_FILE: &str = "/downloads/sleep.cfg";
+const SLEEP_FILE: &str = fer_rt::paths::SLEEP;
 /// Tela de bloqueio (`blank=… lock=… delay=… notif=…`); lê também o formato antigo (só o índice da suspensão).
 fn load_lock_cfg() -> Option<fer_core::shell::LockCfg> {
     prefs::load_cfg(SLEEP_FILE, 128).and_then(|t| fer_core::shell::LockCfg::parse(&t))
@@ -209,11 +221,11 @@ fn fb_write_bench(dst: &mut [u32]) {
     touch::save_text("/downloads/video-escrita.txt", &text);
 }
 
-const VIDEO_FILE: &str = "/downloads/video.cfg";
+const VIDEO_FILE: &str = fer_rt::paths::VIDEO;
 
-const WALL_FILE: &str = "/downloads/wallpaper.cfg";
+const WALL_FILE: &str = fer_rt::paths::WALLPAPER;
 /// Sessao do desktop: apps abertos, janela em foco e aba selecionada.
-const DESKTOP_SESSION_FILE: &str = "/downloads/desktop-session.cfg";
+const DESKTOP_SESSION_FILE: &str = fer_rt::paths::DESKTOP_SESSION;
 fn load_wallpaper() -> (usize, char) {
     // C22.4: com a cópia .bak (arquivo gravado pela metade não zera a escolha); `COUNT a|b` = foto em wallpaper-a|b.qoi
     prefs::load_cfg(WALL_FILE, 64).and_then(|t| prefs::parse_wall_cfg(&t)).filter(|&(i, _)| i <= fer_core::wallpaper::COUNT).unwrap_or((fer_core::wallpaper::DEFAULT, 'a'))
@@ -232,6 +244,29 @@ const JS_CONSOLE_FILE: &str = "/downloads/js-console.txt";
 /// C18: no maximo a cada 5 s e so os ultimos 32 KiB (antes: ate 256 KiB regravados a cada resposta da rede, com a
 /// interface parada enquanto o trabalhador de arquivos gravava).
 static JS_CONSOLE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// C22.8: acrescenta linhas a /downloads/atualizacao.txt (com o segundo desde o boot); passa de 128 KiB, fica a metade
+/// mais nova.
+fn atualizacao_log(lines: &[alloc::string::String]) {
+    const FILE: &str = "/downloads/atualizacao.txt";
+    let mut t = touch::load_text(FILE).unwrap_or_default();
+    if t.len() > 128 << 10 {
+        let cut = t.len() - (64 << 10);
+        let cut = t[cut..].find('\n').map_or(cut, |i| cut + i + 1);
+        t = alloc::string::String::from(&t[cut..]);
+    }
+    let s = sys::time_ms() / 1000;
+    for l in lines { t.push_str(&alloc::format!("[{:>5}s] {}\n", s, l)); }
+    touch::save_text(FILE, &t);
+}
+
+/// C22.8: traz de /cache o que o navegador em sandbox gravou (console do JS; pânico). Devolve `true` se havia pânico.
+fn copy_web_reports() -> bool {
+    if let Some(t) = touch::load_text("/cache/js-console.txt") { touch::save_text(JS_CONSOLE_FILE, &t); }
+    match touch::load_text("/cache/panico.txt") {
+        Some(t) => { touch::save_text("/downloads/panico.txt", &t); let _ = sys::unlink("/cache/panico.txt"); true }
+        None => false,
+    }
+}
 fn save_js_console(shell: &mut Shell) {
     let now = sys::time_ms();
     if now.saturating_sub(JS_CONSOLE_AT.load(core::sync::atomic::Ordering::Relaxed)) < 5000 { return; }
@@ -405,7 +440,8 @@ impl Net {
     fn flush(&mut self, shell: &mut Shell) {
         let Some(ep) = self.ep else { self.outbox.clear(); return };
         while let Some((k, p)) = self.outbox.front() {
-            let r = sys::send(ep, *k, p);
+            // C27: comandos e pedidos ao net-svc vão pela ida dele; as respostas voltam pela volta da interface
+            let r = fer_rt::rodovia::mandar(ep, *k, p);
             if r >= 0 { self.outbox.pop_front(); continue; }
             if r == -11 {
                 // ocupado (EAGAIN): fica para o proximo quadro
@@ -450,6 +486,8 @@ impl Net {
                     // cada pedido grava a resposta no seu arquivo (vários andam ao mesmo tempo); lido, é apagado
                     let body = shell.net_body_cap(&d).and_then(|cap| { let p = np::cache_path(d.id); let b = read_file(&p, cap.min(MAX_PAGE_READ)).map(|(b, _)| b); let _ = sys::unlink(&p); b });
                     if body.is_none() { let _ = sys::unlink(&np::cache_path(d.id)); }
+                    // C23: endereço final depois de redirecionamento (os links relativos partem dele)
+                    if let Some((u, _)) = read_file(&np::url_path(d.id), netcore::MAX_URL) { let _ = sys::unlink(&np::url_path(d.id)); if let Ok(u) = core::str::from_utf8(&u) { shell.net_final_url(d.id, u); } }
                     shell.net_done(&d, body.as_deref());
                     save_js_console(shell);
                 },
@@ -520,9 +558,26 @@ fn tsc() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
 
 /// Acumuladores de uma janela de medicao (em ciclos de TSC; convertidos para ms ao entregar ao Monitor).
 #[derive(Default)]
-struct Acc { loops: u32, frames: u32, touch: u64, input: u64, update: u64, video: u64, sleep: u64, render: u64, present: u64, cycle: u64, cycle_max: u64, polls: u32, poll_ticks: u64 }
+struct Acc { loops: u32, frames: u32, touch: u64, input: u64, update: u64, video: u64, sleep: u64, render: u64, present: u64, cycle: u64, cycle_max: u64, polls: u32, poll_ticks: u64,
+    /// C22.9: a "Atualização" por parte (ciclos) e quantos quadros cada parte pediu (passou o shell de "sem nada para
+    /// desenhar" para "precisa desenhar"); índices em `PARTS`.
+    parts: [u64; PARTS.len()], why: [u32; PARTS.len()],
+    /// C27.6: ciclos esperando o feixe sair das linhas a copiar (total e os desta volta): é espera, não trabalho.
+    feixe: u64, feixe_volta: u64 }
 
-/// C3.173: grava chaves em `/downloads/video.cfg` preservando as outras linhas (`None` apaga a chave).
+/// C22.9: partes do laço medidas à parte (as duas primeiras não entram na "Atualização"; elas têm linhas próprias).
+const PARTS: [&str; 11] = ["toque", "teclado/mouse", "rede", "instalador", "apps", "interface", "arquivos/USB", "som e música", "biblioteca de vídeos", "bateria/ACPI", "serviços"];
+const P_TOUCH: usize = 0; const P_INPUT: usize = 1; const P_NET: usize = 2; const P_INST: usize = 3; const P_APPS: usize = 4; const P_UI: usize = 5;
+const P_FILES: usize = 6; const P_SOUND: usize = 7; const P_VIDLIB: usize = 8; const P_ACPI: usize = 9; const P_SVC: usize = 10;
+
+/// C22.9: marca o começo de uma parte; `end` soma o tempo e conta se ela pediu quadro.
+struct PartMark { t: u64, d: bool }
+impl PartMark {
+    #[inline] fn new(dirty: bool) -> PartMark { PartMark { t: tsc(), d: dirty } }
+    #[inline] fn end(self, acc: &mut Acc, i: usize, dirty: bool) { acc.parts[i] += tsc().wrapping_sub(self.t); if !self.d && dirty { acc.why[i] += 1; } }
+}
+
+/// C3.173: grava chaves em `/config/video.cfg` preservando as outras linhas (`None` apaga a chave).
 fn video_cfg_set(keys: &[(&str, Option<&str>)]) {
     let old = touch::load_text(VIDEO_FILE).unwrap_or_default();
     let mut out = alloc::string::String::new();
@@ -717,6 +772,77 @@ fn phys_frame(cv: &Canvas, rot: u8, w: usize, h: usize, fmt: Fmt, bright: f32, s
     out
 }
 
+/// C22.9: espera a borda do vblank girando e devolve o instante dela (µs). Com o contador de quadros do painel: se ele
+/// já andou desde a última borda vista, a volta chegou tarde (reancora pela contagem e volta na hora); senão gira até ele
+/// andar (no máximo 25 ms). Sem contador: dorme/gira até o próximo instante da grade.
+/// C22.9: até quando (µs do sistema) a leitura de blocos do pendrive pode ir nesta volta: o acordar da próxima borda
+/// menos o desenho pendente (estimado) e uma folga. Sem âncora, sem prazo.
+fn io_deadline(vp: &fer_core::vpace::VPace, redraw: bool, ui_est_us: u64) -> Option<u64> {
+    let now = fer_rt::kernel_kit::system_time();
+    let reserve = fer_core::vpace::PREWAKE_US + 1_000 + if redraw { ui_est_us } else { 0 };
+    vp.next_vblank(now).map(|n| n.saturating_sub(reserve))
+}
+
+fn vblank_edge(vp: &mut fer_core::vpace::VPace, hw: Option<&mut gpu::Hw>, now: u64) -> u64 {
+    use fer_rt::kernel_kit::system_time;
+    match hw.filter(|h| h.vblank_ok() && vp.hw) {
+        Some(h) => {
+            let c0 = h.frame_count();
+            if c0 == 0xFFFF_FFFF { vp.on_late(now, None); return vp.edge_us(); }
+            if let Some(a) = vp.anchor_count() { if c0 != a && vp.anchored() { vp.on_late(now, Some(c0)); return vp.edge_us(); } }
+            loop {
+                let c = h.frame_count();
+                let t = system_time();
+                if c != c0 { vp.on_edge(t, Some(c), t.saturating_sub(now)); return t; }
+                if t.saturating_sub(now) > 25_000 { vp.on_late(t, None); return vp.edge_us(); }
+                core::hint::spin_loop();
+            }
+        }
+        None => {
+            // a borda que acabou de passar sem ser atendida: atende já (a volta acordou atrasada)
+            if vp.missed_edge(now).is_some() { vp.on_late(now, None); return vp.edge_us(); }
+            let target = vp.next_vblank(now).unwrap_or(now);
+            if target > now + 300 { fer_rt::kernel_kit::snooze_until(target - 300); }
+            while system_time() < target { core::hint::spin_loop(); }
+            let t = system_time();
+            vp.on_edge(target, None, t.saturating_sub(now));
+            t
+        }
+    }
+}
+
+/// C22.10: agenda o próximo quadro pelo que o shell vai desenhar (área, passadas) e pelo que está acontecendo.
+fn planejar_quadro(c: &mut Compasso, shell: &Shell, now: u64, input: bool, finger: bool) -> Plano {
+    let (mpx, passadas) = shell.pending_work();
+    let continuo = shell.is_animating();
+    c.planejar(now, Pedido { mpx, passadas, imediato: input && !continuo, continuo, entrada: finger })
+}
+
+/// C22.10: a regra do feixe. Espera (girando se for pouco, dormindo se for mais) só até o feixe não cruzar as linhas
+/// `[y0, y1)` durante a escrita; relê a linha do feixe a cada passo. Nunca mais que uma varredura. Devolve µs esperados.
+fn esperar_feixe(c: &mut Compasso, hw: &mut gpu::Hw, y0: u32, y1: u32, escrita_us: u64, alvo: Option<u64>) -> u64 {
+    use fer_rt::kernel_kit::system_time;
+    let t0 = system_time();
+    let teto = t0 + c.periodo_us + 2_000;
+    loop {
+        let now = system_time();
+        let Some((l, k)) = hw.beam() else { break };
+        c.ver_feixe(now, l, Some(k));
+        match c.feixe(now, y0, y1, escrita_us, alvo) {
+            Feixe::Agora => break,
+            Feixe::Esperar(us) => {
+                let ate = now + us;
+                if ate >= teto { break; }
+                // dorme até 1,3 ms antes (o acordar pode atrasar ~1 ms) e gira o resto: a cópia inteira tem só o vblank
+                // (~0,5 ms) para começar à frente do feixe
+                if us > 2_000 { fer_rt::kernel_kit::snooze_until(ate - 1_300); }
+                while system_time() < ate { core::hint::spin_loop(); }
+            }
+        }
+    }
+    system_time().saturating_sub(t0)
+}
+
 fn try_overlay(video: &mut video::VideoPlay, hw: Option<&mut gpu::Hw>, r: (usize, usize, usize, usize), bright: f32, force: bool) -> bool {
     let Some(h) = hw else { return false };
     if !h.overlay_allowed() || bright < 0.99 || !video.remote() {
@@ -740,6 +866,14 @@ fn forward_app_pointer(apps: &mut fer_rt::app::AppManager, shell: &mut fer_core:
         if buttons != 0 { let _ = apps.activate_surface(pid); let _ = shell.activate_external_app_surface(pid); }
         let mut p = [0u8; 5]; p[..2].copy_from_slice(&lx.to_le_bytes()); p[2..4].copy_from_slice(&ly.to_le_bytes()); p[4] = buttons;
         let _ = apps.send_to(pid, fer_rt::app_protocol::KIND_POINTER, &p);
+    }
+}
+/// C30: manda ao app o tamanho que a superfície dele ocupa agora (para desenhar 1:1).
+fn send_app_resize(apps: &fer_rt::app::AppManager, shell: &fer_core::shell::Shell, pid: u32) {
+    if let Some((w, h, fs)) = shell.external_app_target_size(pid) {
+        let mut p = [0u8; 5];
+        p[..2].copy_from_slice(&w.to_le_bytes()); p[2..4].copy_from_slice(&h.to_le_bytes()); p[4] = fs as u8;
+        let _ = apps.send_to(pid, fer_rt::app_protocol::KIND_RESIZE, &p);
     }
 }
 fn forward_app_key(apps: &fer_rt::app::AppManager, code: u16, pressed: bool) {
@@ -817,6 +951,12 @@ fn main() -> u8 {
     println!("[fer] tela {}x{} pitch {} cores R@{} G@{} B@{}", w, h, fb.pitch, fb.red_pos, fb.green_pos, fb.blue_pos);
 
     let t_boot = sys::time_ms();
+    // C22.8: configurações moram em /config; na 1a partida depois da atualização, as antigas de /downloads vêm para cá
+    // (antes de ler qualquer uma e antes de subir os serviços, que também leem /config).
+    let mig = fer_rt::paths::migrate();
+    if mig != fer_rt::paths::Report::default() {
+        println!("[fer] configuracoes: {} movidas de /downloads para /config, {} sobras apagadas, {} falharam", mig.moved, mig.dropped, mig.failed);
+    }
     // C3.192: a animacao de boot toca inteira, no tempo dela (~7,5 s), numa thread propria, enquanto esta thread monta a
     // interface por tras. O kernel deixou na tela o 1o quadro dela (flag em `FbDesc.reserved`), entao a troca nao aparece.
     // Ninguem pula a animacao; a interface aparece quando ela termina (ver o `join` antes do 1o quadro).
@@ -850,8 +990,13 @@ fn main() -> u8 {
     let saved_prefs = prefs::load_prefs();
     if let Some(p) = saved_prefs {
         shell.set_brightness(p.brightness());
+        shell.set_volume_boost(p.reforco); // C27.5 (antes do volume)
+        shell.set_envolvente(p.envolvente);
         shell.set_volume(p.volume_f());
-        println!("[prefs] brilho {}% e volume {}% da ultima vez", p.brilho, p.volume);
+        // C32: o estilo do sistema (Fer ou FerStyle) da última vez
+        shell.set_style(p.estilo);
+        let _ = shell.take_style_change();
+        println!("[prefs] brilho {}% e volume {}% da ultima vez; estilo {}", p.brilho, p.volume, fer_core::theme::key(p.estilo));
     }
     let mut prefs_saver = prefs::PrefsSaver::new(saved_prefs);
     // C22.4: onde as configurações ficam; se a raiz não é o disco, a pessoa fica sabendo (antes era silencioso)
@@ -876,6 +1021,10 @@ fn main() -> u8 {
     let mut crash_media_at = if crash_test.contains("media") { 1u64 } else { 0 };
     if !crash_test.is_empty() { println!("[supervisor] teste de auto-recuperacao: vai derrubar de proposito: {}", crash_test); }
     let som = som_rt::SomRt::new(som::Som::new());
+    // C30: app .fer dono do banco de sons (jogo); apps que pediram tela cheia antes de mostrar a superfície
+    let mut bank_owner: Option<u32> = None;
+    let mut want_fullscreen: Vec<u32> = Vec::new();
+    let mut grid8_pid: Option<u32> = None;
     let mut som_auto = false;
     let mut usb = usb::Usb::new();
     usb.selftest = servicos::crash_test_list().contains("usb");
@@ -883,9 +1032,9 @@ fn main() -> u8 {
     let mut install_media = instalador::ModMedia::new();
     let mut stalls = stall::Stalls::new();
     // C3.134: threads auxiliares para o trabalho pesado de cada quadro (plano de video em faixas). Padrao: 2 (com a da
-    // interface, 3 linhas de execucao nos 4 threads do Pentium 4415Y; sobra um para rede/midia). `/downloads/nucleos.cfg`
+    // interface, 3 linhas de execucao nos 4 threads do Pentium 4415Y; sobra um para rede/midia). `/config/nucleos.cfg`
     // com `auxiliares=N` (0..=7) muda; 0 = tudo na thread da interface, como antes.
-    let aux = touch::load_text("/downloads/nucleos.cfg").and_then(|c| c.lines().find_map(|l| l.trim().strip_prefix("auxiliares=").and_then(|v| v.trim().parse::<u32>().ok()))).unwrap_or(2).min(7);
+    let aux = touch::load_text(fer_rt::paths::NUCLEOS).and_then(|c| c.lines().find_map(|l| l.trim().strip_prefix("auxiliares=").and_then(|v| v.trim().parse::<u32>().ok()))).unwrap_or(2).min(7);
     // C3.176: a interface e as auxiliares do quadro em B_DISPLAY (15), acima dos decodificadores (10): quem poe o quadro
     // na tela nunca espera quem o produz (na C3.175 o decodificador em 20 passava na frente das faixas do plano)
     match fer_rt::kernel_kit::set_thread_priority(0, fer_rt::kernel_kit::B_DISPLAY_PRIORITY) {
@@ -905,6 +1054,20 @@ fn main() -> u8 {
     let mut video = video::VideoPlay::new();
     // C3.190: o video aberto saiu da tela (minimizado, outro app na frente): so muda o registro
     let mut video_hidden = false;
+    // C22.9: vídeo preso ao vblank. `vpace` existe enquanto um vídeo toca no plano direto da tela; `video_vsync=0` em
+    // /config/video.cfg desliga (volta à escolha a cada volta, como antes). `vpace_saved` = o ritmo do = o vídeo inteiro (vai para /downloads/video-ritmo.txt quando ele para)
+    let vsync_video_cfg = !touch::load_text(fer_rt::paths::VIDEO).is_some_and(|t| t.lines().any(|l| l.trim() == "video_vsync=0"))
+        && !compteste::cmdline_has("fer.video_vsync=0");
+    let mut vpace: Option<fer_core::vpace::VPace> = None;
+    let mut vpace_saved = true;
+    let mut vdiag_ms = 0u64;
+    // C22.9: relógio do vídeo filtrado (contínuo pelo tempo do sistema, puxado devagar para o do áudio)
+    let mut vclock = fer_core::vpace::SmoothClock::default();
+    // C22.9: estimativa (µs) de um desenho inteiro da interface + cópia, com o vídeo preso ao vblank (máximo que decai)
+    let mut ui_est_us: u64 = 6_000;
+    let mut vdiag_pick: Option<(f64, f64, f64)> = None;
+    // a linha de 2 s com os relógios da escolha só no teste do ritmo (fer.test.video.ritmo=1)
+    let vdiag_on = compteste::cmdline_has("fer.test.video.ritmo=1");
     let mut vidlib = vidlib::VidLib::new();
     let mut jobs = jobs::Jobs::new();
     // C3.159: inventario inicial dos pacotes instalados em /apps, sem executa-los.
@@ -950,6 +1113,12 @@ fn main() -> u8 {
     let mut scan_busy = false;
     shell.set_display(denv, dcfg);
     if let Some(c) = load_lock_cfg() { shell.set_lock_cfg(c); let _ = shell.take_lock_change(); }
+    // C25: modo de energia, economia automática e o painel com a tela apagada
+    if let Some(c) = prefs::load_cfg(fer_rt::paths::ENERGIA, 128).and_then(|t| fer_core::shell::PowerCfg::parse(&t)) { shell.set_power_cfg(c); let _ = shell.take_power_change(); }
+    // C25: a dica de energia que o kernel conhece (u32::MAX = ainda não mandada) e a última leitura de energia
+    let mut power_hint_sent = u32::MAX;
+    let mut tela_em_uso_ate = 0u64;
+    let mut energy_prev: Option<sys::Energy> = None;
     // C22.4: teste de persistência (fer.test.persist=1): conta o que voltou do disco
     let mut persist_test = prefs::PersistTest::start(&shell, sys::time_ms());
     // C22.6: Wi-Fi ligado/desligado e a rede guardada (antes: todo boot começava desligado e sem rede)
@@ -957,6 +1126,7 @@ fn main() -> u8 {
     println!("[fer] wi-fi guardado: {}{}", if wifi_auto.cfg.on { "ligado" } else { "desligado" }, if wifi_auto.cfg.has_net() { alloc::format!(", rede {}", wifi_auto.cfg.ssid) } else { alloc::string::String::new() });
     // C22.5: teste do tempo para o vídeo começar (fer.test.video=1)
     let mut video_test = videoteste::VideoTest::start(sys::time_ms());
+    let mut comp_test = compteste::CompTest::start(sys::time_ms());
     {
         let lib: Vec<fer_core::shell::MusicTrack> = music_data::TRACKS.iter().filter_map(|&(a, al, t, d)| {
             fer_core::shell::analyze_wav(d).map(|(secs, peaks)| fer_core::shell::MusicTrack { artist: a.into(), album: al.into(), title: t.into(), secs, peaks, path: String::new() })
@@ -984,7 +1154,7 @@ fn main() -> u8 {
     // Video Intel (HD 615): so le e descreve o que o firmware deixou; grava /downloads/gpu-diagnostico.txt
     let mut gp = gpu::probe(&fb);
     // Primeiro ajuste de brilho por hardware (so existe com video.cfg brilho=1); falhou -> volta ao escurecimento por software.
-    // C16: o cartao que ligava/desligava isto saiu de Configuracoes; vale o que esta em /downloads/video.cfg (brilho=1).
+    // C16: o cartao que ligava/desligava isto saiu de Configuracoes; vale o que esta em /config/video.cfg (brilho=1).
     let mut hw_ok = false;
     if let Some(h) = gp.hw.as_mut() { hw_ok = h.set_brightness(shell.brightness()); }
     // C3.173: troca de resolucao aguardando confirmacao: ate quando e para qual modo voltar.
@@ -1004,15 +1174,15 @@ fn main() -> u8 {
     // C3.182: rotacao automatica (acelerometro pelo Intel ISH) e a animacao das trocas de rotacao
     let mut rotsens = rotacao::Rotacao::init(&mut shell);
     shell.set_rotation_animation(true);
-    // C3.184: o navegador roda num processo proprio se o pacote existe (processo=0 em /downloads/navegador.cfg volta ao de
+    // C3.184: o navegador roda num processo proprio se o pacote existe (processo=0 em /config/navegador.cfg volta ao de
     // dentro da interface)
-    let web_off = touch::load_text("/downloads/navegador.cfg").is_some_and(|c| c.lines().any(|l| l.trim() == "processo=0"));
+    let web_off = touch::load_text(fer_rt::paths::NAVEGADOR).is_some_and(|c| c.lines().any(|l| l.trim() == "processo=0"));
     // o modulo `web` do GRUB nao da para conferir sem lancar: liga, e se nem ele nem o pacote existirem a primeira
     // abertura volta ao navegador de dentro da interface
     shell.set_web_app_available(!web_off);
-    let files_off = touch::load_text("/downloads/arquivos.cfg").is_some_and(|c| c.lines().any(|l| l.trim() == "processo=0"));
+    let files_off = touch::load_text(fer_rt::paths::ARQUIVOS).is_some_and(|c| c.lines().any(|l| l.trim() == "processo=0"));
     shell.set_files_app_available(!files_off);
-    println!("[arquivos] {}", if files_off { "dentro da interface (processo=0 em /downloads/arquivos.cfg)" } else { "em processo proprio (modulo files ou /apps/files-app.fer)" });
+    println!("[arquivos] {}", if files_off { "dentro da interface (processo=0 em /config/arquivos.cfg)" } else { "em processo proprio (modulo files ou /apps/files-app.fer)" });
     let mut files_host = fileshost::FilesHost::new();
     let mut media_hosts = [fileshost::FilesHost::for_app(fileshost::Who::Media(MEDIA_APPS[0].0)), fileshost::FilesHost::for_app(fileshost::Who::Media(MEDIA_APPS[1].0))];
     // C3.191: o que a interface ainda deve a cada app separado (fila cheia no kernel nao e app morto)
@@ -1023,7 +1193,7 @@ fn main() -> u8 {
         println!("[{}] {}", tag, if off { alloc::format!("dentro da interface (processo=0 em {})", cfg) } else { "em processo proprio".into() });
     }
     let mut wifi_diag = WifiDiag { queue: Default::default(), running: None, missing: false };
-    println!("[navegador] {}", if web_off { "dentro da interface (processo=0 em /downloads/navegador.cfg)" } else { "em processo proprio (modulo web ou /apps/web-app.fer)" });
+    println!("[navegador] {}", if web_off { "dentro da interface (processo=0 em /config/navegador.cfg)" } else { "em processo proprio (modulo web ou /apps/web-app.fer)" });
     let mut ranim: Option<fer_core::rotanim::RotAnim> = None;
     let mut ranim_step = 1usize;
     let mut touch_down = false;
@@ -1033,11 +1203,10 @@ fn main() -> u8 {
     let mut touch_dead = false;
     let mut touch_retry = 0u64;
     let mut touch_t0 = 0u64;
-    // C22.7: porta onde o input-svc acorda a interface quando o dedo encosta (sinal leve; os relatórios vão pelo anel)
-    let wake_port = match fer_rt::kernel_kit::Port::create(8, "gui-acorda") {
-        Ok(p) => { println!("[fer] porta de acordar pelo toque criada (gui-acorda)"); Some(p) }
-        Err(e) => { println!("[fer] porta de acordar recusada ({:?}): sono simples", e); None }
-    };
+    // C22.7: o input-svc acorda a interface quando o dedo encosta (sinal leve; os relatórios vão pelo anel)
+    // C27: a campainha chega pela VOLTA da interface, onde ela dorme (`ipc::wait`); antes era uma porta do Kernel Kit
+    let wake_port = Some(());
+    println!("[fer] rodovias: a interface dorme na propria volta (campainha do toque e do botao, respostas)");
     let mut wake_stats: (u32, u32, u64, u64) = (0, 0, 0, 0);
     let mut last_input_ms = 0u64;
     let mut touch_attempts = 0u32;
@@ -1070,7 +1239,7 @@ fn main() -> u8 {
     // C3.184: endpoint da rede passado ao navegador em processo proprio
     let mut web_net_ep = 0u32;
     let mut late_stage = 0u8;
-    let mut last = sys::time_ms();
+    let last = sys::time_ms();
     let mut last_session_save = last;
     let mut last_session_snapshot = shell.desktop_session_snapshot();
     let mut console_at = 0u64;
@@ -1083,6 +1252,23 @@ fn main() -> u8 {
     // alem disso, nao venceu em nenhuma medicao (QEMU/TCG). Fica desligado ate haver ganho medido em hardware real.
     // Por linhas: so escreve no framebuffer as linhas que mudaram e guarda ~6 KiB (o incremental antigo retinha 4 MiB e estourava o heap)
     let mut presenter = RowPresenter::new();
+    // C22.10: o Compasso, relógio de quadros único da interface (docs/STATUS-C22.10.md): um quadro por varredura, começado
+    // o mais tarde possível para ficar pronto no vblank alvo, animação calculada para o instante em que aparece, cadência
+    // estável quando não cabe e a regra do feixe na cópia. `compasso=0` em /config/video.cfg ou `fer.compasso=0` na linha
+    // do kernel volta ao laço da C22.9 (desenha a cada volta; o Compasso só mede).
+    let compasso_on = !compteste::cmdline_has("fer.compasso=0") && video_cfg_get("compasso").as_deref() != Some("0");
+    let mut compasso = {
+        let (period, geo) = match gp.hw.as_mut() {
+            Some(hw) => (hw.frame_period_us(), hw.v_timing().map(|(a, t)| fer_core::compasso::Varredura { ativas: a, total: t })),
+            None => (16_667, None),
+        };
+        println!("[fer] Compasso {}: periodo {} us, varredura {}", if compasso_on { "ligado" } else { "so medindo (compasso=0)" }, period,
+            geo.map_or(alloc::string::String::from("desconhecida (grade pelo relogio)"), |g| alloc::format!("{} de {} linhas", g.ativas, g.total)));
+        Compasso::new(period, geo)
+    };
+    // quando a decisão do quadro agendado foi tomada (µs) e se chegou entrada desde o último quadro
+    let mut plano_em = 0u64;
+    let mut input_since_frame = false;
     // C3.192: a interface esta pronta por tras; a animacao faz a ultima batida, chega a 100% e apaga. So entao a interface
     // toca no framebuffer (troca de modo, medida de escrita, 1o quadro).
     BOOT_READY.store(true, core::sync::atomic::Ordering::Release);
@@ -1134,9 +1320,17 @@ fn main() -> u8 {
     // C3.121: retangulo fisico do plano de video no ultimo quadro apresentado (None = video pelo canvas ou sem video)
     let mut last_plane_phys: Option<(usize, usize, usize, usize)> = None;
     // C3.176: App Server dono da tela. Com ele aberto, a interface vai para uma area (camada de baixo) e ele compoe a
-    // tela; `dono=gui` em /downloads/tela.cfg mantem a GUI dona da tela (o App Server fica numa janela, como na C3.175)
-    let desk_enabled = !touch::load_text("/downloads/tela.cfg").is_some_and(|c| c.lines().any(|l| l.trim() == "dono=gui"));
+    // tela; `dono=gui` em /config/tela.cfg mantem a GUI dona da tela (o App Server fica numa janela, como na C3.175)
+    let desk_enabled = !touch::load_text(fer_rt::paths::TELA).is_some_and(|c| c.lines().any(|l| l.trim() == "dono=gui"));
     let mut desk: Option<desk::DeskClient> = None;
+    // C22.8: o display-svc nasce no boot (módulo `display`) e fica dono da tela; sem janela de aplicativo ele avisa pelo
+    // mapa e a interface apresenta direto na tela (sem cópia extra). `desk_direct` = o último estado visto.
+    // C22.9: `None` = ainda não visto (o primeiro estado sempre é registrado: se uma janela abriu antes da primeira
+    // olhada, antes o "janela aberta" igualava o valor inicial e não era registrado)
+    let mut desk_direct: Option<bool> = None;
+    // `fer.compositor=0` na linha do kernel: nao inicia o compositor (a interface fica dona da tela, como antes)
+    let mut display_spawned = compteste::cmdline_has("fer.compositor=0");
+    if display_spawned { println!("[fer] compositor desligado (fer.compositor=0): a interface fica dona da tela"); }
     let (mut desk_next_try, mut desk_refusals) = (0u64, 0u32);
     // C3.123: ritmo do laço: em interação, trabalho de fundo pesado espera (com teto); mede a latência entrada -> tela
     let mut pacer = fer_core::pacer::Pacer::new();
@@ -1150,6 +1344,18 @@ fn main() -> u8 {
     let (mut acc, mut hist, mut win_ms0, mut win_tsc0) = (Acc::default(), Vec::<f32>::new(), sys::time_ms(), tsc());
     let (mut cal_ms0, mut cal_tsc0) = (sys::time_ms(), tsc());
     let (mut prev_polls, mut prev_empty) = (0u32, 0u32);
+    // C22.9: ciclos de TSC por ms (recalibrado a cada janela do Monitor), o retrato anterior do processador e os quadros
+    // parciais já contados
+    let mut tsc_khz = 1_600_000f32;
+    let mut cpu_prev = sys::cpu_stats();
+    let mut idle_prev = sys::cpu_idle();
+    // C22.9: tempo de processador de cada processo na janela anterior (pid -> µs) e quando foi lido
+    let mut proc_prev: alloc::collections::BTreeMap<u32, u64> = alloc::collections::BTreeMap::new();
+    let mut proc_prev_us = fer_rt::kernel_kit::system_time();
+    let mut partial_prev = 0u64;
+    let mut perf_file_at = 0u64;
+    // C22.9: quadros pedidos pelos números novos do próprio Monitor (contados na janela seguinte)
+    let mut why_monitor = 0u32;
     loop {
         // ---- C3.176: entregar/retomar a tela (App Server) ----
         {
@@ -1168,6 +1374,13 @@ fn main() -> u8 {
                 d.set_format((fb.red_pos, fb.green_pos, fb.blue_pos, bright_u));
             } else if desk_enabled && fits && now_d >= desk_next_try {
                 desk_next_try = now_d + 500;
+                if !display_spawned && fer_rt::kernel_kit::Port::find(fer_window::proto::SERVER_PORT).is_err() {
+                    display_spawned = true;
+                    match sys::spawn(PROG_DISPLAY, DISPLAY_CAPS, fer_rt::app_protocol::TO_PARENT) {
+                        Ok((pid, _)) => println!("[fer] display-svc (compositor) iniciado: pid {}; fica dono da tela, a interface escreve direto enquanto nao houver janelas", pid),
+                        Err(e) => println!("[fer] display-svc indisponivel (modulo 'display' ausente?): {:?}; a interface segue dona da tela", e),
+                    }
+                }
                 if fer_rt::kernel_kit::Port::find(fer_window::proto::SERVER_PORT).is_ok() {
                     match desk::DeskClient::attach(geom, (fb.red_pos, fb.green_pos, fb.blue_pos, bright_u)) {
                         Ok(d) => {
@@ -1190,8 +1403,54 @@ fn main() -> u8 {
             }
         }
         let t_loop = tsc();
-        let mut mark = t_loop;
+        // C22.10: a fase da varredura a cada volta, sem girar: a linha do feixe (exata) ou o contador de quadros
+        {
+            let now_c = fer_rt::kernel_kit::system_time();
+            if let Some(hw) = gp.hw.as_mut() {
+                match hw.beam() {
+                    Some((line, count)) => compasso.ver_feixe(now_c, line, Some(count)),
+                    None => if hw.vblank_ok() { let c = hw.frame_count(); compasso.ver_contador(now_c, c); },
+                }
+            }
+            shell.set_clock_lead(compasso.adiantamento(now_c));
+        }
+        // C22.9: a volta do vblank vem PRIMEIRO: o laço acorda 1,6 ms antes do vblank e vai direto à borda, escolhe o
+        // quadro e o copia; o toque, a rede, a interface vêm depois. (No meio do laço, o trabalho antes da parte do vídeo
+        // fazia a volta chegar depois da borda.)
+        let mut vturn_done = false;
+        let mut ui_budget_defer = false;
+        if let Some(r) = last_plane_phys.filter(|_| !shell.screen_off() && !jobs.busy() && video.active()) {
+            if let Some(vp) = vpace.as_mut().filter(|v| v.locked) {
+                let now = fer_rt::kernel_kit::system_time();
+                if vp.due(now) {
+                    let tv = tsc();
+                    let edge = vblank_edge(vp, gp.hw.as_mut(), now);
+                    let src = som.lock().audio_clock_now(); // só o do áudio (o do player já é o tempo do sistema)
+                    let smooth = src.map(|a| vclock.update(a, fer_rt::kernel_kit::system_time()));
+                    video.set_pick(video::Pick { now: true, smooth, bias: vp.bias(), defer_io: true });
+                    video.service(&mut shell, &mut usb, false);
+                    vdiag_pick = video.picked.map(|p| (p.0, p.1, vp.bias()));
+                    if let Some((pts, tp)) = video.picked { vp.note_pick(pts, tp, edge); }
+                    if video.plane_pending() {
+                        let tb = tsc();
+                        let bright = if hw_ok { 1.0 } else { shell.brightness() };
+                        if !try_overlay(&mut video, gp.hw.as_mut(), r, bright, false) {
+                            video.blit_plane(dst, pitch_px, r, plane_format(&fb, bright), false);
+                            unsafe { core::arch::x86_64::_mm_sfence(); }
+                        }
+                        vp.note_blit(tsc().wrapping_sub(tb) as f32 / tsc_khz);
+                    }
+                    // C22.9: os blocos do pendrive leem só até sobrar o tempo do desenho pendente antes da próxima borda
+                    video.set_io_deadline(io_deadline(vp, shell.needs_redraw(), ui_est_us));
+                    video.late_work(&mut usb);
+                    acc.video += tsc().wrapping_sub(tv);
+                    vturn_done = true;
+                }
+            }
+        }
+        let mut mark = tsc();
         macro_rules! lap { () => {{ let n = tsc(); let d = n.wrapping_sub(mark); mark = n; d }}; }
+        let pm_touch = PartMark::new(shell.needs_redraw());
         // ---- recuperação do toque ----
         // C22.6: a procura vai sem parar a interface (antes: até 5,5 s muda a cada tentativa sem painel)
         let touch_result = if (touch_dead || touch.is_none()) && touch::retry_pending() { touch::retry_poll() }
@@ -1222,6 +1481,12 @@ fn main() -> u8 {
                 next_touch_poll_ms = sys::time_ms();
                 shell.button_state(0);
                 note(&mut evlog, alloc::format!("toque recuperado automaticamente ({} vez(es))", touch_recoveries));
+            } else if touch_attempts >= 3 && touch_log.iter().rev().take(4).any(|l| l.contains("nenhum controlador I2C")) {
+                // C27.3: o aparelho nem tem o controlador I2C do painel (o QEMU, um PC sem tela de toque): procurar a cada 15 s
+                // para sempre só gastava disco e processador (cada procura regrava os diagnósticos). Procura de novo ao
+                // acordar a tela ou num botão, como antes
+                touch_retry = u64::MAX;
+                println!("[toque] sem controlador I2C neste aparelho: novas procuras so ao acordar a tela");
             } else {
                 // espera crescente: 0,5 s, 1 s, 2 s, 4 s, 8 s ... no máximo 15 s
                 touch_retry = sys::time_ms() + (500u64 << touch_attempts.min(5)).min(15_000);
@@ -1249,6 +1514,7 @@ fn main() -> u8 {
                         // gravar arquivo a cada 40 relatórios parava o laço no meio do "arrastar para desbloquear"
                         if !p.down { tlog_save_at = sys::time_ms() + 800; }
                         pacer.note_input(sys::time_ms());
+                        input_since_frame = true;
                         // C3.176: numa janela do App Server (dono da tela), o toque e dele
                         if !desk.as_mut().is_some_and(|d| d.route_pointer(x, y, p.down as u8)) {
                             shell.pointer_move(x, y);
@@ -1278,6 +1544,8 @@ fn main() -> u8 {
             // C22.7: a cada volta (a volta já espera o quadro/o sono); ler o anel é memória compartilhada, sem syscall por relatório
             next_touch_poll_ms = sys::time_ms();
         }
+        // C24: com painel de toque, "Nunca apagar" vira 10 min (o toque mudo tem saída: apagar e acordar pelo botão)
+        shell.set_touch_guard(touch.is_some());
         // toque MUDO (sem erro, so leituras vazias): outra entrada depois do ultimo toque prova que o painel travou -> reabre
         if touch.is_some() && !touch_dead {
             if let Some(sil) = silence.check(sys::time_ms(), shell.idle_seconds(), touch_down) {
@@ -1298,6 +1566,7 @@ fn main() -> u8 {
                 touch::save_text("/downloads/toque-eventos.txt", &txt);
             }
         }
+        pm_touch.end(&mut acc, P_TOUCH, shell.needs_redraw());
         acc.touch += lap!();
         // C3.182: sensor de rotacao (consulta a campainha do ISH; a partida do firmware corre aos poucos aqui)
         rotsens.poll(&mut shell, sys::time_ms());
@@ -1321,8 +1590,9 @@ fn main() -> u8 {
         }
         // (C3.103) o monitor do sistema não aparece mais na tela de bloqueio; o diagnóstico continua nos arquivos de /downloads
         acc.update += lap!();
+        let pm_input = PartMark::new(shell.needs_redraw());
         let n = sys::input_poll(&mut evs);
-        if n > 0 { pacer.note_input(sys::time_ms()); last_input_ms = sys::time_ms(); }
+        if n > 0 { pacer.note_input(sys::time_ms()); last_input_ms = sys::time_ms(); input_since_frame = true; }
         for e in &evs[..n] {
             match *e {
                 Event::Key { code, pressed } => {
@@ -1350,15 +1620,25 @@ fn main() -> u8 {
         }
         // C18: o que nao coube na porta do App Server vai agora (sem esperar)
         if let Some(d) = desk.as_mut() { d.flush(); }
+        pm_input.end(&mut acc, P_INPUT, shell.needs_redraw());
         acc.input += lap!();
         let now = sys::time_ms();
+        let pm = PartMark::new(shell.needs_redraw());
         if let Some(n) = net.as_mut() { stall::timed!(stalls, "rede: mensagens", n.poll(&mut shell, now, &mut wifi_auto)); }
+        pm.end(&mut acc, P_NET, shell.needs_redraw());
         // C17: Instalador (disco e midia) e a confirmacao do boot de um sistema instalado
+        let pm = PartMark::new(shell.needs_redraw());
         if shell.installer_busy() || shell.foreground() == Some(fer_core::icons::AppId::Installer) {
             let mut host = instalador::Host { usb: &mut usb, media: &mut install_media };
             stall::timed!(stalls, "instalador", shell.installer_tick(&mut host));
-            for l in shell.take_installer_log() { println!("[instalador] {}", l); }
+            let lines = shell.take_installer_log();
+            for l in &lines { println!("[instalador] {}", l); }
+            // C22.8: o log da atualização também fica em /downloads/atualizacao.txt (no aparelho não há serial: é por
+            // ele que se vê por que um download falhou)
+            if !lines.is_empty() { atualizacao_log(&lines); }
         }
+        pm.end(&mut acc, P_INST, shell.needs_redraw());
+        let pm = PartMark::new(shell.needs_redraw());
         // C3.161: garante drenagem do IPC mesmo sem net-svc ativo.
         ipc::pump();
         // Mensagens de controle de filhos .fer chegam pela fila IPC autenticada.
@@ -1433,6 +1713,7 @@ fn main() -> u8 {
                                 Ok(()) => {
                                     println!("[apps] PID {} solicitou encerramento", proc.pid);
                                     shell.remove_external_app_surface(proc.pid);
+                                    if bank_owner == Some(proc.pid) { som.lock().bank_sound(0, 0.0, fer_rt::app_protocol::SOUND_STOP_ALL); bank_owner = None; }
                                     // C3.188: esquece o processo e devolve a superficie dele
                                     let va = app_manager.surface_for_pid(proc.pid).map(|s| s.va);
                                     app_manager.forget(proc.pid);
@@ -1452,16 +1733,40 @@ fn main() -> u8 {
                         }
                         fer_rt::app_protocol::AppMessage::Surface { va, width, height } => {
                             let bytes = width as usize * height as usize * 4;
+                            // C30: superfície nova (o app mudou de tamanho): a antiga volta para o kernel
+                            let had_surface = app_manager.surface_for_pid(proc.pid).is_some();
+                            let old_va = app_manager.surface_for_pid(proc.pid).map(|s| s.va).filter(|&o| o != va);
                             let valid = sys::app_surface_validate(proc.pid, va, bytes);
                             match valid.and_then(|_| app_manager.set_surface(proc.pid, va, width, height).map_err(|e| match e { fer_rt::app::LaunchError::Kernel(v) => v, _ => -22 })) {
                                 Ok(()) => {
                                     println!("[apps] PID {} registrou superfície {}x{} em {:#x}", proc.pid, width, height, va);
                                     // o navegador separado aparece na janela "Navegador", nao como janela flutuante
-                                    if !is_web { let _ = refresh_app_surface(&app_manager, &mut shell, proc.pid); }
+                                    if !is_web {
+                                        let _ = refresh_app_surface(&app_manager, &mut shell, proc.pid);
+                                        if let Some(o) = old_va { release_surface(proc.pid, o); }
+                                        // C30: pediu tela cheia antes de ter janela: vale agora
+                                        if want_fullscreen.contains(&proc.pid) { want_fullscreen.retain(|&p| p != proc.pid); shell.set_external_app_fullscreen(proc.pid, true); }
+                                        if !had_surface { send_app_resize(&app_manager, &shell, proc.pid); }
+                                    }
                                 }
                                 Err(e) => println!("[apps] superfície recusada para PID {}: {}", proc.pid, e),
                             }
                         }
+                        // C30: janela/tela cheia, banco de sons e sons dos apps .fer (jogos)
+                        fer_rt::app_protocol::AppMessage::Window { fullscreen } if !is_web => {
+                            if shell.set_external_app_fullscreen(proc.pid, fullscreen) { send_app_resize(&app_manager, &shell, proc.pid); }
+                            else { want_fullscreen.retain(|&p| p != proc.pid); if fullscreen { want_fullscreen.push(proc.pid); } }
+                            println!("[apps] PID {} pediu {}", proc.pid, if fullscreen { "tela cheia" } else { "janela" });
+                        }
+                        fer_rt::app_protocol::AppMessage::SoundBank { area } if !is_web => {
+                            let ok = som.lock().load_bank(area);
+                            println!("[apps] PID {} entregou o banco de sons (area {}): {}", proc.pid, area, if ok { "aceito" } else { "recusado" });
+                            if ok { bank_owner = Some(proc.pid); }
+                        }
+                        fer_rt::app_protocol::AppMessage::Sound { slot, gain, op } if !is_web => {
+                            if bank_owner == Some(proc.pid) { som.lock().bank_sound(slot, gain as f32 / 255.0, op); }
+                        }
+                        fer_rt::app_protocol::AppMessage::Window { .. } | fer_rt::app_protocol::AppMessage::SoundBank { .. } | fer_rt::app_protocol::AppMessage::Sound { .. } => {}
                         fer_rt::app_protocol::AppMessage::SurfacePresent if is_web => {}
                         fer_rt::app_protocol::AppMessage::SurfacePresent => {
                             let _ = app_manager.activate_surface(proc.pid);
@@ -1472,13 +1777,33 @@ fn main() -> u8 {
                 } else { println!("[apps] mensagem IPC invalida do endpoint {} (tipo {})", endpoint, kind); }
             } else { println!("[apps] mensagem ignorada de endpoint nao registrado: {}", endpoint); }
         }
+        // C30: Super tirou um app da tela cheia: ele recebe o tamanho da janela; dono do banco de sons que morreu: silêncio
+        for pid in shell.take_external_mode_changes() { send_app_resize(&app_manager, &shell, pid); }
+        if let Some(pid) = bank_owner { if !sys::proc_alive_cached(pid) { som.lock().bank_sound(0, 0.0, fer_rt::app_protocol::SOUND_STOP_ALL); bank_owner = None; shell.remove_external_app_surface(pid); } }
         // C3.189: uma copia por app por volta
         if let Some(p) = app_frames[0].take() { web_frame(&app_manager, &mut shell, p.pid, p.f); }
         if let Some(p) = app_frames[1].take() { fileshost::frame(&app_manager, &mut shell, p.pid, p.f); }
         for k in 0..MEDIA_APPS.len() { if let Some(p) = app_frames[2 + k].take() { fileshost::frame_for(fileshost::Who::Media(MEDIA_APPS[k].0), &app_manager, &mut shell, p.pid, p.f); } }
-        let dt = now.saturating_sub(last) as f32 / 1000.0;
-        last = now;
-        stall::timed!(stalls, "interface: animacao", shell.update(dt));
+        pm.end(&mut acc, P_APPS, shell.needs_redraw());
+        // C22.10: o Compasso decide se ESTA volta desenha e para qual vblank; a animação anda até o instante em que o
+        // quadro aparece (passos de varredura exatos). Sem quadro, anda até agora, em µs (antes: ms da volta)
+        let now_us = fer_rt::kernel_kit::system_time();
+        // o quadro agendado desta volta
+        let mut plano: Option<Plano> = None;
+        let pelo_compasso = compasso_on && ranim.is_none() && !shell.screen_off() && !vpace.as_ref().is_some_and(|v| v.locked);
+        if pelo_compasso && (shell.needs_redraw() || shell.is_animating()) {
+            let pl = planejar_quadro(&mut compasso, &shell, now_us, input_since_frame, touch_down);
+            if now_us + 300 >= pl.inicio { plano = Some(pl); plano_em = now_us; }
+        }
+        let dt = compasso.passo_animacao(now_us, plano.map(|p| p.alvo));
+        // C24 (N2½): o `requestAnimationFrame` das páginas roda só na volta que desenha, com a hora do quadro
+        shell.set_frame_planned(!pelo_compasso || plano.is_some());
+        let pm = PartMark::new(shell.needs_redraw());
+        // C25: o `update` limita cada passo a 0,1 s (animação sem saltos); com a tela apagada a volta dura 250 ms, então o
+        // tempo vai em pedaços, senão o relógio da interface (atraso do bloqueio, testador da bateria) andaria mais devagar
+        stall::timed!(stalls, "interface: animacao", if shell.screen_off() { let mut left = dt; for _ in 0..50 { let st = left.min(0.1); shell.update(st); left -= st; if left <= 1e-4 { break; } } } else { shell.update(dt) });
+        shell.set_clock_lead(compasso.adiantamento(now_us));
+        pm.end(&mut acc, P_UI, shell.needs_redraw());
         // C3.184: navegador em processo proprio (so depois que a rede subiu: as permissoes de envio do processo sao
         // fixadas quando ele nasce, e ele precisa falar com o net-svc)
         if late_stage >= 3 && shell.take_web_launch() {
@@ -1486,6 +1811,9 @@ fn main() -> u8 {
             // C3.185: bit 0 = "pode falar com o pai": o kernel liga o filho ao endpoint de verdade da interface (o numero
             // fixo 2 nao e o dela, e pedir um destino que a interface nao alcanca da EPERM, o Kernel(-1) da C3.184)
             let mask = 1u32 | net_ep.map_or(0, |e| 1u32 << e);
+            // C22.8: o navegador nao alcanca /config; as opcoes dele vao para /cache antes de ele nascer
+            let opts = touch::load_text(fer_rt::paths::NAVEGADOR).unwrap_or_default();
+            touch::save_text("/cache/navegador.cfg", &opts);
             // modulo `web` do GRUB primeiro; senao o pacote em /apps
             let r = app_manager.launch(PROG_WEB, WEB_CAPS, mask).or_else(|e| if sys::stat(WEB_APP).is_ok() { app_manager.launch_file(WEB_APP, WEB_CAPS, mask) } else { Err(e) });
             match r {
@@ -1565,7 +1893,9 @@ fn main() -> u8 {
             }).collect();
             if let Err(e) = web_out.deliver(&app_manager, pid, msgs) {
                 println!("[navegador] o processo {} nao recebe mais mensagens ({:?}): parou", pid, e);
-                let why = if touch::load_text("/downloads/panico.txt").is_some() { "O processo do navegador parou (o motivo pode estar em /downloads/panico.txt)" } else { "O processo do navegador parou" };
+                // C22.8: o navegador (sandbox) deixa o pânico e o console em /cache; vão para /downloads, onde a pessoa vê
+                let panic_cached = copy_web_reports();
+                let why = if panic_cached || touch::load_text("/downloads/panico.txt").is_some() { "O processo do navegador parou (o motivo pode estar em /downloads/panico.txt)" } else { "O processo do navegador parou" };
                 shell.web_app_failed(why.into());
                 end_child(&mut app_manager, pid, 1);
             }
@@ -1573,14 +1903,26 @@ fn main() -> u8 {
         // C3.160: o app Instalador agora funciona como Gerenciador gráfico de pacotes .fer.
         // A execução continua no kernel, em processo/CR3 independente; o shell só encaminha o pedido.
         if let Some(path) = shell.take_app_launch_request() {
-            if let Some(app) = discovered_apps.iter().find(|app| app.path == path).cloned() {
+            // C30: GRID8 vem com o sistema (módulo `grid8`); um /apps/grid8.fer instalado por cima tem preferência.
+            // Já aberto: a janela dele vem para a frente (um jogo só por vez).
+            let grid8_req = path == GRID8_APP && !discovered_apps.iter().any(|a| a.path == path);
+            if path == GRID8_APP && grid8_pid.is_some_and(sys::proc_alive) {
+                let pid = grid8_pid.unwrap_or(0);
+                if !shell.activate_external_app_surface(pid) { println!("[apps] GRID8 ja aberto (PID {}) e ainda sem janela", pid); }
+            } else if grid8_req {
+                match app_manager.launch(PROG_GRID8, GRID8_CAPS, fer_rt::app_protocol::TO_PARENT) {
+                    Ok(proc) => { grid8_pid = Some(proc.pid); println!("[apps] GRID8 iniciado do modulo: PID {} (processo isolado)", proc.pid); }
+                    Err(err) => { println!("[apps] GRID8 indisponivel: {:?}", err); shell.notify("O GRID8 não veio nesta instalação (falta o módulo grid8)".into()); }
+                }
+            } else if let Some(app) = discovered_apps.iter().find(|app| app.path == path).cloned() {
                 // C3.176: so o App Server recebe a tela (CAP_FB): ele a compoe com as janelas dos aplicativos; se o kernel
                 // recusar, ele abre como qualquer aplicativo (janela da GUI)
                 let is_server = app.path.ends_with("/app-server.fer");
                 let launched = if is_server { app_manager.launch_discovered(&app, (1 << 1) | (1 << 10) | fer_rt::abi::CAP_FB as u32, fer_rt::app_protocol::TO_PARENT).ok() } else { None };
                 if is_server { println!("[apps] App Server {}", if launched.is_some() { "aberto com acesso a tela" } else { "sem acesso a tela (abre como janela)" }); }
-                match launched.map(Ok).unwrap_or_else(|| app_manager.launch_discovered(&app, (1 << 1) | (1 << 10), fer_rt::app_protocol::TO_PARENT)) {
-                    Ok(proc) => println!("[apps] iniciado {}: PID {} (processo isolado)", path, proc.pid),
+                // C30: CAP_SANDBOX (bit 13): o app grava só em /cache (configurações, recordes)
+                match launched.map(Ok).unwrap_or_else(|| app_manager.launch_discovered(&app, (1 << 1) | (1 << 10) | (1 << 13), fer_rt::app_protocol::TO_PARENT)) {
+                    Ok(proc) => { if path == GRID8_APP { grid8_pid = Some(proc.pid); } println!("[apps] iniciado {}: PID {} (processo isolado)", path, proc.pid) }
                     Err(err) => { println!("[apps] falha ao iniciar {}: {:?}", path, err); shell.notify(alloc::format!("Não foi possível abrir {}: {:?}", app.name, err)); }
                 }
                 if let Ok(updated) = app_manager.discover() {
@@ -1672,6 +2014,56 @@ fn main() -> u8 {
             prefs::save_cfg(SLEEP_FILE, &c.to_text());
             println!("[fer] tela de bloqueio: {}", c.to_text().trim());
         }
+        // C25: escolhas de energia (o painel desligado com a tela apagada é a linha `painel_desligar=1` do video.cfg, que
+        // o driver de vídeo lê na hora de apagar)
+        if let Some(c) = shell.take_power_change() {
+            prefs::save_cfg(fer_rt::paths::ENERGIA, &c.to_text());
+            let old = prefs::load_cfg(fer_rt::paths::VIDEO, 2048).unwrap_or_default();
+            let mut out: alloc::string::String = old.lines().filter(|l| !l.trim().starts_with("painel_desligar=")).map(|l| alloc::format!("{}\n", l)).collect();
+            if c.panel_sleep { out.push_str("painel_desligar=1\n"); }
+            if out != old { prefs::save_cfg(fer_rt::paths::VIDEO, &out); }
+            println!("[fer] energia: {}", c.to_text().trim());
+        }
+        if let Some(r) = shell.take_battery_report() { touch::save_text("/downloads/teste-bateria.txt", &r); }
+        // C25: a dica de energia vai ao kernel quando muda (tela apagada, bateria, modo): ele ajusta o EPP do processador
+        // e a grade de acordadas, e os serviços passam a dormir mais com a tela apagada
+        // C27.6: com o dedo na tela ou algo se mexendo (e por mais 0,4 s), o processador não desce abaixo da frequência garantida
+        if touch_down || shell.is_animating() { tela_em_uso_ate = sys::time_ms() + 400; }
+        let em_uso = !shell.screen_off() && sys::time_ms() < tela_em_uso_ate;
+        let hint = shell.power_hint() | if em_uso { fer_rt::abi::energia::H_ACTIVE } else { 0 };
+        if hint != power_hint_sent {
+            let r = sys::set_power_hint(hint);
+            if r < 0 { println!("[fer] dica de energia recusada (errno {})", -r); }
+            power_hint_sent = hint;
+        }
+        // C26: sono profundo: ao entrar, o rádio Wi-Fi (sem mudar a escolha da pessoa) e o painel com a varredura desligam;
+        // ao acordar, a reconexão automática religa o Wi-Fi e o `lights(true)` religa o painel
+        while let Some(ev) = shell.take_sleep_event() {
+            match ev {
+                fer_core::shell::SleepEvent::Enter { wifi, panel } => {
+                    println!("[energia] sono profundo: tela bloqueada e apagada, nada tocando");
+                    note(&mut evlog, "SONO profundo".into());
+                    if wifi {
+                        if let Some(n) = net.as_mut() {
+                            if wifi_auto.sleep().is_some() { n.send(&mut shell, pw::K_WIFI, &pw::cmd(pw::OP_DISABLE)); println!("[energia] sono: radio Wi-Fi desligado (volta ao acordar)"); }
+                        }
+                    }
+                    if panel { if let Some(m) = gp.hw.as_mut().and_then(|h| h.deep_panel_off()) { println!("[video] {}", m); } }
+                }
+                fer_core::shell::SleepEvent::Exit => {
+                    if wifi_auto.sleeping() { println!("[energia] acordou: religando o Wi-Fi e voltando para a rede guardada"); }
+                    wifi_auto.wake();
+                    note(&mut evlog, "ACORDOU do sono profundo".into());
+                }
+            }
+        }
+        if let Some(l) = shell.take_sleep_log() {
+            // o registro dos sonos fica nas últimas ~1,8 KiB
+            let mut t = touch::load_text("/downloads/sono.txt").unwrap_or_default();
+            t.push_str(&l);
+            if t.len() > 1800 { let mut k = t.len() - 1800; while !t.is_char_boundary(k) { k += 1; } t = alloc::string::String::from(&t[k..]); }
+            touch::save_text("/downloads/sono.txt", &t);
+        }
         // Tela apagada (inatividade ou botão de energia/bloqueio): preto e sem desenhar e, desde a C3.127, a LUZ DE FUNDO
         // apagada de verdade (o LED do painel não fica aceso no escuro). Ao acordar, a luz volta antes do 1º quadro.
         if shell.screen_off() && !was_off {
@@ -1683,13 +2075,25 @@ fn main() -> u8 {
             let dark = gp.hw.as_ref().is_some_and(|h| h.dark());
             println!("[fer] tela: apagada ({})", if dark { "luz de fundo apagada" } else { "só por software: nenhum controle da luz respondeu" });
             note(&mut evlog, "tela APAGADA (luz de fundo)".into());
+            // C24: no escuro ninguém está tocando: o painel é reaberto já, para estar novo quando a pessoa acordar pelo
+            // botão (o painel do Surface às vezes fica mudo sem dar erro; reabrir é o reset do I2C-HID)
+            if touch.is_some() && !touch_dead && silence.on_blank(sys::time_ms()) {
+                let m = alloc::format!("reabertura ao apagar #{}: painel calado ha {:.0} s", silence.blank_rearms, silence.silent_s(sys::time_ms()));
+                println!("[toque] {}", m);
+                touch_log.push(m.clone()); note(&mut evlog, m);
+                touch_dead = true; touch_retry = sys::time_ms(); touch_attempts = 0; touch_down = false; was_down = false;
+            }
         } else if !shell.screen_off() && was_off {
             was_off = false;
             for l in gp.hw.as_mut().map(|h| h.lights(true)).unwrap_or_default() { println!("[video] luz de fundo: {}", l); }
+            // C26: o painel religou mal depois do sono: o sono passa a só apagar a luz de fundo
+            if gp.hw.as_mut().is_some_and(|h| h.take_panel_failed()) && shell.power_cfg().deep_panel { shell.panel_wake_failed(); }
             presenter.invalidate();
             dst.fill(0);
             println!("[fer] tela: acordou");
             note(&mut evlog, "tela ACORDOU".into());
+            // C27.3: sem painel e com a busca parada (aparelho sem controlador I2C), acordar a tela procura de novo
+            if touch.is_none() && touch_retry == u64::MAX { touch_retry = sys::time_ms(); touch_attempts = 0; }
             if touch.is_some() && !touch_dead && silence.on_wake(sys::time_ms()) {
                 let m = alloc::format!("reabertura ao acordar #{}: painel calado ha {:.0} s", silence.wake_rearms, silence.silent_s(sys::time_ms()));
                 println!("[toque] {}", m);
@@ -1697,6 +2101,9 @@ fn main() -> u8 {
                 touch_dead = true; touch_retry = sys::time_ms(); touch_attempts = 0; touch_down = false; was_down = false;
             }
         }
+        // C32: o estilo mudou (Configurações → Estilo): os apps separados recebem pelo `EV_STYLE` no próximo pulso; a
+        // gravação vai junto com brilho e volume (`Prefs::da`)
+        if let Some(st) = shell.take_style_change() { println!("[fer] estilo: {}", fer_core::theme::key(st)); }
         if let Some(i) = shell.take_wallpaper_change() {
             // C22.4: a foto também vai para o disco (antes só o índice de um predefinido era gravado); a imagem primeiro,
             // o índice "foto" depois: se a energia cair no meio, o boot seguinte não aponta para uma foto que não existe
@@ -1769,10 +2176,11 @@ fn main() -> u8 {
             else { println!("[fer] estado: tela {:?}, app {:?}", st.0, st.1); }
         }
         // C22.4: brilho e volume vão para o disco quando param de mudar
-        prefs_saver.tick(prefs::Prefs::of(shell.brightness(), shell.volume()), sys::time_ms());
+        prefs_saver.tick(prefs::Prefs::da(&shell), sys::time_ms());
         if let Some(t) = video_test.as_mut() { t.tick(&mut shell, &mut usb, sys::time_ms()); }
+        if let Some(t) = comp_test.as_mut() { t.tick(desk.as_ref().map(|d| (d.direct(), d.frames_damaged, d.damage_px, d.rect_frames)), &mut shell, sys::time_ms()); }
         if persist_test.as_mut().is_some_and(|t| t.tick(&mut shell, sys::time_ms())) {
-            prefs_saver.flush(prefs::Prefs::of(shell.brightness(), shell.volume()));
+            prefs_saver.flush(prefs::Prefs::da(&shell));
             if let Some(mut ww) = wall_writer.take() {
                 if ww.finish() && prefs::save_cfg(WALL_FILE, &alloc::format!("{} {}\n", fer_core::wallpaper::COUNT, ww.tag)) { println!("[fer] papel de parede: {} (foto), gravado no disco", fer_core::wallpaper::COUNT); }
             }
@@ -1789,6 +2197,18 @@ fn main() -> u8 {
         }
         // C3.121: o plano de video (YUV direto no framebuffer) so existe sem rotacao; girado, o video vai em RGB pelo canvas
         // C3.176: com o App Server dono da tela, o video so vai direto se nenhuma janela o cobre
+        // C22.8: modo direto do compositor (sem janelas de aplicativo): a interface escreve na tela; com janela, na camada
+        if let Some(d) = desk.as_mut() {
+            d.refresh();
+            let dir = d.direct();
+            if Some(dir) != desk_direct {
+                desk_direct = Some(dir);
+                presenter.invalidate();
+                presenter.track_cols = !dir;
+                shell.request_redraw();
+                println!("[fer] compositor: {}", if dir { "sem janelas, interface direto na tela" } else { "janela aberta, interface na camada (dano por retangulo)" });
+            }
+        } else if desk_direct.is_some() { desk_direct = None; presenter.track_cols = false; }
         shell.set_video_overlay(shell.rotation() % 4 == 0 && !desk.as_ref().is_some_and(|d| d.overlay_covered()));
         if ranim.is_some() {
             // C3.182: quadro da animacao de rotacao (direto no framebuffer, ou na camada do App Server)
@@ -1796,7 +2216,7 @@ fn main() -> u8 {
             let a = ranim.as_ref().unwrap();
             if let Some(hh) = gp.hw.as_mut() { hh.wait_vsync(); }
             let t0 = sys::time_ms();
-            match desk.as_mut() {
+            match desk.as_mut().filter(|d| !d.direct()) {
                 Some(d) => {
                     let (lp, ln) = d.layer();
                     // SEGURANCA: a area da camada tem `ln` pixels (passo da tela x altura) e vive enquanto `d` vive
@@ -1811,16 +2231,43 @@ fn main() -> u8 {
             // quadro pesado demais para este processador: o resto da animacao em blocos de 2x2 (some no movimento)
             if dt > 16 && ranim_step == 1 { ranim_step = 2; println!("[fer] rotacao: quadro da animacao em {} ms; passando para 2x2", dt); }
             if a.done(now_a) { ranim = None; presenter.invalidate(); shell.request_redraw(); }
-        } else if shell.needs_redraw() && !shell.screen_off() {
+        } else if shell.needs_redraw() && !shell.screen_off() && {
+            // C22.9: preso ao vblank, o desenho só começa se couber antes do acordar da próxima borda (logo depois da
+            // volta do vblank sempre começa: é quando sobra mais tempo); senão espera aquela volta
+            let now_r = fer_rt::kernel_kit::system_time();
+            // C22.9 (rodada 4): `ui_gate` desenha logo depois de QUALQUER borda atendida e nunca adia mais de 4 vezes
+            // seguidas (a regra anterior, "só depois da volta do plano", deixava o vídeo sem começar: o plano nasce de um
+            // desenho; no aparelho, "quadros na tela: 0" e 1548 adiados)
+            match vpace.as_mut().filter(|vp| vp.locked) {
+                Some(vp) => match vp.ui_gate(now_r, if shell.needs_full_redraw() { ui_est_us } else { 2_000 }) {
+                    fer_core::vpace::UiGate::Draw => true,
+                    fer_core::vpace::UiGate::AtEdge => false,
+                    fer_core::vpace::UiGate::Later => { ui_budget_defer = true; false }
+                },
+                // C22.10: o Compasso agendou esta volta; ou o pedido veio depois do plano (rotação, resolução, mensagens):
+                // agenda agora e desenha se já for a hora
+                None => !compasso_on || plano.is_some() || {
+                    let n = fer_rt::kernel_kit::system_time();
+                    let pl = planejar_quadro(&mut compasso, &shell, n, input_since_frame, touch_down);
+                    if n + 300 >= pl.inicio { plano = Some(pl); plano_em = n; true } else { false }
+                },
+            }
+        } {
+            // C22.9: na volta do vblank do vídeo, o desenho da interface espera: a borda e a cópia do quadro vêm
+            // primeiro, e a próxima volta (logo depois, sem dormir) desenha
             // C3.189: o trabalho do laco antes do desenho conta como "Atualizacao"; "Desenho" passa a ser so o desenho
             acc.update += lap!();
             let t = sys::time_ms();
             let (rot, bright) = (shell.rotation(), if hw_ok { 1.0 } else { shell.brightness() });
             let t_r = sys::time_ms();
+            let t_ui = tsc();
+            let t_ui_us = fer_rt::kernel_kit::system_time();
+            let ui_full = shell.needs_full_redraw();
             shell.render();
             // C3.121: algo cobriu o video (menu, cortina, animacao...): o quadro atual vai em RGB e o shell redesenha ANTES
             // de apresentar, para o buraco do plano nunca aparecer na tela
             if shell.take_video_wants_rgb() && video.provide_rgb(&mut shell) { shell.render(); }
+            let t_drawn_us = fer_rt::kernel_kit::system_time();
             let cv = shell.canvas();
             // C3.180: o registro de travadas diz em que tela o desenho demorou (o Monitor mostrava 137-170 ms sem dizer onde)
             let render_what: alloc::string::String = match shell.foreground() { Some(a) => alloc::format!("shell.render ({:?})", a), None => "shell.render (inicio/bloqueio)".into() };
@@ -1828,15 +2275,29 @@ fn main() -> u8 {
             acc.render += lap!(); acc.frames += 1;
             render_ms += sys::time_ms() - t;
             let fmt = Fmt { red: fb.red_pos, green: fb.green_pos, blue: fb.blue_pos };
-            // vsync opt-in: a copia comeca junto com o vblank, entao o ponteiro de leitura nunca alcanca o de escrita (sem rasgo)
-            if let Some(h) = gp.hw.as_mut() { h.wait_vsync(); }
-            let tp = sys::time_ms();
             let one_to_one = (cv.w, cv.h) == if rot % 2 == 1 { (h, w) } else { (w, h) };
+            // C22.10: regra do feixe (Compasso): a cópia direto na tela só espera se o feixe for cruzar as linhas que ela
+            // escreve, e só até ele sair delas (no quadro inteiro, até o vblank). Sem feixe confiável: o vsync opt-in de
+            // antes (a cópia começa junto com o vblank)
+            let mut espera_feixe = 0u64;
+            let direct_screen = desk.as_ref().map_or(true, |d| d.direct());
+            // (com o vídeo preso ao vblank, o ritmo é o da C22.9: o desenho da interface já foi encaixado entre as bordas)
+            let beam_avail = compasso_on && direct_screen && !vpace.as_ref().is_some_and(|v| v.locked) && gp.hw.as_mut().is_some_and(|hh| hh.beam().is_some());
+            match gp.hw.as_mut() {
+                Some(hh) if beam_avail => {
+                    let (y0, y1) = match shell.last_damage().filter(|_| rot % 4 == 0 && one_to_one) { Some(d) => (d.1.max(0) as u32, d.3.max(0) as u32), None => (0, h as u32) };
+                    let escrita = compasso.prever_copia((y1.saturating_sub(y0) as usize * w) as f32 / 1e6);
+                    espera_feixe = esperar_feixe(&mut compasso, hh, y0, y1, escrita, plano.filter(|p| !p.imediato).map(|p| p.alvo));
+                }
+                Some(hh) => hh.wait_vsync(),
+                None => {}
+            }
+            let tp = sys::time_ms();
             // C3.121: retangulo FISICO do plano de video; a interface nao escreve ali (o video vem direto do YUV)
             let plane_phys = shell.video_plane().and_then(|r| if one_to_one { Some(r) } else { display::map_rect(r, cv.w, cv.h, w, h) });
             if last_plane_phys.is_some() && plane_phys != last_plane_phys { presenter.invalidate(); } // saiu/mudou: repinta a area antiga
             let px = if one_to_one {
-                match desk.as_mut() {
+                match desk.as_mut().filter(|d| !d.direct()) {
                     // C3.176: a interface vai para a camada (area) e o App Server compoe; o buraco do video e anunciado
                     // ANTES das linhas mudadas, para o servidor nunca pintar a camada por cima do video
                     Some(d) => {
@@ -1844,11 +2305,17 @@ fn main() -> u8 {
                         let (lp, ln) = d.layer();
                         // SEGURANCA: a area da camada tem `ln` pixels (passo da tela x altura) e vive enquanto `d` vive
                         let layer = unsafe { core::slice::from_raw_parts_mut(lp, ln) };
+                        presenter.set_damage_rects(shell.last_damage_rects());
                         let n = presenter.present_hole(cv, layer, pitch_px, fmt, rot, bright, sys::time_ms, plane_phys);
-                        if let Some((a, z)) = presenter.last_rows() { d.damage(a, z); }
+                        // C22.8: dano por retangulo (o servidor copia so o que mudou), ou ao menos a faixa de linhas
+                        match (presenter.last_rect(), presenter.last_rows()) {
+                            (Some((x0, y0, x1, y1)), _) => d.damage_rect(x0, y0, x1, y1),
+                            (None, Some((a, z))) => d.damage(a, z),
+                            _ => {}
+                        }
                         n
                     }
-                    None => presenter.present_hole(cv, dst, pitch_px, fmt, rot, bright, sys::time_ms, plane_phys),
+                    None => { presenter.set_damage_rects(shell.last_damage_rects()); presenter.present_hole(cv, dst, pitch_px, fmt, rot, bright, sys::time_ms, plane_phys) }
                 }
             } else {
                 let smooth = dcfg.smooth.unwrap_or(w * h <= 1_300_000);
@@ -1865,7 +2332,30 @@ fn main() -> u8 {
             }
             last_plane_phys = plane_phys;
             unsafe { core::arch::x86_64::_mm_sfence(); } // descarrega os buffers write-combining do framebuffer
+            // C22.10: o Compasso aprende o custo (pela área e pelas passadas) e mede o quadro
+            {
+                let t_end_us = fer_rt::kernel_kit::system_time();
+                let rects = shell.last_damage_rects();
+                let (mpx, passes) = if rects.is_empty() { ((w * h) as f32 / 1e6, 1) } else { (rects.iter().map(|r| ((r.2 - r.0) * (r.3 - r.1)) as f32).sum::<f32>() / 1e6, rects.len() as u32) };
+                let (pl, t0) = match plano.take() {
+                    Some(p) => (p, plano_em.min(t_ui_us)),
+                    None => (Plano { inicio: t_ui_us, alvo: compasso.proximo_vblank(t_end_us), previsto: compasso.prever(mpx, passes), imediato: true, continuo: false }, t_ui_us),
+                };
+                compasso.quadro_feito(&pl, &Medida { inicio: t0, fim_desenho: t_drawn_us, fim_copia: t_end_us, mpx, passadas: passes, mpx_copiados: px as f32 / 1e6, espera_feixe });
+                let (pa, pb) = compasso.custos_dano();
+                shell.set_damage_costs(pa, pb);
+                input_since_frame = false;
+            }
+            // C22.9: quanto custou o desenho com o vídeo preso ao vblank (o inteiro vira a estimativa do próximo)
+            if let Some(vp) = vpace.as_mut().filter(|vp| vp.locked) {
+                let ms = tsc().wrapping_sub(t_ui) as f32 / tsc_khz;
+                vp.note_ui(ms);
+                if ui_full { let us = (ms * 1000.0) as u64; ui_est_us = us.max(ui_est_us - ui_est_us / 16).clamp(1_000, 14_000); }
+            }
             pacer.presented(sys::time_ms());
+            // C27.6: a espera do feixe (até uma varredura inteira, ~17 ms, com 2 quadros por segundo) entrava como "Cópia" e como
+            // trabalho da volta: no Surface Go o Monitor mostrava 8 a 21 ms onde a cópia leva 3
+            { let w = (espera_feixe as f32 * tsc_khz / 1000.0) as u64; acc.feixe += w; acc.feixe_volta += w; }
             acc.present += lap!();
             pres_ms += sys::time_ms() - tp;
             pres_px += px as u64;
@@ -1887,6 +2377,9 @@ fn main() -> u8 {
                     frames, sys::time_ms() - t, pres_ms, pres_px / frames as u64, if presenter.incremental() { "incremental" } else { "completo" }, fm, fn_, im, in_);
             }
         }
+        // C22.10: quadro agendado que não precisou desenhar (a animação andou sem mudar nada): o próximo vai para o vblank
+        // seguinte, e o laço dorme até lá em vez de girar
+        if let Some(pl) = plano.take() { compasso.quadro_vazio(&pl); }
         // C3.120 (boot rapido): o que nao e preciso para o primeiro quadro sobe depois dele, uma etapa por volta do laco
         // (a interface ja aparece e responde entre uma etapa e outra). Sem quadro (tela apagada), sobe apos 2 s mesmo assim.
         if late_stage < 3 && (!first || sys::time_ms().saturating_sub(t_boot) > 2000) {
@@ -1907,6 +2400,7 @@ fn main() -> u8 {
             println!("[fer] boot tardio: etapa {} ({}) em {} ms; {} ms desde o inicio", late_stage, ["diagnosticos ACPI/Wi-Fi/audio", "relatorios do mapa de memoria", "net-svc"][late_stage as usize], sys::time_ms() - t_late, sys::time_ms() - t_boot);
             late_stage += 1;
         }
+        let pm_files = PartMark::new(shell.needs_redraw());
         let was_busy = shell.fs_busy();
         if was_busy && !jobs.busy() {
             let t0 = sys::time_ms();
@@ -2111,12 +2605,74 @@ fn main() -> u8 {
             drv_runs = 0;
             touch::save_text("/downloads/drivers.txt", &drivers.report_text(sys::time_ms()));
         }
+        pm_files.end(&mut acc, P_FILES, shell.needs_redraw());
+        let pm_sound = PartMark::new(shell.needs_redraw());
         for s in shell.take_sounds() { som.lock().play(s); }
         if let Some(p) = shell.take_peaks_request() { playback.want_peaks(p); }
         if let Some((p, pk)) = stall::timed!(stalls, "musica: decodificar", playback.pump(if jobs.busy() { None } else { Some(&mut usb) }, &mut som.lock(), &mut shell)) { shell.music_set_peaks(&p, pk); }
+        pm_sound.end(&mut acc, P_SOUND, shell.needs_redraw());
         // vídeo (H.264 em MP4) do player do navegador: decodifica até o instante do relógio (o do som, se houver)
         // C3.108: medido à parte (o Monitor mostra a linha "Vídeo" e o vídeo não conta como "sistema pesado": ele usa
         // de propósito o tempo que sobra, dentro do orçamento de cada volta)
+        // C22.9: a volta do vblank. Com o vídeo tocando no plano direto da tela, o quadro só troca logo depois da borda do
+        // vblank (o contador de quadros 0x70040 anda no começo dele): a volta espera a borda girando (no máximo a janela
+        // de 2 ms; o sono do fim da volta acorda 1,6 ms antes), escolhe o quadro pelo relógio fino do áudio e o copia
+        // em seguida, de cima para baixo, à frente do feixe. As outras voltas não trocam o quadro.
+        let vplay = video.active() && shell.video_clock().is_some() && last_plane_phys.is_some() && !shell.screen_off();
+        if vplay && vpace.is_none() {
+            let (period, hwv) = gp.hw.as_ref().map_or((16_667, false), |h| (h.frame_period_us(), h.vblank_ok()));
+            vclock.reset();
+            let mut v = fer_core::vpace::VPace::new(period, hwv);
+            v.locked = vsync_video_cfg;
+            vpace = Some(v);
+            vpace_saved = false;
+            if vsync_video_cfg { println!("[fer] video C22.9: preso ao vblank ({}; periodo {} us)", if hwv { "contador de quadros do painel" } else { "sem contador: grade pelo relogio" }, period); }
+            else { println!("[fer] video C22.9: solto (video_vsync=0): o quadro troca a cada volta, como antes; so medido"); }
+        }
+        if !vplay {
+            if let Some(mut v) = vpace.take() {
+                v.take_window();
+                let t = &v.total;
+                println!("[fer] video C22.9: ritmo do video: {} quadros, cadencia regular {:.1}%, {} atrasados, {} bordas perdidas, copia {:.1} ms (pior {:.1}); {} sonos, {} acordaram depois da borda (pior +{:.1} ms); interface {} desenhos (pior {:.1} ms), {} adiados",
+                    t.frames, t.regular_pct(), t.late_frames, t.late_edges, t.blit_ms / t.frames.max(1) as f32, t.blit_max_ms, t.sleeps, t.wake_late, t.wake_late_max_us as f32 / 1000.0, t.ui_draws, t.ui_max_ms, t.ui_deferred);
+                // o arquivo só com o vídeo parado (nada de gravar no disco com ele tocando)
+                if !vpace_saved {
+                    vpace_saved = true;
+                    let mode = if !v.locked { "solto (video_vsync=0): troca a cada volta, como antes" } else if v.hw { "preso ao vblank pelo contador do painel" } else { "grade de 60 Hz pelo relogio (sem contador)" };
+                    let mut txt = alloc::format!("Fer {} - ritmo do ultimo video (C22.9)\n", env!("CARGO_PKG_VERSION"));
+                    txt.push_str(&alloc::format!("modo: {}\nperiodo da varredura: {} us\nquadros na tela: {}\n", mode, v.period_us, t.frames));
+                    txt.push_str(&alloc::format!("cadencia regular: {:.2}% ({} quebras: varreduras diferentes do que o tempo dos quadros pede, ou quadros pulados)\n", t.regular_pct(), t.irregular));
+                    txt.push_str(&alloc::format!("quadros que chegaram atrasados do decodificador: {}\nbordas do vblank perdidas (a volta chegou tarde): {}\n", t.late_frames, t.late_edges));
+                    txt.push_str(&alloc::format!("espera media pela borda: {:.2} ms\ncopia do quadro: {:.2} ms em media, pior {:.2} ms\n", t.spin_us as f32 / 1000.0 / t.edges.max(1) as f32, t.blit_ms / t.frames.max(1) as f32, t.blit_max_ms));
+                    txt.push_str(&alloc::format!("deslocamento de fase final: {:+.1} ms\nsonos ate a borda: {}, acordaram depois da borda: {} (pior atraso +{:.1} ms)\n", v.bias() * 1e3, t.sleeps, t.wake_late, t.wake_late_max_us as f32 / 1000.0));
+                    txt.push_str(&alloc::format!("desenhos da interface durante o video: {} (media {:.2} ms, pior {:.2} ms); adiados para nao cruzar a borda: {}\n",
+                        t.ui_draws, t.ui_ms / t.ui_draws.max(1) as f32, t.ui_max_ms, t.ui_deferred));
+                    touch::save_text("/downloads/video-ritmo.txt", &txt);
+                }
+            }
+        }
+        let mut vedge = 0u64;
+        let mut vpick = video::Pick::default();
+        if vturn_done {
+            // a volta do vblank já escolheu e copiou o quadro no começo do laço: aqui só mensagens e decodificação
+            vpick = video::Pick { now: false, smooth: None, bias: 0.0, defer_io: false };
+        } else if let Some(vp) = vpace.as_mut().filter(|v| !v.locked) {
+            // modo antigo: escolhe a cada volta e copia na hora; a "borda" é o agora (só para medir a cadência)
+            vedge = fer_rt::kernel_kit::system_time();
+            let _ = vp;
+        } else if let Some(vp) = vpace.as_mut() {
+            let now = fer_rt::kernel_kit::system_time();
+            if vp.due(now) {
+                vedge = vblank_edge(vp, gp.hw.as_mut(), now);
+                let src = som.lock().audio_clock_now(); // só o do áudio (o do player já é o tempo do sistema)
+                let smooth = src.map(|a| vclock.update(a, fer_rt::kernel_kit::system_time()));
+                vpick = video::Pick { now: true, smooth, bias: vp.bias(), defer_io: true };
+            } else {
+                vpick = video::Pick { now: false, smooth: None, bias: 0.0, defer_io: false };
+            }
+        }
+        video.set_pick(vpick);
+        video.set_io_deadline(vpace.as_ref().filter(|v| v.locked).and_then(|vp| io_deadline(vp, shell.needs_redraw(), ui_est_us)));
         if !jobs.busy() {
             let tv = tsc();
             let t0 = sys::time_ms();
@@ -2130,6 +2686,14 @@ fn main() -> u8 {
             if decode && video.active() { pacer.ran(fer_core::pacer::Task::VideoDecode, sys::time_ms(), sys::time_ms().saturating_sub(t0)); }
             acc.video += tsc().wrapping_sub(tv);
         }
+        if let (Some(vp), Some((pts, tp))) = (vpace.as_mut(), video.picked) { vp.note_pick(pts, tp, vedge); vdiag_pick = Some((pts, tp, vp.bias())); }
+        // C22.9: a cada 2 s, os relógios da escolha (serial): o do shell, o fino do áudio, o usado e o último quadro
+        if let Some((p, t, b)) = vdiag_pick.filter(|_| vdiag_on && vpace.is_some() && sys::time_ms().saturating_sub(vdiag_ms) >= 2000) {
+            vdiag_ms = sys::time_ms();
+            let base = shell.video_clock().unwrap_or(-1.0) as f64;
+            println!("[fer] video C22.9: relogio do shell {:.3} s, escolha {:.3} s ({:+.1} ms, fase {:+.1} ms), quadro pts {:.3} ({:+.1} ms vencido), fila {}; relogio filtrado: {} ressincronizacoes, maior desvio {:.1} ms",
+                base, t, (t - base) * 1e3, b * 1e3, p, (t - p) * 1e3, video.ready_len(), vclock.resyncs, vclock.worst_err * 1e3);
+        }
         // C3.121: quadro novo no plano: do YUV direto para o retangulo do framebuffer, numa passada. Nao redesenha a
         // interface, nao passa pelo canvas, nao compara linhas: so os pixels do video sao escritos.
         if let Some(r) = last_plane_phys.filter(|_| video.plane_pending() && !shell.screen_off()) {
@@ -2137,17 +2701,25 @@ fn main() -> u8 {
             let bright = if hw_ok { 1.0 } else { shell.brightness() };
             // C3.177: com o plano por hardware, um quadro novo e uma escrita (troca no vblank): sem espera, sem pixels
             if !try_overlay(&mut video, gp.hw.as_mut(), r, bright, false) {
-                if let Some(h) = gp.hw.as_mut() { h.wait_vsync(); }
+                // C22.9: preso ao vblank, a volta já está na borda (nada de esperar outra)
+                if !vpace.as_ref().is_some_and(|v| v.locked) { if let Some(h) = gp.hw.as_mut() { h.wait_vsync(); } }
                 video.blit_plane(dst, pitch_px, r, plane_format(&fb, bright), false);
                 unsafe { core::arch::x86_64::_mm_sfence(); }
             }
+            if let Some(vp) = vpace.as_mut() { vp.note_blit(tsc().wrapping_sub(tv) as f32 / tsc_khz); }
             acc.video += tsc().wrapping_sub(tv);
+        }
+        // C22.9: o que esperou a cópia (blocos do pendrive pedidos pelo motor)
+        if vpick.defer_io {
+            if let Some(vp) = vpace.as_ref() { video.set_io_deadline(io_deadline(vp, shell.needs_redraw(), ui_est_us)); }
+            video.late_work(&mut usb);
         }
         // C3.177: o video saiu da tela (coberto, fechado, girado): o plano por hardware desliga e devolve a DDB ao plano 1
         if last_plane_phys.is_none() || !video.active() {
             if let Some(h) = gp.hw.as_mut() { if h.overlay_active() { h.overlay_hide(); video.overlay_shown(false); presenter.invalidate(); shell.request_redraw(); } }
         }
         // app Vídeos: varredura e capas (um passo por volta, nunca com vídeo tocando)
+        let pm = PartMark::new(shell.needs_redraw());
         if !jobs.busy() {
             let t0 = sys::time_ms();
             if pacer.may_run(fer_core::pacer::Task::Library, t0, touch_down) {
@@ -2155,6 +2727,8 @@ fn main() -> u8 {
                 pacer.ran(fer_core::pacer::Task::Library, sys::time_ms(), sys::time_ms().saturating_sub(t0));
             }
         }
+        pm.end(&mut acc, P_VIDLIB, shell.needs_redraw());
+        let pm_sound = PartMark::new(shell.needs_redraw());
         // C3.123: a cada 5 s, quanto tempo a tela levou para responder à entrada (e quanto trabalho de fundo esperou)
         if sys::time_ms().saturating_sub(pacer_at) >= 5000 {
             pacer_at = sys::time_ms();
@@ -2172,10 +2746,12 @@ fn main() -> u8 {
         // o relógio do app só anda quando a faixa realmente sai pelo som; faixa que falhou não fica "tocando" calada
         shell.music_hold(playback.holding(&shell));
         if playback.failed(&shell) && shell.music_playing() { shell.music_stop(); }
-        stall::timed!(stalls, "som.update", som.lock().update(shell.music_track(), shell.music_pos(), shell.music_playing(), shell.volume()));
+        stall::timed!(stalls, "som.update", som.lock().update(shell.music_track(), shell.music_pos(), shell.music_playing(), shell.volume(), shell.envolvente()));
         // C3.125: relógio mestre = o áudio que saiu pelo HDA (música e vídeo com som seguem este, não o relógio da tela)
         if let Some(t) = som.lock().audio_clock() { shell.music_audio_clock(t); }
+        pm_sound.end(&mut acc, P_SOUND, shell.needs_redraw());
         shell.set_music_note(&if !playback.status.is_empty() { playback.status.clone() } else if scan_busy { scan_note.clone() } else if som_auto && !som.lock().sound_ready() { "Sem driver de som: a reprodução é silenciosa".into() } else { String::new() });
+        let pm = PartMark::new(shell.needs_redraw());
         {
             let mut pressed: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
             stall::timed!(stalls, "acpi-svc: mensagens", acpi.poll(&mut shell, sys::time_ms(), &mut pressed));
@@ -2183,7 +2759,14 @@ fn main() -> u8 {
             media::flush_log();
             for b in pressed { shell.hw_button(b); }
             shell.set_battery(acpi.battery.map(|(pct, charging)| fer_core::shell::BatteryInfo { pct, charging }));
+            // C25: o detalhe para Configurações → Bateria e o testador do Monitor
+            shell.set_battery_detail(acpi.detail.map(|d| fer_core::shell::BatteryDetail { pct: d.pct, state: d.state, ac: d.ac, critical: d.critical, count: d.count,
+                minutes: d.minutes, volt_mv: d.volt_mv, power_mw: d.power_mw, remaining_mwh: d.remaining_mwh, full_mwh: d.full_mwh, design_mwh: d.design_mwh,
+                design_mv: d.design_mv, cycles: d.cycles }));
+            if let Some(n) = acpi.names.take() { shell.set_battery_names(&n); }
         }
+        pm.end(&mut acc, P_ACPI, shell.needs_redraw());
+        let pm_svc = PartMark::new(shell.needs_redraw());
         // C21: vigia dos serviços (rede e mídia; bateria/botões no `acpi.poll`): quem caiu é recriado sozinho
         let now_s = sys::time_ms();
         if now_s >= sup_next {
@@ -2276,7 +2859,7 @@ fn main() -> u8 {
         }
         if let Some(a) = shell.take_power_action() {
             // C22.4: o que ainda esperava para ir ao disco vai agora (o kernel descarrega o disco antes de desligar)
-            prefs_saver.flush(prefs::Prefs::of(shell.brightness(), shell.volume()));
+            prefs_saver.flush(prefs::Prefs::da(&shell));
             if let Some(mut ww) = wall_writer.take() {
                 if ww.finish() && prefs::save_cfg(WALL_FILE, &alloc::format!("{} {}\n", fer_core::wallpaper::COUNT, ww.tag)) { println!("[fer] papel de parede: {} (foto), gravado no disco", fer_core::wallpaper::COUNT); }
             }
@@ -2289,7 +2872,10 @@ fn main() -> u8 {
             println!("[fer] power falhou (errno {}): sem CAP_POWER?", r);
             shell.lock_now();
         }
-        acc.update += tsc().wrapping_sub(mark);
+        pm_svc.end(&mut acc, P_SVC, shell.needs_redraw());
+        // C27.3: `lap!` avança a marca. Antes somava sem avançar: o mesmo trecho ia para "Atualização" e de novo para
+        // "Espera", e o "trabalho por volta" do Monitor saía 0 quando esse trecho era o mais pesado
+        acc.update += lap!();
         // dedo na tela ou animando: nao dorme (o Monitor mostrou o sono de 8-12 ms arredondado a 10-20 ms como 70% da volta).
         // C3.130: o relogio do kernel e de 1 ms, entao o sono pedido e o sono dado. Video tocando: 3 ms (o quadro da hora sai
         // no maximo 3 ms atrasado; antes o `sleep_ms(1)` virava 10..20 ms e derrubava o 1080p para ~20 qps). Parado com
@@ -2297,27 +2883,56 @@ fn main() -> u8 {
         let video_playing = shell.video_clock().is_some();
         // C22.1: com toque e sem dedo na tela, 16 ms (60 Hz): o input-svc lê o painel e guarda tudo no anel, então
         // acordar a cada 8 ms só gastava bateria e esquentava o tablet; tocando, continua 0
+        // C27.6: com o vídeo tocando ATRÁS de outra janela não há quadro para mostrar: 16 ms, como com música (eram 3 ms:
+        // ~300 voltas por segundo e um quarto de um núcleo só para o som, que tem mais de 1 s pronto)
         // C22.7: com a porta de acordar, parado e sem ninguém digitando há 2 s, 33 ms: o input-svc acorda a interface na
-        // hora em que o dedo encosta (porta "gui-acorda"), então o primeiro toque não espera o fim do sono
+        // hora em que o dedo encosta (campainha; C27: pela volta da interface), então o primeiro toque não espera o fim do sono
         let quiet = wake_port.is_some() && sys::time_ms().saturating_sub(last_input_ms) > 2000;
-        let wait = if shell.screen_off() { 30 } else if jobs.busy() { 2 } else if touch_down || shell.is_animating() || ranim.is_some() { 0 } else if video_playing { 3 } else if touch.is_some() { if quiet { 33 } else { 16 } } else if som.lock().busy() { 8 } else if shell.is_ambient() { 60 } else { 25 };
-        if wait > 0 {
-            match wake_port.as_ref() {
-                Some(p) => {
-                    let t0w = sys::time_ms();
-                    let woke = p.buffer_size_etc(fer_rt::kernel_kit::B_RELATIVE_TIMEOUT, wait * 1000).is_ok();
-                    let mut b = [0u8; 4];
-                    while p.read_etc(&mut b, fer_rt::kernel_kit::B_RELATIVE_TIMEOUT, 0).is_ok() {}
-                    let took = sys::time_ms().saturating_sub(t0w);
-                    if woke { wake_stats.0 += 1; }
-                    // passou do prazo (o defeito da tentativa da C22.3): conta e mostra no serial
-                    if took > wait + 4 { wake_stats.1 += 1; wake_stats.2 = wake_stats.2.max(took - wait); }
-                }
-                None => sys::sleep_ms(wait),
-            }
+        // C25: tela apagada sem música, vídeo nem trabalho de fundo: 250 ms (o botão liga/desliga e o toque acordam a
+        // interface na hora pela campainha na volta dela, C27); antes eram 30 ms a noite inteira
+        // C26: a música, o vídeo e o trabalho de fundo seguram o sono profundo; nele a volta dura 1 s (o botão
+        // liga/desliga e o toque acordam a interface na hora pela porta)
+        let bg_busy = som.lock().busy() || video_playing || jobs.busy();
+        shell.set_background_busy(bg_busy);
+        let off_wait = if bg_busy { 30 } else if wake_port.is_some() { if shell.deep_sleeping() { 1000 } else { 250 } } else { 100 };
+        let wait: u64 = if shell.screen_off() { off_wait } else if jobs.busy() { 2 } else if touch_down || shell.is_animating() || ranim.is_some() { 0 } else if video_playing && !shell.video_hidden() { 3 } else if touch.is_some() { if quiet { 33 } else { 16 } } else if som.lock().busy() { 8 } else if shell.is_ambient() { 60 } else { 25 };
+        // C22.9: a espera vai até o PRAZO da volta, não é um sono fixo depois do trabalho: uma volta que já trabalhou 30 ms
+        // dorme só o que falta para os 33 (antes dormia 33 a mais, e o Monitor mostrava "descanso" com a interface lenta)
+        let worked_ms = (tsc().wrapping_sub(t_loop) as f32 / tsc_khz) as u64;
+        let wait = if wait > 3 { wait.saturating_sub(worked_ms).max(1) } else { wait };
+        // C22.9: vídeo preso ao vblank: dorme até 1,6 ms antes do próximo vblank (em µs), em vez de acordar a cada 3 ms
+        // C22.10: com quadro pendente, dorme até o início planejado do próximo: um quadro por varredura (antes, animando, o
+        // laço não dormia e desenhava várias vezes por varredura). Com o dedo na tela, no máximo 2 ms (a leitura do toque)
+        let frame_wait_us: Option<u64> = if compasso_on && ranim.is_none() && !jobs.busy() && !shell.screen_off() && !vpace.as_ref().is_some_and(|v| v.locked) && (shell.needs_redraw() || shell.is_animating()) {
+            let n = fer_rt::kernel_kit::system_time();
+            let pl = planejar_quadro(&mut compasso, &shell, n, input_since_frame, touch_down);
+            let fw = pl.inicio.saturating_sub(n);
+            Some(if touch_down { fw.min(2_000) } else { fw })
+        } else { None };
+        let wait_us = match vpace.as_ref() {
+            // com desenho pendente (adiado na volta do vblank), não dorme: a próxima volta desenha
+            // adiado por não caber: dorme até a borda, mas se uma borda acabou de ser atendida nesta volta (a do meio
+            // do laço), volta já para desenhar no melhor momento
+            Some(v) if v.locked && video_playing && wait == 3 && shell.needs_redraw() && (!ui_budget_defer || v.just_after_edge(fer_rt::kernel_kit::system_time())) => 0,
+            Some(vp) if vp.locked && video_playing && wait == 3 => vp.sleep_us(fer_rt::kernel_kit::system_time()),
+            _ => match frame_wait_us { Some(f) if wait == 0 => f, Some(f) => f.min(wait * 1000), None => wait * 1000 },
+        };
+        let wait = wait_us.div_ceil(1000);
+        let vwake_want = (vpace.as_ref().is_some_and(|v| v.locked) && video_playing && wait_us > 0).then(|| fer_rt::kernel_kit::system_time() + wait_us);
+        if wait_us > 0 {
+            // C27: dorme na própria volta. A campainha do toque e do botão, as respostas dos serviços e (com a tela
+            // acesa) os eventos acordam na hora; o progresso de download espera o fim do prazo
+            let t0w = sys::time_ms();
+            let woke = ipc::wait(wait_us, shell.screen_off());
+            let took = sys::time_ms().saturating_sub(t0w);
+            if woke { wake_stats.0 += 1; }
+            // passou do prazo (o defeito da tentativa da C22.3): conta e mostra no serial
+            if took > wait + 4 { wake_stats.1 += 1; wake_stats.2 = wake_stats.2.max(took - wait); }
         }
+        if let (Some(want), Some(vp)) = (vwake_want, vpace.as_mut()) { vp.note_wake(want, fer_rt::kernel_kit::system_time()); }
         if sys::time_ms().saturating_sub(wake_stats.3) >= 30_000 {
-            if wake_stats.0 > 0 || wake_stats.1 > 0 { println!("[fer] sono: {} acordadas pelo toque, {} sonos alem do prazo (pior +{} ms) em 30 s", wake_stats.0, wake_stats.1, wake_stats.2); }
+            let r = ipc::stats();
+            if wake_stats.0 > 0 || wake_stats.1 > 0 { println!("[fer] sono: {} acordadas pela volta, {} sonos alem do prazo (pior +{} ms) em 30 s; rodovias desde o boot: ida {}, volta {} ({} respostas, {} campainhas)", wake_stats.0, wake_stats.1, wake_stats.2, r.ida, r.volta, r.respostas, r.campainhas); }
             wake_stats = (0, 0, 0, sys::time_ms());
         }
         // Ultima medicao do ciclo: nao atualiza `mark`, que nao sera lido novamente nesta iteracao.
@@ -2325,13 +2940,14 @@ fn main() -> u8 {
         acc.sleep += slept;
         // C22.3: a volta conta só o TRABALHO (sem o sono): antes o Monitor mostrava "15,8 ms por volta" com a interface
         // parada, que era só ela dormindo 16 ms esperando o próximo evento
-        let cyc = tsc().wrapping_sub(t_loop).saturating_sub(slept);
+        let cyc = tsc().wrapping_sub(t_loop).saturating_sub(slept).saturating_sub(core::mem::take(&mut acc.feixe_volta));
         acc.loops += 1; acc.cycle += cyc; acc.cycle_max = acc.cycle_max.max(cyc);
         // entrega ao Monitor a cada ~0,5 s
         let nowm = sys::time_ms();
         if nowm.saturating_sub(win_ms0) >= 500 {
             let dm = (nowm - cal_ms0).max(1);
             let khz = if dm >= 100 { tsc().wrapping_sub(cal_tsc0) / dm } else { 1_600_000 }.max(100_000) as f32; // ciclos por ms
+            tsc_khz = khz;
             let ms = |t: u64| t as f32 / khz;
             let secs = (nowm - win_ms0) as f32 / 1000.0;
             let lp = acc.loops.max(1) as f32;
@@ -2341,24 +2957,107 @@ fn main() -> u8 {
             prev_polls = polls; prev_empty = empty;
             let (live, peak) = fer_rt::rt::heap_stats();
             hist.push(ms(acc.cycle_max));
+            // C22.9: a atualização por parte, quem pediu os quadros e o processador
+            let mut parts: Vec<(alloc::string::String, f32)> = (P_NET..PARTS.len()).map(|i| (PARTS[i].into(), ms(acc.parts[i]) / lp)).collect();
+            let known: u64 = acc.parts[P_NET..].iter().sum();
+            parts.push(("outros".into(), ms(acc.update.saturating_sub(acc.video).saturating_sub(known)) / lp));
+            parts.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
+            let mut why: Vec<(alloc::string::String, f32)> = (0..PARTS.len()).filter(|&i| acc.why[i] > 0).map(|i| (PARTS[i].into(), acc.why[i] as f32 / secs)).collect();
+            if why_monitor > 0 { why.push(("Monitor (números novos)".into(), why_monitor as f32 / secs)); }
+            why.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
+            let partial_per_s = (shell.frames_partial - partial_prev) as f32 / secs;
+            partial_prev = shell.frames_partial;
+            // C22.9: o ritmo do vídeo nesta janela
+            // C22.9: quem gastou o processador nesta janela (% de um núcleo)
+            let procs_line = {
+                let now_us = fer_rt::kernel_kit::system_time();
+                let dt = now_us.saturating_sub(proc_prev_us).max(1) as f32;
+                proc_prev_us = now_us;
+                let mut cur = alloc::collections::BTreeMap::new();
+                let mut rows: Vec<(f32, alloc::string::String)> = Vec::new();
+                for (pid, name, us) in sys::proc_cpu() {
+                    let d = proc_prev.get(&pid).map_or(0, |&p| us.saturating_sub(p));
+                    cur.insert(pid, us);
+                    if d > 0 { rows.push((100.0 * d as f32 / dt, name)); }
+                }
+                proc_prev = cur;
+                rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal));
+                let top: Vec<alloc::string::String> = rows.iter().filter(|r| r.0 >= 0.5).take(6).map(|(p, n)| alloc::format!("{} {:.0}", n, p)).collect();
+                if top.is_empty() { alloc::string::String::new() } else { alloc::format!("Processos (% de um núcleo): {}", top.join(" · ")) }
+            };
+            let vline = match vpace.as_mut() { Some(vp) => { let w = vp.take_window(); fer_core::vpace::monitor_line(&w, secs, Some(vp)) } None => alloc::string::String::new() };
+            let cpu_now = sys::cpu_stats();
+            // C22.9: o repouso (MWAIT C6 ou hlt) e quanto o pacote ficou nos estados fundos (é o que esfria o tablet)
+            let idle_now = sys::cpu_idle();
+            let idle_line = match (idle_prev.as_ref(), idle_now.as_ref()) { (Some(a), Some(b)) => sys::cpu_idle_text(a, b), _ => alloc::string::String::new() };
+            idle_prev = idle_now;
+            // C25: energia do processador (RAPL) e acordadas por segundo, para o Monitor e o testador da bateria
+            let energy_now = sys::energy();
+            let er = match (energy_prev.as_ref(), energy_now.as_ref()) { (Some(a), Some(b)) => sys::energy_rates(a, b, khz as u64), _ => None };
+            let epp = energy_now.map_or(0, |e| e.epp);
+            let rapl = energy_now.is_some_and(|e| e.rapl);
+            energy_prev = energy_now;
+            let (pkg_mw, cores_mw, gfx_mw, wakes_per_s) = er.unwrap_or((0, 0, 0, 0.0));
+            if er.is_some() { shell.set_energy(fer_core::shell::EnergySample { rapl, pkg_mw, cores_mw, gfx_mw, wakes_per_s, epp }); }
+            let (mut cpu_cores, mut cpu_busy) = (Vec::new(), 0.0f32);
+            if let (Some(a), Some(b)) = (cpu_prev, cpu_now) {
+                let dt = b.tsc.wrapping_sub(a.tsc).max(1) as f32;
+                for i in 0..(b.cpus as usize).min(8) { cpu_cores.push((100.0 * (1.0 - b.idle[i].wrapping_sub(a.idle[i]) as f32 / dt)).clamp(0.0, 100.0)); }
+                if !cpu_cores.is_empty() { cpu_busy = cpu_cores.iter().sum::<f32>() / cpu_cores.len() as f32; }
+            }
+            let c = cpu_now.unwrap_or_default();
+            cpu_prev = cpu_now;
+            // IA32_THERM_STATUS: bit 31 = leitura valida, 22:16 = graus abaixo do limite; bit 0 = segurado pela
+            // temperatura agora, bit 10 = segurado pelo limite de energia agora (o mesmo no do pacote)
+            let headroom = (c.therm & sys::THERM_READING_VALID != 0).then_some(((c.therm >> 16) & 0x7F) as u32);
+            let lim = sys::THERM_NOW | sys::THERM_POWER_LIMIT_NOW;
+            let throttled = c.therm & lim != 0 || c.pkg_therm & lim != 0;
+            let cpu_mode = match c.mode { 1 => "HWP", 2 => "nominal", _ => if c.flags & sys::CPU_F_OFF != 0 { "desligado (fer.cpufreq=0)" } else if c.flags & sys::CPU_F_INTEL != 0 { "nenhum" } else { "" } }.into();
             let pd = fer_core::shell::PerfData {
                 boot_map: boot_map.clone(),
                 uptime_s: (nowm / 1000) as u32,
                 loops_per_s: acc.loops as f32 / secs, fps: acc.frames as f32 / secs,
                 cycle_ms: ms(acc.cycle) / lp, cycle_max_ms: ms(acc.cycle_max),
                 touch_ms: ms(acc.touch) / lp, input_ms: ms(acc.input) / lp, update_ms: ms(acc.update.saturating_sub(acc.video)) / lp, video_ms: ms(acc.video) / lp, sleep_ms: ms(acc.sleep) / lp,
-                render_ms: ms(acc.render) / fr, present_ms: ms(acc.present) / fr,
+                render_ms: ms(acc.render) / fr, present_ms: ms(acc.present.saturating_sub(acc.feixe)) / fr,
                 touch_polls_per_s: dp as f32 / secs, i2c_read_ms: ms(acc.poll_ticks) / acc.polls.max(1) as f32,
                 empty_pct: if dp > 0 { 100.0 * de as f32 / dp as f32 } else { 0.0 }, i2c_errors: errs, touch_active: touch.is_some() && !touch_dead,
                 heap_kib: (live / 1024) as u32, heap_peak_kib: (peak / 1024) as u32, heap_limit_kib: (fer_rt::rt::heap_size() / 1024) as u32,
                 hist: { if hist.len() > 120 { let k = hist.len() - 120; hist.drain(..k); } hist.clone() },
+                update_parts: parts, redraw_why: why, partial_per_s,
+                cpu_mhz: c.cur_mhz, cpu_base_mhz: c.base_mhz, cpu_busy_pct: cpu_busy, cpu_cores, cpu_headroom_c: headroom, cpu_throttled: throttled, cpu_mode,
+                cpu_smp: if cpu_now.is_some() {
+                    let mut t = sys::smp_text(c.smp, c.cpus);
+                    let l = sys::lapic_text(c.lapic_notes, c.lapic_base);
+                    if !l.is_empty() { t.push_str(" ("); t.push_str(&l); t.push(')'); }
+                    t
+                } else { alloc::string::String::new() },
+                cpu_smp_ok: c.smp & 0xFF == 1 && c.cpus >= (c.smp >> 8) & 0xFF,
+                video_line: vline,
+                frame_line: compasso.linha_monitor(secs),
+                procs_line,
+                audio_line: som.lock().monitor_line(),
+                idle_line,
+                pkg_mw, cores_mw, gfx_mw, wakes_per_s, epp,
+                bat: Default::default(),
             };
+            // C22.9: o mesmo que o Monitor mostra, em texto, a cada 10 s (para mandar o arquivo em vez de fotos)
+            if nowm.saturating_sub(perf_file_at) >= 10_000 {
+                perf_file_at = nowm;
+                let mut t = alloc::format!("Fer {} — desempenho aos {} s ({:.0} voltas/s, {:.0} quadros/s; volta media {:.1} ms, pior {:.0} ms)\n", env!("CARGO_PKG_VERSION"), nowm / 1000, pd.loops_per_s, pd.fps, pd.cycle_ms, pd.cycle_max_ms);
+                t.push_str(&alloc::format!("desenho {:.1} ms/quadro, copia {:.1} ms/quadro, atualizacao {:.1} ms/volta, video {:.1}, toque {:.1}, entrada {:.1}, espera {:.1}\n", pd.render_ms, pd.present_ms, pd.update_ms, pd.video_ms, pd.touch_ms, pd.input_ms, pd.sleep_ms));
+                for (_, l) in fer_core::shell::perf_extra_lines(&pd) { t.push_str(&l); t.push('\n'); }
+                for (_, l) in fer_core::shell::perf_advise(&pd) { t.push_str("- "); t.push_str(&l); t.push('\n'); }
+                touch::save_text("/downloads/desempenho-agora.txt", &t);
+            }
             // teste do toque: onde vai o tempo do laço (para separar desenho, toque, serviços)
             if touch::test_mode() && (touch_down || was_down) {
                 println!("[perf] laco: {:.0} voltas/s {:.0} quadros/s | volta media {:.1} ms maior {:.0} ms | toque {:.1} entrada {:.1} atualizar {:.1} dormir {:.1} | desenho {:.1} entrega {:.1} ms/quadro",
                     pd.loops_per_s, pd.fps, pd.cycle_ms, pd.cycle_max_ms, pd.touch_ms, pd.input_ms, pd.update_ms, pd.sleep_ms, pd.render_ms, pd.present_ms);
             }
+            let d0 = shell.needs_redraw();
             shell.set_perf(pd);
+            why_monitor = (!d0 && shell.needs_redraw()) as u32;
             acc = Acc::default();
             win_ms0 = nowm; let _ = win_tsc0; win_tsc0 = tsc();
             if nowm - cal_ms0 > 4000 { cal_ms0 = nowm; cal_tsc0 = tsc(); }

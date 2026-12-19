@@ -98,6 +98,15 @@ impl Shell {
                 self.dirty = true;
                 (0, Vec::new())
             }
+            (RemoteApp::Videos, fp::CTL_CLIP) => {
+                let Some(t) = text() else { return (-fp::EINVAL, Vec::new()) };
+                self.files_clip_from_app(t.lines().map(String::from).collect());
+                (0, Vec::new())
+            }
+            (RemoteApp::Videos, fp::CTL_VIDS_DELETE) => {
+                let Some(t) = text() else { return (-fp::EINVAL, Vec::new()) };
+                (if self.files_delete_paths(t.lines().map(String::from).collect()) { 0 } else { -fp::EBUSY }, Vec::new())
+            }
             (RemoteApp::Videos, fp::CTL_MUTE) => { self.vids_mute_toggle(); (0, Vec::new()) }
             _ => (-fp::EINVAL, Vec::new()),
         }

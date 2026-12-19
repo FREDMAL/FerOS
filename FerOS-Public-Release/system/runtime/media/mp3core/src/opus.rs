@@ -107,6 +107,8 @@ pub struct OggOpus {
     pub secs: f32,
     pub errors: u32,
     want_seek: Option<f32>,
+    /// C27.7: mistura de cinema (só com mais de 2 canais).
+    cinema: crate::cinema::Cinema,
     done: bool,
 }
 
@@ -144,7 +146,7 @@ pub fn open(s: &mut dyn Source) -> Option<(Meta, OggOpus)> {
     let st = OggOpus {
         dec, serial, first: off, len, pos: off, queue: pk.out.split_off(2).into_iter().map(|x| x.0).collect(), partial: Vec::new(), skip_cont: false,
         pcm: vec![0f32; MAX_FRAME * head.channels], pending: Vec::new(), pending_at: 0, gpos: 0, end, skip_to: head.pre_skip, gain,
-        rate: 48000, channels: 2, secs, errors: 0, want_seek: None, done: false, head,
+        rate: 48000, channels: 2, secs, errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova(), done: false, head,
     };
     Some((m, st))
 }
@@ -198,7 +200,7 @@ impl OggOpus {
             self.pending.clear();
             self.pending_at = 0;
             if to > from {
-                let (wl, wr) = crate::vorbis::downmix_weights(ch);
+                let (wl, wr) = crate::cinema::pesos(ch);
                 let g = self.gain;
                 for i in (from - start) as usize..(to - start) as usize {
                     let f = &self.pcm[i * ch..i * ch + ch];
@@ -211,8 +213,9 @@ impl OggOpus {
                             (l, r)
                         }
                     };
-                    self.pending.push(to16(l * g));
-                    self.pending.push(to16(r * g));
+                    let (l, r) = if ch > 2 { self.cinema.sai(l * g, r * g) } else { (to16(l * g), to16(r * g)) };
+                    self.pending.push(l);
+                    self.pending.push(r);
                 }
                 return true;
             }
@@ -288,7 +291,7 @@ impl OggOpus {
             dec: MultistreamDecoder::new(SampleRate::Hz48000, h.channels, h.streams, h.coupled, &h.mapping).ok()?,
             head: h.clone(), serial: self.serial, first: self.first, len: self.len, pos: self.first, queue: Vec::new(), partial: Vec::new(), skip_cont: false,
             pcm: vec![0f32; MAX_FRAME * h.channels], pending: Vec::new(), pending_at: 0, gpos: 0, end: self.end, skip_to: h.pre_skip, gain: self.gain,
-            rate: 48000, channels: 2, secs: self.secs, errors: 0, want_seek: None, done: false,
+            rate: 48000, channels: 2, secs: self.secs, errors: 0, want_seek: None, cinema: crate::cinema::Cinema::nova(), done: false,
         })
     }
 }
@@ -365,7 +368,7 @@ mod tests {
     #[test]
     fn surround_5_1_is_mixed_down() {
         let (_, out, errors) = decode_all(&file("opus51.opus"));
-        let want = as_i16(&file("opus51_stereo.s16"));
+        let want = crate::cinema::pela_cinema(&as_i16(&file("opus51_cinema.s16"))); // C27.7
         assert_eq!(errors, 0);
         let n = out.len().min(want.len());
         assert!((out.len() as i64 - want.len() as i64).abs() <= 2 * 960, "{} vs {}", out.len(), want.len());

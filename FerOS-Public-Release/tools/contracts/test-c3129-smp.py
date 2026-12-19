@@ -35,7 +35,7 @@ checks = {
     'trampolim usa o mapa provisorio do boot (sem NX, abaixo de 4 GiB)': '.global pml4_table' in boot and 'cr3 >= (1 << 32)' in hw,
     'INIT-SIPI-SIPI com atrasos medidos pelo TSC calibrado no PIT': 'send_ipi(id, 0x4500)' in hw and 'send_ipi(id, 0x4600 | vector)' in hw and 'udelay(10_000)' in hw and 'fn calibrate()' in hw,
     'AP que nao responde nao arrisca o proximo (pilha errada)': 'parando a partida aqui' in hw,
-    'APIC no modo que o firmware deixou (xAPIC MMIO ou x2APIC MSR)': 'MODE_X2APIC' in hw and 'map_kernel_rw_2m' in hw and '0x800 + (reg >> 4)' in hw,
+    'APIC no modo que o firmware deixou (xAPIC MMIO ou x2APIC MSR)': 'MODE_X2APIC' in hw and ('map_kernel_rw_2m' in hw or 'map_kernel_mmio_2m_force' in hw) and '0x800 + (reg >> 4)' in hw,  # C22.9: a forma que refaz sem cache
     'LINT0 ExtINT so no BSP (o PIT continua pelo PIC)': 'wr(R_LINT0, 0x700)' in hw and 'wr(R_LINT0, 0x1_0000)' in hw,
     'AP copia CR0/CR4/EFER/PAT do BSP': 'arch::write_control(CONTROL)' in hw and 'pub unsafe fn read_control()' in arch,
     'timer da APIC por AP (100 Hz, periodico)': 'wr(R_LVT_TIMER, (1 << 17) | VEC_TIMER as u32)' in hw and 'lapic_initial_count' in hw,

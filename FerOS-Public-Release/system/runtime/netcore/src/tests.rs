@@ -33,17 +33,39 @@ fn refuses_other_schemes_and_dangerous_urls() {
     assert_eq!(Url::parse("http://a b.com/"), Err(UrlError::Host));
     assert_eq!(Url::parse("http://a.com/x y"), Err(UrlError::Host), "espaco no caminho = injecao de cabecalho");
     assert_eq!(Url::parse("http://a.com/x\r\nHost: evil"), Err(UrlError::Host));
-    assert_eq!(Url::parse(&alloc::format!("http://a.com/{}", "x".repeat(300))), Err(UrlError::TooLong));
+    assert_eq!(Url::parse(&alloc::format!("http://a.com/{}", "x".repeat(MAX_URL))), Err(UrlError::TooLong));
     assert_eq!(Url::parse("http://a.com").unwrap().ipv4(), None);
     assert_eq!(Url::parse("http://1.2.3.256/").unwrap().ipv4(), None);
     assert_eq!(Url::parse("http://1.2.3/").unwrap().ipv4(), None);
 }
 
 #[test]
-fn request_is_http10_close_with_host() {
+fn request_is_http11_close_with_host_gzip_and_cookies() {
     let r = String::from_utf8(build_request(&Url::parse("http://h.com:81/p?q").unwrap())).unwrap();
-    assert!(r.starts_with("GET /p?q HTTP/1.0\r\nHost: h.com:81\r\n"));
-    assert!(r.contains("Connection: close\r\n") && r.ends_with("\r\n\r\n"));
+    assert!(r.starts_with("GET /p?q HTTP/1.1\r\nHost: h.com:81\r\n"), "{r}");
+    assert!(r.contains("Connection: close\r\n") && r.contains("Accept-Encoding: gzip, deflate\r\n") && r.ends_with("\r\n\r\n"));
+    assert!(!r.contains("Cookie:"));
+    let r = String::from_utf8(crate::build_request_full(&Url::parse("https://h.com/").unwrap(), "GET", "", &[], Some("a=1; b=2"))).unwrap();
+    assert!(r.contains("Cookie: a=1; b=2\r\n"));
+    let r = String::from_utf8(crate::build_request_full(&Url::parse("https://h.com/").unwrap(), "GET", "", &[], Some("a=1\r\nEvil: x"))).unwrap();
+    assert!(!r.contains("Evil"), "sem injeção de cabeçalho pela cookie");
+}
+
+#[test]
+fn c23_cabecalho_chunked_gzip_cookies_e_url_longa() {
+    let h = parse_head(b"HTTP/1.1 302 Found\r\nLocation: /x\r\nSet-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\nTransfer-Encoding: chunked\r\nContent-Length: 9\r\nContent-Encoding: GZIP\r\n\r\n").unwrap().unwrap();
+    assert!(h.chunked && h.content_length.is_none());
+    assert_eq!(h.encoding, "gzip");
+    assert_eq!(h.set_cookies, ["a=1; Path=/", "b=2"]);
+    let longa = alloc::format!("https://consent.google.com/ml?continue={}", "x".repeat(1500));
+    assert!(Url::parse(&longa).is_ok(), "endereços de 1,5 KiB passam");
+    assert_eq!(Url::parse(&alloc::format!("https://a.b/{}", "x".repeat(9000))), Err(UrlError::TooLong));
+    // e atravessam o IPC em pedaços
+    let mut asm = crate::proto::Assembler::default();
+    let mut got = None;
+    for p in crate::proto::encode_req(9, 0, &longa) { got = asm.feed(&p).or(got); }
+    assert_eq!(got.unwrap().url, longa);
+    assert_eq!(crate::search_url("gatos fofos & cia"), "https://html.duckduckgo.com/html/?q=gatos+fofos+%26+cia");
 }
 
 #[test]
@@ -207,16 +229,32 @@ mod png_fit {
 
 #[test]
 fn fetch_specs_requests_with_bodies_and_redirect_rules() {
-    let f = crate::FetchSpec { method: "POST".into(), content_type: "application/json".into(), url: "https://api.x/y?z=1".into() };
+    let f = crate::FetchSpec { method: "POST".into(), content_type: "application/json".into(), url: "https://api.x/y?z=1".into(), headers: Vec::new() };
     assert_eq!(crate::FetchSpec::decode(&f.encode()), Some(f.clone()));
+    // C24: cabeçalhos da página (Range) viajam; os proibidos (Cookie, Host, Sec-*) e as quebras de linha não
+    let g = crate::FetchSpec { headers: alloc::vec![("Range".into(), "bytes=0-1023".into()), ("Cookie".into(), "roubo=1".into()), ("Sec-Fetch-Mode".into(), "x".into()), ("X-Ok".into(), "a\r\nHost: evil".into())], ..f.clone() };
+    let d = crate::FetchSpec::decode(&g.encode()).unwrap();
+    assert_eq!(d.headers, alloc::vec![(String::from("Range"), String::from("bytes=0-1023"))]);
+    let r = String::from_utf8(crate::build_request_h(&Url::parse("https://v.x/a.mp4").unwrap(), "GET", "", &[], None, &d.headers, true)).unwrap();
+    assert!(r.contains("Range: bytes=0-1023\r\n") && !r.contains("Connection: close"), "{r}");
     assert!(crate::FetchSpec::decode("PO ST\x1f\x1fhttp://a").is_none());
     assert!(crate::FetchSpec::decode("GET\x1fx\r\nEvil: 1\x1fhttp://a").is_none(), "sem injeção de cabeçalho");
     let u = crate::Url::parse("http://api.x/y").unwrap();
     let r = String::from_utf8(crate::build_request_ex(&u, "POST", "application/json", b"{\"a\":1}")).unwrap();
-    assert!(r.starts_with("POST /y HTTP/1.0\r\nHost: api.x\r\n"), "{r}");
+    assert!(r.starts_with("POST /y HTTP/1.1\r\nHost: api.x\r\n"), "{r}");
     assert!(r.contains("Content-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}"), "{r}");
     assert!(!String::from_utf8(crate::build_request(&u)).unwrap().contains("Content-Length"));
     assert_eq!(f.after_redirect(302).method, "GET");
     assert_eq!(f.after_redirect(307).method, "POST");
     assert_eq!(crate::proto::cache_path(7), "/cache/r7.bin");
+}
+
+#[test]
+fn c23_meta_refresh_fora_do_noscript() {
+    use crate::html::meta_refresh;
+    assert_eq!(meta_refresh(b"<html><head><meta http-equiv=\"refresh\" content=\"0; url=/resultados?q=a\"></head>"), Some((0, "/resultados?q=a".into())));
+    assert_eq!(meta_refresh(b"<meta HTTP-EQUIV='Refresh' CONTENT='5;URL=https://x.y/z'>"), Some((5, "https://x.y/z".into())));
+    assert_eq!(meta_refresh(b"<meta http-equiv=refresh content=30>"), Some((30, "".into())));
+    assert_eq!(meta_refresh(b"<noscript><meta content=\"0;url=/httpservice/retry/enablejs\" http-equiv=\"refresh\"></noscript>"), None, "quem roda JS ignora o noscript");
+    assert_eq!(meta_refresh(b"<head><title>x</title></head><body><p>meta http-equiv refresh</p>"), None);
 }

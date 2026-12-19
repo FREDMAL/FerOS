@@ -29,7 +29,7 @@ checks = {
     "apresentador por linhas pula o buraco do plano": "pub fn present_hole(" in pres and "pub fn last_was_full(&self)" in pres,
     "apresentador escalonado pula o buraco do plano": "pub fn present_scaled_hole(" in disp and "pub fn map_rect(" in disp,
     "buraco com cor-chave conferido depois de TUDO desenhado": "pub const PLANE_KEY: u32" in vid and "self.cv.all_eq(r, PLANE_KEY)" in vid
-        and shell.index("self.video_plane_finish();") > shell.index("if self.cursor_visible { self.draw_cursor(u); }"),
+        and shell.index("self.video_plane_finish(") > shell.index("if self.cursor_visible { self.draw_cursor(u); }"),
     "coberto -> RGB e recuo antes de tentar o plano de novo": "self.video.rgb_until = self.time + 0.5;" in vid and "self.video.want_rgb.set(true);" in vid,
     "buraco so no canvas principal 1:1 (nao em copia escalada/miniatura)": "self.video.direct.set(true);" in win and "self.video.direct.set(false);" in win,
     "navegador e app Videos usam o mesmo desenho do quadro": "vs.draw_frame(cv, vl.area)" in browser and "vs.draw_frame(cv, if controls { pl.area } else { body })" in vids,

@@ -18,28 +18,28 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use fermedia::caps::{self, Backend, Engine, HwCaps, HwState, StreamInfo};
-use fermedia::gen9::{self, avc::{RowStores, SurfGpu}, hwavc::{self, DecodeError, HwAvc}, hwvp9::{self, HwVp9, Vp9Bufs}, GgttWindow, HwError, Platform, Vcs, BATCH_BYTES, BATCH_SLOTS, RING_BYTES};
+use fermedia::gen9::{self, avc::{RowStores, SurfGpu}, hevc::{self as ghevc, HevcBufs, HevcSurf}, hwavc::{self, DecodeError, HwAvc}, hwhevc::{self, HwHevc}, hwvp9::{self, HwVp9, Vp9Bufs}, GgttWindow, HwError, Platform, Vcs, BATCH_BYTES, BATCH_SLOTS, RING_BYTES};
 use fermedia::proto::{self, Frame, Opened, OpenAsm};
 use fermedia::surface::{Pool, SurfDesc};
 use fermedia::vpe::{self, Reorder};
 use mp3core::video::{self as mv, VideoStream};
-use mp3core::{mkv, mp4, Source};
+use mp3core::{amostras::Amostras, mkv, mp4, Source};
 use fer_rt::{println, sys};
 
+mod leitura;
 mod present;
+use leitura::{Cache, ProxySrc};
 
 fer_rt::entry!(main);
 
 const CFG: &str = "/downloads/fermedia.txt";
 const IO_BYTES: usize = proto::IO_BLOCK as usize;
-/// Blocos de 1 MiB guardados do arquivo (o demuxer volta um pouco às vezes).
-const CACHE_BLOCKS: usize = 6;
 /// Superfícies de saída: fila de prontos da GUI (3) + o mostrado + reordenação + folga.
 /// C3.179: 8 -> 10. A fila agora tem a reordenação (3), o mostrado e o que o plano por hardware ainda varre (2), a fila
 /// de prontos e a do nó de saída: com 8 sobravam ~2 para o decodificador correr à frente, e qualquer engasgo (leitura do
 /// pendrive) deixava o vídeo para trás do som. Não mais que 10: a tabela de memória compartilhada do kernel tem 64 pedaços
 /// para todos (decodificador, GUI, App Server); se não der, abre com menos (mínimo 4).
-const OUT_SURFACES: usize = 10;
+const OUT_SURFACES: usize = 16;
 /// Janela de reordenação (ordem de decodificação → exibição) do caminho de GPU: quadros B com pirâmide precisam de 2.
 const REORDER_GPU: usize = 3;
 /// Janela da GGTT do vídeo: 256 MiB (4K com DPB inteiro cabe).
@@ -53,20 +53,38 @@ impl Shm {
     fn bytes(&self) -> &'static mut [u8] { unsafe { core::slice::from_raw_parts_mut(self.va as *mut u8, self.len) } }
 }
 
-/// O kernel só devolve memória compartilhada quando o processo termina: os pedaços são reaproveitados de vídeo em vídeo.
+/// Memória compartilhada do motor. O kernel só a devolve quando o processo termina, e o sistema inteiro divide uma tabela
+/// de pedaços (64 até a C27.4). C27.5: pedaços grandes (16 MiB) repartidos aqui dentro, em vez de um por superfície: um
+/// filme com muitas referências pedia 58 pedaços sozinho, e dois vídeos de tamanhos diferentes não cabiam: a GPU era
+/// recusada ("sem memória compartilhada para o DPB") e o filme ia para o software, que neste processador não acompanha.
 #[derive(Default)]
-struct Arena { chunks: Vec<(Shm, bool)> }
+struct Arena { chunks: Vec<(Shm, fermedia::arena::Ranges)> }
 impl Arena {
     fn get(&mut self, len: usize) -> Option<Shm> {
-        let len = len.div_ceil(4096) * 4096;
-        if let Some(c) = self.chunks.iter_mut().filter(|c| !c.1 && c.0.len >= len).min_by_key(|c| c.0.len) { c.1 = true; return Some(c.0); }
-        let pages = (len / 4096) as u32;
-        match sys::shm_alloc(pages) {
-            Ok((va, phys)) => { let s = Shm { va, phys, len }; self.chunks.push((s, true)); Some(s) }
-            Err(e) => { println!("[fermedia] memoria compartilhada: {} KiB recusados (errno {})", len >> 10, e); None }
+        let len = len.max(1).div_ceil(4096) * 4096;
+        // o pedaço com a menor sobra que serve (deixa os espaços grandes para as superfícies grandes)
+        if let Some(i) = (0..self.chunks.len()).filter_map(|i| self.chunks[i].1.best(len).map(|s| (s, i))).min().map(|x| x.1) {
+            let off = self.chunks[i].1.take(len)?;
+            let c = self.chunks[i].0;
+            return Some(Shm { va: c.va + off as u64, phys: c.phys + off as u64, len });
         }
+        let mut why = 0;
+        for want in [16usize << 20, 8 << 20, len] {
+            if want < len { continue; }
+            match sys::shm_alloc((want / 4096) as u32) {
+                Ok((va, phys)) => {
+                    let mut r = fermedia::arena::Ranges::new(want);
+                    let off = r.take(len)?;
+                    self.chunks.push((Shm { va, phys, len: want }, r));
+                    return Some(Shm { va: va + off as u64, phys: phys + off as u64, len });
+                }
+                Err(e) => why = e,
+            }
+        }
+        println!("[fermedia] memoria compartilhada: {} KiB recusados (errno {}; {} pedacos, {} MiB)", len >> 10, why, self.chunks.len(), self.total() >> 20);
+        None
     }
-    fn put(&mut self, s: Shm) { if let Some(c) = self.chunks.iter_mut().find(|c| c.0.va == s.va) { c.1 = false; } }
+    fn put(&mut self, s: Shm) { if let Some(c) = self.chunks.iter_mut().find(|c| s.va >= c.0.va && s.va < c.0.va + c.0.len as u64) { c.1.put((s.va - c.0.va) as usize, s.len); } }
     fn total(&self) -> usize { self.chunks.iter().map(|c| c.0.len).sum() }
 }
 
@@ -115,7 +133,10 @@ impl Link {
     fn send(&self, kind: u16, p: &[u8]) -> bool {
         let Some(c) = self.client else { return false };
         let mut tries = 0;
-        while sys::send(c, kind, p) < 0 {
+        // C27: o pedido de um bloco (`K_READ`) vai pela IDA da interface reservando o lugar da resposta (`K_READ_DONE`);
+        // o resto (estado, quadros, avisos) é evento e vai pela VOLTA dela, sem disputar lugar com os comandos dos apps
+        let send = |c: u32| if kind == proto::K_READ { fer_rt::rodovia::pedir(c, kind, p) } else { fer_rt::rodovia::avisar(c, kind, p) };
+        while send(c) < 0 {
             if tries >= 200 { return false; }
             tries += 1;
             sys::sleep_ms(1);
@@ -127,105 +148,6 @@ impl Link {
     fn take(msg: &[u8; 72], n: i64) -> Msg {
         let len = (n.max(0) as usize).min(64);
         Msg { from: u32::from_le_bytes([msg[0], msg[1], msg[2], msg[3]]), kind: u16::from_le_bytes([msg[4], msg[5]]), p: msg[8..8 + len].to_vec() }
-    }
-}
-
-/// O arquivo em blocos: pedidos à GUI (pendrive) ou, C22.7, lidos direto do disco do sistema (`fd`).
-struct Cache { blocks: Vec<(u32, Vec<u8>, u64)>, tick: u64, fd: i64 }
-impl Drop for Cache { fn drop(&mut self) { if self.fd >= 0 { sys::close(self.fd as u64); self.fd = -1; } } }
-
-/// C22.7: um bloco direto do arquivo (o FerMedia tem CAP_FS). Antes a GUI lia o bloco no fio da tela, 256 KiB por
-/// volta do laço: com o FerOS instalado, isso era o disco segurando a tela no meio do vídeo (quadros atrasados).
-fn read_block_fs(fd: i64, b: u32, len: u64, v: &mut Vec<u8>) -> usize {
-    let off = b as u64 * proto::IO_BLOCK;
-    if off >= len { return 0; }
-    let want = (proto::IO_BLOCK.min(len - off)) as usize;
-    v.resize(want, 0);
-    if sys::lseek(fd as u64, off as i64, 0) != off as i64 { v.clear(); return 0; }
-    let mut got = 0;
-    while got < want {
-        let n = sys::read(fd as u64, &mut v[got..want]);
-        if n <= 0 { break; }
-        got += n as usize;
-    }
-    v.truncate(got);
-    got
-}
-struct ProxySrc<'a> { link: &'a mut Link, cache: &'a mut Cache, len: u64 }
-impl ProxySrc<'_> {
-    fn fetch(&mut self, b: u32) -> Option<usize> {
-        const READ_TIMEOUT_MS: u64 = 2_000;
-        let io = self.link.io?;
-        if !self.link.send(proto::K_READ, &proto::encode_read(b, io.va)) {
-            println!("[fermedia] K_READ bloco {} nao foi aceito pela GUI", b);
-            return None;
-        }
-        let started = sys::time_ms();
-        let mut msg = [0u8; 72];
-        loop {
-            let n = sys::recv_nowait(&mut msg);
-            if n >= 0 {
-                let m = Link::take(&msg, n);
-                if m.kind == proto::K_READ_DONE {
-                    if let Some((blk, got)) = proto::decode_read_done(&m.p) {
-                        if blk == b { return Some(got as usize); }
-                    }
-                    // Resposta de outro bloco: não pode satisfazer esta leitura.
-                    continue;
-                }
-                // Fechar/abrir outro no meio: desiste desta leitura e deixa o evento
-                // para o laço principal processar.
-                let abort = m.kind == proto::K_CLOSE || m.kind == proto::K_OPEN_PATH;
-                self.link.inbox.push_back(m);
-                if abort { return None; }
-            } else if sys::time_ms().saturating_sub(started) >= READ_TIMEOUT_MS {
-                println!("[fermedia] timeout de {} ms esperando K_READ_DONE do bloco {}", READ_TIMEOUT_MS, b);
-                return None;
-            } else {
-                // Não bloqueia indefinidamente o serviço. O laço volta a consultar
-                // a porta e pode desistir se a GUI fechar ou trocar de arquivo.
-                sys::sleep_ms(1);
-            }
-        }
-    }
-}
-impl Source for ProxySrc<'_> {
-    fn len(&self) -> u64 { self.len }
-    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<usize, ()> {
-        let mut done = 0;
-        while done < buf.len() {
-            let pos = off + done as u64;
-            if pos >= self.len { break; }
-            let b = (pos / proto::IO_BLOCK) as u32;
-            self.cache.tick += 1;
-            let i = match self.cache.blocks.iter().position(|c| c.0 == b) {
-                Some(i) => i,
-                None => {
-                    let mut v = if self.cache.blocks.len() >= CACHE_BLOCKS {
-                        let k = (0..self.cache.blocks.len()).min_by_key(|&k| self.cache.blocks[k].2).unwrap();
-                        let mut v = self.cache.blocks.swap_remove(k).1; v.clear(); v
-                    } else { Vec::new() };
-                    if self.cache.fd >= 0 {
-                        read_block_fs(self.cache.fd, b, self.len, &mut v);
-                    } else {
-                        let got = self.fetch(b).ok_or(())?;
-                        let io = self.link.io.ok_or(())?;
-                        v.extend_from_slice(&io.bytes()[..got.min(io.len)]);
-                    }
-                    if v.is_empty() { break; }
-                    self.cache.blocks.push((b, v, self.cache.tick));
-                    self.cache.blocks.len() - 1
-                }
-            };
-            self.cache.blocks[i].2 = self.cache.tick;
-            let blk = &self.cache.blocks[i].1;
-            let o = (pos - b as u64 * proto::IO_BLOCK) as usize;
-            if o >= blk.len() { break; }
-            let n = (blk.len() - o).min(buf.len() - done);
-            buf[done..done + n].copy_from_slice(&blk[o..o + n]);
-            done += n;
-        }
-        Ok(done)
     }
 }
 
@@ -310,17 +232,41 @@ fn irq_storm_guard(io: &mut dyn FnMut(usize, Option<u32>) -> u32) {
     }
 }
 
-/// Decodificador de hardware do vídeo (H.264 pelo MFX, VP9 pelo HCP).
-enum HwDec { Avc(HwAvc), Vp9(HwVp9) }
+/// Decodificador de hardware do vídeo (H.264 pelo MFX; VP9 e, C27.6, HEVC pelo HCP).
+enum HwDec { Avc(HwAvc), Vp9(HwVp9), Hevc(HwHevc) }
 impl HwDec {
-    fn desc(&self) -> SurfDesc { match self { HwDec::Avc(d) => d.pool.desc, HwDec::Vp9(d) => d.pool.desc } }
-    fn output_done(&mut self, s: usize) { match self { HwDec::Avc(d) => d.output_done(s), HwDec::Vp9(d) => d.output_done(s) } }
-    fn flush(&mut self) { match self { HwDec::Avc(d) => d.flush(), HwDec::Vp9(d) => d.flush() } }
+    fn desc(&self) -> SurfDesc { match self { HwDec::Avc(d) => d.pool.desc, HwDec::Vp9(d) => d.pool.desc, HwDec::Hevc(d) => d.pool.desc } }
+    fn output_done(&mut self, s: usize) { match self { HwDec::Avc(d) => d.output_done(s), HwDec::Vp9(d) => d.output_done(s), HwDec::Hevc(d) => d.output_done(s) } }
+    fn flush(&mut self) { match self { HwDec::Avc(d) => d.flush(), HwDec::Vp9(d) => d.flush(), HwDec::Hevc(d) => d.flush() } }
 }
 
-/// Uma amostra do contêiner (MP4 ou WebM), em ordem de decodificação.
-#[derive(Clone, Copy)]
-struct Smp { off: u64, len: u32, pts: i64, key: bool }
+/// C27.6: a faixa de vídeo do contêiner (MP4 ou Matroska/WebM): onde estão as amostras (num filme grande em MKV a lista
+/// cresce conforme o vídeo anda) e os parâmetros do codec.
+struct Fonte { am: Amostras, start: i64, timescale: u64, sps: Vec<Vec<u8>>, pps: Vec<Vec<u8>>, nal_len: usize, hevc: Vec<u8> }
+
+/// C27.6: conferência dos primeiros quadros HEVC da GPU com os do software (ordem, referências e filtros, não só o
+/// quadro-chave): o programa HCP do HEVC só pôde ser testado num VDBox simulado.
+struct Conferencia { st: VideoStream, guardados: Vec<(f64, mv::YuvFrame)>, faltam: u32, pior: f32 }
+impl Conferencia {
+    fn nova(src: &mut dyn Source, n: u32, t: f64) -> Option<Conferencia> { mv::open_why(src).ok().filter(|(m, _)| cabe_no_heap(m).is_ok()).map(|(_, mut st)| { if t > 0.5 { st.seek(t as f32); } Conferencia { st, guardados: Vec::new(), faltam: n, pior: 0.0 } }) }
+    /// `Some(diferença)` do quadro do instante `t`; `None` = o software não o tem (pulado).
+    fn quadro(&mut self, src: &mut dyn Source, t: f64, nv12: &[u8], d: &SurfDesc) -> Option<f32> {
+        for _ in 0..48 {
+            if let Some(i) = self.guardados.iter().position(|g| (g.0 - t).abs() < 0.002) {
+                let f = self.guardados.swap_remove(i).1;
+                let mad = diferenca(nv12, d, &f);
+                self.pior = self.pior.max(mad);
+                self.faltam = self.faltam.saturating_sub(1);
+                return Some(mad);
+            }
+            let (f, _, fim) = self.st.next_frame_step(src, sys::time_ms);
+            if let Some(f) = f { if self.guardados.len() < 16 { self.guardados.push(f); } }
+            if fim { break; }
+        }
+        self.faltam = self.faltam.saturating_sub(1);
+        None
+    }
+}
 
 /// Imagem na GPU: superfície, cerca, tempo da amostra, se aparece, se é chave.
 #[derive(Clone, Copy)]
@@ -334,9 +280,19 @@ const GPU_FENCE_TIMEOUT_TEXT: &str = "GPU: VDBox sem progresso por 500 ms (watch
 struct GpuVideo {
     ring: Shm, hws: Shm, batch: [Shm; BATCH_SLOTS], bits: [Shm; BATCH_SLOTS], work: Vec<Shm>, surf: Vec<Shm>, map: Vec<(u64, Shm)>,
     win: GgttWindow, vcs: Vcs, dec: HwDec,
-    samples: Vec<Smp>, start: i64, timescale: u64, nal_len: usize, next: usize, inflight: VecDeque<InFlight>, verified: bool,
+    am: Amostras, start: i64, timescale: u64, nal_len: usize, next: usize,
+    /// C27.6: HEVC: os quadros que ninguém usa de referência podem ser pulados; conferência em andamento.
+    pula_nonref: bool, conf: Option<Conferencia>,
+    inflight: VecDeque<InFlight>, verified: bool,
     /// C3.179: instante (µs) do último salto ao quadro-chave.
     last_jump_us: u64,
+    /// C27.5: buffer da amostra (reaproveitado) e falhas seguidas de leitura da atual. C27.7: desde quando (ms) a atual
+    /// não vem (0 = veio).
+    raw: Vec<u8>, falhas: u32, falha_desde: u64,
+    /// C27.7: uma amostra se perdeu (ilegível ou com erro): nada vai para a GPU até o próximo quadro-chave, e lá o
+    /// decodificador recomeça limpo. `mostra_de`: quadros com tempo antes deste (os B de um GOP aberto, que ainda
+    /// olhavam para a imagem perdida) são decodificados mas não aparecem.
+    espera_chave: bool, mostra_de: i64,
 }
 
 // ───────────────────────── vídeo ─────────────────────────
@@ -369,7 +325,7 @@ struct Video {
     len: u64, cache: Cache, dec: Dec, info: StreamInfo, has_audio: bool,
     out: Pool, out_bufs: Vec<Shm>, reorder: Reorder<usize>, clock: f64, ended: bool, end_sent: bool, skip_before: i64,
     /// C3.177: endereço gráfico (GGTT) de cada superfície de saída, quando o plano de vídeo por hardware está ligado
-    /// (`overlay=1` em /downloads/video.cfg). Vazio = só a CPU da GUI lê as superfícies.
+    /// (`overlay=1` em /config/video.cfg). Vazio = só a CPU da GUI lê as superfícies.
     out_gtt: Vec<u32>,
     /// C3.179: relógio do áudio: instante real (µs) do último `K_CLOCK` e se ele está andando (mudou desde o anterior).
     clock_at_us: u64, clock_moving: bool,
@@ -393,9 +349,12 @@ struct Svc {
     /// C3.177: o que aconteceu com o vídeo atual (motor, conferência da GPU, troca para a CPU), para o diagnóstico.
     diag: Vec<String>,
     diag_ms: u64,
+    diag_frames: u32,
     /// C3.181: pulos pedidos pela GUI (exatos e previas do arraste da barra), para o diagnostico.
     seeks: u64,
     previews: u64,
+    /// C27.6: os primeiros quadros da GPU já foram conferidos nesta sessão: [HEVC, VP9 de 10 bits].
+    conferido: [bool; 2],
 }
 
 const DIAG: &str = "/downloads/fermedia-diag.txt";
@@ -474,7 +433,7 @@ impl Svc {
         let text = match (self.state, &self.gpu) {
             (HwState::Failed(w), _) => String::from(w),
             (HwState::Disabled, _) => String::from("GPU desligada (fermedia.txt)"),
-            (_, Some(g)) => alloc::format!("{}: VDBox (H.264 pela GPU)", g.caps.name),
+            (_, Some(g)) => alloc::format!("{}: VDBox (H.264, HEVC e VP9 pela GPU)", g.caps.name),
             _ => String::from("sem GPU Intel: tudo por software"),
         };
         let _ = self.link.send(proto::K_STATE, &proto::encode_state(state_code(self.state), io.0, io.1, &text));
@@ -526,26 +485,38 @@ impl Svc {
 
     /// Abre o vídeo: perfil → rota → decodificador → pool de saída → OPENED.
     fn open(&mut self, path: String, len: u64, fd: i64) {
-        let mut cache = Cache { blocks: Vec::new(), tick: 0, fd };
+        let mut cache = Cache::new(fd);
         let mut src = ProxySrc { link: &mut self.link, cache: &mut cache, len };
         // o que é o fluxo (perfil decide GPU ou CPU)
-        let probe: Option<(StreamInfo, Option<mp4::VideoTrack>, f32, f32, bool)> = (|| {
+        let probe: Option<(StreamInfo, Option<Fonte>, f32, f32, bool)> = (|| {
             if let Some(m) = mkv::probe(&mut src) {
                 let t = m.video()?.clone();
-                let has_audio = m.audio().is_some_and(|a| a.codec == "A_OPUS" || a.codec == "A_VORBIS");
+                let has_audio = m.audio().is_some_and(|a| mp3core::mka::toca(&a.codec));
+                let mut fonte = None;
+                if matches!(t.codec.as_str(), "V_VP9" | "V_MPEG4/ISO/AVC" | "V_MPEGH/ISO/HEVC") {
+                    let am = Amostras::do_mkv(&mut src, &t)?;
+                    let (start, _) = am.limites(0);
+                    let (mut sps, mut pps, mut nal_len, mut hevc) = (Vec::new(), Vec::new(), 4, Vec::new());
+                    if t.codec == "V_MPEG4/ISO/AVC" { (sps, pps, nal_len) = mp4::avcc(&t.private)?; }
+                    if t.codec == "V_MPEGH/ISO/HEVC" { nal_len = t.private.get(21).map_or(4, |b| (b & 3) as usize + 1); hevc = t.private.clone(); }
+                    fonte = Some(Fonte { am, start, timescale: 1_000_000_000, sps, pps, nal_len, hevc });
+                }
                 let info = match t.codec.as_str() {
                     "V_VP8" => fermedia::probe::vp8(t.width, t.height),
                     "V_VP9" => {
-                        let first = mkv::index(&mut src, t.number).and_then(|ix| ix.frames.first().copied());
-                        let mut b = alloc::vec![0u8; 64];
-                        if let Some(f) = first { let _ = src.read_at(f.off, &mut b); }
+                        let mut b = Vec::new();
+                        if let Some(f) = &fonte { f.am.le(&mut src, 0, &mut b); }
+                        b.resize(64, 0);
                         fermedia::probe::vp9(&b, t.width, t.height)
                     }
                     "V_AV1" => fermedia::probe::av1(t.width, t.height),
+                    "V_MPEG4/ISO/AVC" => fermedia::probe::h264(fonte.as_ref().and_then(|f| f.sps.first()).map_or(&[][..], |v| &v[..]), t.width, t.height),
                     "V_MPEGH/ISO/HEVC" => fermedia::probe::hevc(&t.private, t.width, t.height),
                     _ => return None,
                 };
-                return Some((info, None, 0.0, 0.0, has_audio));
+                let quadro = if t.default_duration > 0 { t.default_duration as f64 / 1e9 } else { 0.0 };
+                let secs = fonte.as_ref().map_or(m.duration as f64 / 1e9, |f| { let (a, z) = f.am.limites(t.default_duration as i64); (z - a) as f64 / 1e9 }) as f32;
+                return Some((info, fonte, secs, if quadro > 0.0 { (1.0 / quadro) as f32 } else { 0.0 }, has_audio));
             }
             let tr = mp4::open_video(&mut src)?;
             let secs = tr.duration as f32 / tr.timescale.max(1) as f32;
@@ -554,9 +525,9 @@ impl Svc {
                 else if tr.is_av1 { fermedia::probe::av1(tr.width, tr.height) }
                 else { fermedia::probe::h264(tr.sps.first().map_or(&[][..], |v| &v[..]), tr.width, tr.height) };
             let has_audio = tr.has_audio;
-            Some((info, Some(tr), secs, fps, has_audio))
+            Some((info, Some(Fonte { am: Amostras::fixas(tr.samples), start: tr.start, timescale: tr.timescale.max(1) as u64, sps: tr.sps, pps: tr.pps, nal_len: tr.nal_len.clamp(1, 4), hevc: tr.hevc }), secs, fps, has_audio))
         })();
-        let Some((info, track, secs0, fps0, has_audio)) = probe else {
+        let Some((info, mut fonte, secs0, fps0, has_audio)) = probe else {
             // não é vídeo que eu conheça: a GUI tenta sozinha (só áudio, formatos antigos)
             self.link.fail("formato de vídeo que o FerMedia não conhece");
             return;
@@ -564,22 +535,25 @@ impl Svc {
         // C3.201: só aposenta a sessão atual depois de validar que o novo fluxo é reconhecível.
         self.close();
         if self.state == HwState::Cold && self.gpu.is_none() { self.state = HwState::Absent; }
-        let route = caps::route(&info, self.gpu.as_ref().map(|g| &g.caps), self.state, self.backend);
+        let first_off = fonte.as_ref().and_then(|f| f.am.v.first()).map_or(0, |s| s.off);
+        let mut backend = self.backend;
+        // C27.6: sem SPS no contêiner, ou com recorte que não começa no canto: software, sem desligar a GPU para os outros
+        if info.codec == caps::Codec::Hevc && !fonte.as_ref().is_some_and(|f| fermedia::probe::hevc_na_gpu(&f.hevc)) { backend.hevc = false; }
+        let route = caps::route(&info, self.gpu.as_ref().map(|g| &g.caps), self.state, backend);
         println!("[fermedia] {} {} {}x{} perfil {} {} bits -> {:?}: {}", path, info.codec.name(), info.width, info.height, info.profile, info.bit_depth, route.engine, route.why);
         self.link.note(route.why);
         let mut dec = None;
         if route.engine == Some(Engine::Gpu) {
-            let r = match (info.codec, track.clone()) {
-                (caps::Codec::H264, Some(tr)) => Some(self.open_gpu_avc(tr)),
-                (caps::Codec::Vp9, None) => {
-                    let mut src = ProxySrc { link: &mut self.link, cache: &mut cache, len };
-                    let frames = mkv::probe(&mut src).and_then(|m| { let n = m.video()?.number; mkv::index(&mut src, n) });
-                    frames.map(|ix| self.open_gpu_vp9(&ix.frames, info.width, info.height))
-                }
+            let r = match (info.codec, fonte.take()) {
+                (caps::Codec::H264, Some(f)) => Some(self.open_gpu_avc(f)),
+                (caps::Codec::Vp9, Some(f)) => Some(self.open_gpu_vp9(f, info.width, info.height, info.bit_depth > 8)),
+                (caps::Codec::Hevc, Some(f)) => Some(self.open_gpu_hevc(f, info.width, info.height)),
                 _ => None,
             };
             match r {
                 Some(Ok(g)) => dec = Some(Dec::Gpu(g)),
+                // C27.6: faltou memória para ESTE vídeo (4K de 10 bits com muitas referências): a GPU continua valendo para os outros
+                Some(Err(why)) if why.contains("memória compartilhada") => { println!("[fermedia] {}", why); self.link.note(why); }
                 Some(Err(why)) => self.gpu_fail(why),
                 None => {}
             }
@@ -588,18 +562,20 @@ impl Svc {
             if route.engine.is_none() { self.link.fail(route.why); return; }
             let mut src = ProxySrc { link: &mut self.link, cache: &mut cache, len };
             match mv::open_why(&mut src) {
-                Ok((_, st)) => dec = Some(Dec::Cpu(st)),
+                Ok((m, st)) => match cabe_no_heap(&m) { Ok(()) => dec = Some(Dec::Cpu(st)), Err(e) => { self.link.fail(&e); return; } },
                 Err(e) => { self.link.fail(&e); return; }
             }
         }
         let mut dec = dec.unwrap();
         let (secs, fps, w, h) = match &dec {
+            // C27.5: no H.264 o tamanho é o do fluxo também por software (a etiqueta do MP4 maior virava uma faixa na sobra)
+            Dec::Cpu(st) if info.codec == caps::Codec::H264 && info.width > 0 && info.height > 0 => (st.meta.secs, st.meta.fps, info.width, info.height),
             Dec::Cpu(st) => (st.meta.secs, st.meta.fps, st.meta.width, st.meta.height),
             _ => (secs0, fps0, info.width, info.height),
         };
         // C3.177: NV12 no formato que o plano de video da Intel varre (UV em 4 KiB); a GUI le igual
         let desc = if matches!(dec, Dec::Gpu(_)) { SurfDesc::nv12_scanout(w, h) } else { SurfDesc::i420(w, h) };
-        let n = if (w as u64) * (h as u64) > 2_100_000 { 7 } else { OUT_SURFACES };
+        let n = if (w as u64) * (h as u64) > 2_200_000 { 9 } else { OUT_SURFACES };
         let mut out_bufs = Vec::new();
         for _ in 0..n { match self.arena.get(desc.size as usize) { Some(s) => out_bufs.push(s), None => break } }
         if out_bufs.len() < 4 {
@@ -625,15 +601,23 @@ impl Svc {
             }
         }
         let engine = if matches!(dec, Dec::Gpu(_)) { proto::EngineKind::Gpu } else { proto::EngineKind::Cpu };
-        let o = Opened { codec: info.codec, engine, width: w, height: h, secs, fps, has_audio, n: out_bufs.len() as u8, base: out_bufs[0].va, desc };
+        // C27.5: as superfícies podem vir de outro vídeo (ou zeradas do kernel: em YUV, zero é VERDE): começam pretas
+        for b in &out_bufs { desc.fill_black(b.bytes()); if !out_gtt.is_empty() { clflush(b.va as *const u8, desc.size as usize); } }
+        // C27.5: o epoch novo vale antes do OPENED: a GUI reconhece pelo `serial` um quadro atrasado do vídeo anterior
+        if let Some(p) = self.pres.as_mut() { p.flush(Some(0.0)); }
+        let present_epoch = self.pres.as_ref().map_or(0, |p| p.epoch());
+        cache.liga_adiantado(&path, len, first_off);
+        let o = Opened { serial: present_epoch as u8, codec: info.codec, engine, width: w, height: h, secs, fps, has_audio, n: out_bufs.len() as u8, base: out_bufs[0].va, desc };
         println!("[fermedia] aberto: motor {:?}, {} superficies de saida de {} KiB, memoria compartilhada total {} MiB", engine, out_bufs.len(), desc.size >> 10, self.arena.total() >> 20);
         self.diag.clear();
         self.diag.push(alloc::format!("{} ms: aberto {}x{} {} pelo motor {:?} ({} superficies de saida)", sys::time_ms(), desc.width, desc.height, info.codec.name(), engine, out_bufs.len()));
         let _ = self.link.send(proto::K_OPENED, &o.encode());
         // VP9 já sai em ordem de exibição (o escondido não aparece): sem janela de reordenação
-        let depth = if matches!(&dec, Dec::Gpu(g) if matches!(g.dec, HwDec::Vp9(_))) { 0 } else { REORDER_GPU };
-        if let Some(p) = self.pres.as_mut() { p.flush(Some(0.0)); }
-        let present_epoch = self.pres.as_ref().map_or(0, |p| p.epoch());
+        // C27.6: no HEVC o fluxo diz quantos quadros podem chegar fora de ordem
+        let depth = match &dec {
+            Dec::Gpu(g) => match &g.dec { HwDec::Vp9(_) => 0, HwDec::Hevc(d) => d.sessao.sps().map_or(REORDER_GPU, |s| s.max_num_reorder as usize).min(out_bufs.len().saturating_sub(4)), HwDec::Avc(_) => REORDER_GPU },
+            _ => REORDER_GPU,
+        };
         self.cur = Some(Video { len, cache, dec, info, has_audio, out: Pool::new(out_bufs.len(), desc), out_bufs, reorder: Reorder::new(depth), clock: 0.0, ended: false, end_sent: false, skip_before: i64::MIN, frames: 0, gpu_frames: 0, t_start: sys::time_ms(), bench: BenchStats::default(), out_gtt, clock_at_us: 0, clock_moving: false, sync_skipped: 0, sync_jumps: 0, sync_behind_ms: 0, cpu_last_pts: 0.0, cpu_last_jump_us: 0, pending_seek: None, present_epoch });
     }
 
@@ -641,7 +625,7 @@ impl Svc {
     /// superfícies, tudo na memória compartilhada e mapeado numa janela própria da GGTT; liga o anel (autoteste).
     /// Devolve os endereços gráficos dos buffers de trabalho e das superfícies.
     #[allow(clippy::type_complexity)]
-    fn gpu_core(&mut self, work_sizes: &[usize], surf_size: usize, n: usize, bits_cap: usize, fill_uv: Option<u32>)
+    fn gpu_core(&mut self, work_sizes: &[usize], surf_desc: &SurfDesc, n: usize, bits_cap: usize)
         -> Result<(Shm, Shm, [Shm; 2], [Shm; 2], Vec<Shm>, Vec<Shm>, Vec<(u64, Shm)>, GgttWindow, Vcs, Vec<u64>, Vec<u64>, [(u64, usize); 2]), &'static str> {
         let a = &mut self.arena;
         let mut got: Vec<Shm> = Vec::new();
@@ -653,16 +637,16 @@ impl Svc {
             let mut work = Vec::new();
             for &z in work_sizes { work.push(take(a, z.max(64))?); }
             let mut surf = Vec::new();
-            for _ in 0..n { surf.push(take(a, surf_size)?); }
+            for _ in 0..n { surf.push(take(a, surf_desc.size as usize)?); }
             Some((ring, hws, batch, bits, work, surf))
         })();
         let give_back = |a: &mut Arena, got: &[Shm]| for s in got { a.put(*s); };
         let Some((ring, hws, batch, bits, work, surf)) = alloc else { give_back(&mut self.arena, &got); return Err("GPU: sem memória compartilhada para o DPB") };
         for s in [ring, hws].iter().chain(work.iter()) { s.bytes().fill(0); clflush(s.va as *const u8, s.len); }
-        if let Some(uv) = fill_uv {
-            // monocromático: o decodificador não escreve o croma; cinza neutro (0x80) uma vez
-            for sf in &surf { let b = sf.bytes(); let end = surf_size.min(b.len()); b[uv as usize..end].fill(0x80); clflush(sf.va as *const u8, sf.len); }
-        }
+        // C27.5: todas as superfícies de decodificação começam pretas (antes só o croma dos monocromáticos): se uma
+        // imagem se apoiar numa referência que não chegou, o pior que aparece é um borrão escuro, nunca o verde da
+        // memória zerada
+        for sf in &surf { surf_desc.fill_black(sf.bytes()); clflush(sf.va as *const u8, sf.len); }
         let Some(dev) = self.gpu.as_mut() else { give_back(&mut self.arena, &got); return Err("sem GPU") };
         let (bdf, irq_allowed, irq_was) = (dev.bdf, dev.irq_allowed, dev.irq);
         let mut p = Plat { regs: &mut dev.regs, ring, hws, batch, bits, map: &[], irq: dev.irq };
@@ -692,7 +676,7 @@ impl Svc {
         })();
         match r {
             Ok((win, vcs, wg, sv, bs)) => {
-                println!("[fermedia] VDBox ligado: anel do VCS respondeu ao autoteste; GGTT {} paginas a partir de {:#x}; {} superficies de {} KiB; espera da GPU: {}", win.used_pages(), win.first * 4096, n, surf_size >> 10,
+                println!("[fermedia] VDBox ligado: anel do VCS respondeu ao autoteste; GGTT {} paginas a partir de {:#x}; {} superficies de {} KiB; espera da GPU: {}", win.used_pages(), win.first * 4096, n, surf_desc.size >> 10,
                     if irq_on { "interrupcao (MSI)" } else if !irq_allowed { "consulta (irq=0)" } else { "consulta (sem MSI)" });
                 self.state = HwState::Ready;
                 if let Some(d) = self.gpu.as_mut() { d.irq = irq_on; }
@@ -707,7 +691,7 @@ impl Svc {
     }
 
     /// H.264 pelo MFX: DPB Tile-Y do tamanho codificado + vetores diretos por superfície + 4 row stores.
-    fn open_gpu_avc(&mut self, track: mp4::VideoTrack) -> Result<GpuVideo, &'static str> {
+    fn open_gpu_avc(&mut self, track: Fonte) -> Result<GpuVideo, &'static str> {
         let sps = fermedia::h264::parse_sps(&fermedia::bits::unescape(track.sps.first().ok_or("H.264 sem SPS")?)).map_err(|_| "SPS ilegível")?;
         let (wm, hm) = (sps.width_mbs as u32, sps.height_mbs() as u32);
         let desc = SurfDesc::nv12_tiley(wm * 16, hm * 16);
@@ -717,28 +701,46 @@ impl Svc {
         let mut work: Vec<usize> = rows.iter().map(|&z| z as usize).collect();
         for _ in 0..n { work.push(dmv); }
         let bits_cap = ((wm * hm * 256 * 3 / 2) as usize).clamp(1 << 20, 12 << 20);
-        let (ring, hws, batch, bits, work_s, surf, map, win, vcs, wg, sv, bs) = self.gpu_core(&work, desc.size as usize, n, bits_cap, (sps.chroma_format_idc == 0).then_some(desc.uv_off))?;
+        let (ring, hws, batch, bits, work_s, surf, map, win, vcs, wg, sv, bs) = self.gpu_core(&work, &desc, n, bits_cap)?;
         let rs = RowStores { intra: wg[0], deblock: wg[1], bsd_mpc: wg[2], mpr: wg[3] };
         let surf_gpu: Vec<SurfGpu> = (0..n).map(|i| SurfGpu { addr: sv[i], dmv: wg[4 + i] }).collect();
         let mut dec = HwAvc::new(desc, surf_gpu, rs, bs);
         for nal in track.sps.iter().chain(track.pps.iter()) { let _ = dec.put_param(nal); }
-        let samples = track.samples.iter().map(|x| Smp { off: x.off, len: x.len, pts: x.pts, key: x.key }).collect();
-        Ok(GpuVideo { ring, hws, batch, bits, work: work_s, surf, map, win, vcs, dec: HwDec::Avc(dec), samples, start: track.start, timescale: track.timescale.max(1) as u64, nal_len: track.nal_len.clamp(1, 4), next: 0, inflight: VecDeque::new(), verified: false, last_jump_us: 0 })
+        Ok(GpuVideo { ring, hws, batch, bits, work: work_s, surf, map, win, vcs, dec: HwDec::Avc(dec), am: track.am, start: track.start, timescale: track.timescale, pula_nonref: true, conf: None, nal_len: track.nal_len.clamp(1, 4), next: 0, inflight: VecDeque::new(), verified: false, last_jump_us: 0, raw: Vec::new(), falhas: 0, falha_desde: 0, espera_chave: false, mostra_de: i64::MIN })
     }
 
     /// VP9 pelo HCP: 8 espaços de referência + atual + em trânsito; superfícies alinhadas ao superbloco (64).
-    fn open_gpu_vp9(&mut self, frames: &[mkv::Frame], w: u32, h: u32) -> Result<GpuVideo, &'static str> {
-        let desc = SurfDesc::nv12_tiley(w.div_ceil(64) * 64, h.div_ceil(64) * 64);
+    fn open_gpu_vp9(&mut self, f: Fonte, w: u32, h: u32, alto: bool) -> Result<GpuVideo, &'static str> {
+        let desc = hwhevc::surf_desc(w, h, alto); // C27.6: P010 nos de 10 bits
         let n = 12;
-        let z = hwvp9::buf_sizes(desc.width, desc.height);
+        let z = hwvp9::buf_sizes_bits(w, h, alto);
         let work: Vec<usize> = z.iter().map(|&x| x as usize).collect();
         let bits_cap = ((w * h) as usize).clamp(1 << 20, 12 << 20);
-        let (ring, hws, batch, bits, work_s, surf, map, win, vcs, g, sv, bs) = self.gpu_core(&work, desc.size as usize, n, bits_cap, None)?;
+        let (ring, hws, batch, bits, work_s, surf, map, win, vcs, g, sv, bs) = self.gpu_core(&work, &desc, n, bits_cap)?;
         let bufs = Vp9Bufs { deblock_line: g[0], deblock_tile_line: g[1], deblock_tile_col: g[2], meta_line: g[3], meta_tile_line: g[4], meta_tile_col: g[5], hvd_line: g[6], hvd_tile: g[7], prob: g[8], seg_id: g[9], mv: [g[10], g[11]] };
         let dec = HwVp9::new(desc, sv, bufs, bs);
-        let samples: Vec<Smp> = frames.iter().filter(|f| f.ts != i64::MIN).map(|f| Smp { off: f.off, len: f.len, pts: f.ts, key: f.key }).collect();
-        let start = samples.iter().map(|x| x.pts).min().unwrap_or(0);
-        Ok(GpuVideo { ring, hws, batch, bits, work: work_s, surf, map, win, vcs, dec: HwDec::Vp9(dec), samples, start, timescale: 1_000_000_000, nal_len: 4, next: 0, inflight: VecDeque::new(), verified: false, last_jump_us: 0 })
+        let dec = if alto { dec.de_10_bits() } else { dec };
+        Ok(GpuVideo { ring, hws, batch, bits, work: work_s, surf, map, win, vcs, dec: HwDec::Vp9(dec), am: f.am, start: f.start, timescale: f.timescale, pula_nonref: false, conf: None, nal_len: 4, next: 0, inflight: VecDeque::new(), verified: false, last_jump_us: 0, raw: Vec::new(), falhas: 0, falha_desde: 0, espera_chave: false, mostra_de: i64::MIN })
+    }
+
+    /// C27.6: HEVC pelo HCP: superfícies NV12 ou P010 (10 bits) com o buffer de vetores de cada uma + 9 de trabalho.
+    fn open_gpu_hevc(&mut self, f: Fonte, w: u32, h: u32) -> Result<GpuVideo, &'static str> {
+        let (pars, nal_len) = fermedia::h265::hvcc(&f.hevc).ok_or("HEVC sem parâmetros")?;
+        let mut sessao = fermedia::h265::Sessao::novo();
+        for p in pars { let _ = sessao.param(p); }
+        let sps = sessao.sps().cloned().ok_or("HEVC sem SPS")?;
+        let (cw, ch, ctb) = (sps.width, sps.height, sps.ctb_size());
+        let alto = sps.bit_depth_luma > 8 || sps.bit_depth_chroma > 8;
+        let desc = hwhevc::surf_desc(cw, ch, alto);
+        let n = hwhevc::pool_size(sps.max_dec_pic_buffering, cw, ch);
+        let mut work: Vec<usize> = ghevc::buf_sizes(cw, ch, ctb, alto).iter().map(|&z| z as usize).collect();
+        for _ in 0..n { work.push(ghevc::mv_size(cw, ch, ctb) as usize); }
+        let bits_cap = ((cw * ch) as usize * if alto { 3 } else { 2 } / 2).clamp(1 << 20, 12 << 20);
+        let (ring, hws, batch, bits, work_s, surf, map, win, vcs, wg, sv, bs) = self.gpu_core(&work, &desc, n, bits_cap)?;
+        let surf_gpu = (0..n).map(|i| HevcSurf { addr: sv[i], mv: wg[9 + i] }).collect();
+        let dec = HwHevc::new(sessao, (cw, ch), alto, surf_gpu, HevcBufs::de(&wg), bs);
+        println!("[fermedia] HEVC pela GPU: {}x{} (visivel {}x{}), {} bits, bloco {}, DPB {}, {} superficies", cw, ch, w, h, sps.bit_depth_luma, ctb, sps.max_dec_pic_buffering, n);
+        Ok(GpuVideo { ring, hws, batch, bits, work: work_s, surf, map, win, vcs, dec: HwDec::Hevc(dec), am: f.am, start: f.start, timescale: f.timescale, pula_nonref: sps.max_sub_layers_minus1 == 0, conf: None, nal_len, next: 0, inflight: VecDeque::new(), verified: false, last_jump_us: 0, raw: Vec::new(), falhas: 0, falha_desde: 0, espera_chave: false, mostra_de: i64::MIN })
     }
 
     fn handle(&mut self, m: Msg) {
@@ -768,6 +770,8 @@ impl Svc {
                 v.clock = t;
                 if let Some(p) = self.pres.as_mut() { p.clock(t, real); }
             },
+            // C27.5: o bloco pedido antes da hora (pendrive)
+            proto::K_READ_DONE => if let (Some((b, got, seq)), Some(v)) = (proto::decode_read_done(&m.p), self.cur.as_mut()) { v.cache.chegou(self.link.io, b, got, seq, v.len); },
             proto::K_SEEK => if let Some((t, preview)) = proto::decode_seek(&m.p) { self.seek(t, preview); },
             proto::K_CLOSE => self.close(),
             _ => {}
@@ -832,12 +836,20 @@ impl Svc {
                     }
                     if !seek_waiting && !seek_gpu_hang && g.inflight.is_empty() {
                         g.dec.flush();
-                        let target = g.start + (target_s.max(0.0) * g.timescale as f64) as i64;
-                        let k = g.samples.iter().enumerate().filter(|(_, smp)| smp.key && smp.pts <= target).map(|(i, _)| i).max().unwrap_or(0);
+                        g.espera_chave = false; // C27.7: o salto já recomeça num quadro-chave, limpo
+                        g.mostra_de = i64::MIN;
+                        g.falha_desde = 0;
+                        // C27.5: arredonda. Truncando, o tempo de um quadro-chave (pts/escala*escala) às vezes caía 1 antes dele, e o
+                        // salto para alcançar o som ia parar no quadro-chave ANTERIOR: mais atraso, outro salto...
+                        let target = g.start + fermedia::sync::to_ticks(target_s, g.timescale);
+                        // C27.6: filme grande em MKV: carrega o índice em volta do alvo
+                        g.am.traz(&mut ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len }, target);
+                        let k = g.am.v.iter().enumerate().filter(|(_, smp)| smp.key && smp.pts <= target).map(|(i, _)| i).max().unwrap_or(0);
                         g.next = k;
+                        if let Some(c) = &mut g.conf { c.guardados.clear(); c.st.seek(target_s as f32); }
                         v.skip_before = target;
                         if preview {
-                            if let Some(smp) = g.samples.get(k) {
+                            if let Some(smp) = g.am.v.get(k) {
                                 v.skip_before = smp.pts;
                                 v.clock = (smp.pts - g.start) as f64 / g.timescale as f64;
                             }
@@ -886,8 +898,19 @@ impl Svc {
                     }
                     let mut src = ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len };
                     let decode_t0 = sys::time_ms();
+                    let (perdas0, recomecos0) = (st.perdas, st.recomecos);
                     let (frame, _ms, finished) = st.next_frame_step(&mut src, sys::time_ms);
                     if let Some((pts, _)) = &frame { v.cpu_last_pts = *pts as f64; }
+                    // C27.7: as perdas do software (o decodificador já espera o próximo quadro-chave) no serial e no diagnóstico
+                    if st.perdas > perdas0 {
+                        leitura::PERDIDAS.fetch_add((st.perdas - perdas0) as u64, core::sync::atomic::Ordering::Relaxed);
+                        println!("[fermedia] amostra ilegivel ou com erro (software, {} ate agora); ate o proximo quadro-chave nada aparece", st.perdas);
+                        self.diag.push(alloc::format!("{} ms: amostra perdida (software); ate o proximo quadro-chave nada aparece", sys::time_ms()));
+                    }
+                    if st.recomecos > recomecos0 {
+                        leitura::RECOMECOS.fetch_add((st.recomecos - recomecos0) as u64, core::sync::atomic::Ordering::Relaxed);
+                        println!("[fermedia] recomecando limpo no quadro-chave (software)");
+                    }
                     v.bench.cpu_decode_ms = v.bench.cpu_decode_ms.saturating_add(sys::time_ms().saturating_sub(decode_t0));
                     v.bench.cpu_decode_calls += 1;
                     if let Some((pts, f)) = frame {
@@ -937,12 +960,38 @@ impl Svc {
                             if let Some((i, _gen)) = v.out.acquire() {
                                 let detile_t0 = sys::time_ms();
                                 clflush(sv.va as *const u8, d.size as usize);
-                                vpe::detile_nv12(sv.bytes(), &d, v.out_bufs[i].bytes(), &v.out.desc);
+                                if matches!(&g.dec, HwDec::Hevc(HwHevc { alto: true, .. }) | HwDec::Vp9(HwVp9 { alto: true, .. })) { vpe::detile_p010(sv.bytes(), &d, v.out_bufs[i].bytes(), &v.out.desc); }
+                                else { vpe::detile_nv12(sv.bytes(), &d, v.out_bufs[i].bytes(), &v.out.desc); }
                                 // C3.177: o plano de video le a memoria sem passar pelo cache da CPU: descarrega o que o detile escreveu
                                 if !v.out_gtt.is_empty() { clflush(v.out_bufs[i].va as *const u8, v.out.desc.size as usize); }
                                 v.bench.gpu_detile_ms = v.bench.gpu_detile_ms.saturating_add(sys::time_ms().saturating_sub(detile_t0));
                                 v.bench.gpu_detile_frames += 1;
-                                if !g.verified && f.key {
+                                // C27.6: os caminhos novos (HEVC e VP9 de 10 bits): os primeiros 12 quadros (4 em 4K) contra o software, uma vez
+                                // por sessão
+                                let novo = match &g.dec { HwDec::Hevc(_) => Some((0, "HEVC")), HwDec::Vp9(d) if d.alto => Some((1, "VP9 de 10 bits")), _ => None };
+                                if let Some((qual, nome)) = novo.filter(|n| !self.conferido[n.0]) {
+                                    let mut src = ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len };
+                                    if g.conf.is_none() { g.conf = Conferencia::nova(&mut src, if v.out.desc.width * v.out.desc.height > 2_500_000 { 4 } else { 12 }, secs); }
+                                    match &mut g.conf {
+                                        Some(c) => {
+                                            if let Some(mad) = c.quadro(&mut src, secs, v.out_bufs[i].bytes(), &v.out.desc) {
+                                                if mad > 1.0 {
+                                                    println!("[fermedia] {} da GPU difere do software em {:.3} s: diferenca media {:.1}; fica no software", nome, secs, mad);
+                                                    self.diag.push(alloc::format!("{} ms: {} da GPU RECUSADO na conferencia ({:.3} s, diferenca {:.1})", sys::time_ms(), nome, secs, mad));
+                                                    if qual == 0 { self.backend.hevc = false; } else { self.backend.vp9_10bit = false; }
+                                                    to_cpu = true;
+                                                }
+                                            }
+                                            if c.faltam == 0 && !to_cpu {
+                                                println!("[fermedia] {} da GPU conferido com o software: pior diferenca media {:.3}", nome, c.pior);
+                                                self.diag.push(alloc::format!("{} ms: {} da GPU conferido com o software (pior diferenca {:.3})", sys::time_ms(), nome, c.pior));
+                                                self.conferido[qual] = true;
+                                                g.conf = None;
+                                            }
+                                        }
+                                        None => self.conferido[qual] = true,
+                                    }
+                                } else if !g.verified && f.key && novo.is_none() {
                                     match verify_first_frame(v.out_bufs[i].bytes(), &v.out.desc, &mut ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len }) {
                                         Ok(mad) => { g.verified = true; println!("[fermedia] 1o quadro da GPU conferido com o decodificador por software: diferenca media {:.3}", mad); self.diag.push(alloc::format!("{} ms: 1o quadro da GPU conferido (diferenca media {:.3})", sys::time_ms(), mad)); }
                                         Err(why) => { gpu_err = Some(why); self.diag.push(alloc::format!("{} ms: 1o quadro da GPU RECUSADO na conferencia: {}", sys::time_ms(), why)); }
@@ -958,13 +1007,18 @@ impl Svc {
                 }
                 // 2. manda a próxima amostra para a GPU (no máximo 2 em voo)
                 // C3.179: muito atras do som -> salta para o proximo quadro-chave depois do relogio (antes de decodificar)
-                if gpu_err.is_none() && g.next < g.samples.len() {
-                    let secs_of = |i: usize| (g.samples[i].pts - g.start) as f64 / g.timescale as f64;
+                g.am.garante(&mut ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len }, g.next); // C27.6
+                if gpu_err.is_none() && g.next < g.am.v.len() {
+                    let secs_of = |i: usize| (g.am.v[i].pts - g.start) as f64 / g.timescale as f64;
                     let next_s = secs_of(g.next);
                     if let Some(c) = av { v.sync_behind_ms = ((c - next_s) * 1000.0) as i64; }
                     let since = now_us.saturating_sub(g.last_jump_us) as f64 / 1e6;
                     let key = av.filter(|c| c - next_s > fermedia::sync::JUMP_BEHIND_S)
-                        .and_then(|c| fermedia::sync::next_key_after(g.samples.len(), g.next + 1, c, |i| g.samples[i].key, secs_of));
+                        .and_then(|c| {
+                            // C27.6: com o índice aos poucos, o quadro-chave depois do som pode não estar carregado: o índice de saltos diz
+                            if g.am.inteira() { fermedia::sync::next_key_after(g.am.v.len(), g.next + 1, c, |i| g.am.v[i].key, secs_of) }
+                            else { g.am.salto_depois(g.start + fermedia::sync::to_ticks(c, g.timescale)).map(|t| (usize::MAX, (t - g.start) as f64 / g.timescale as f64)) }
+                        });
                     // C3.200: não dispare seek automático durante a inicialização.
                     // O relógio do áudio pode avançar enquanto o primeiro quadro ainda está
                     // sendo aberto/decodificado; saltar nesse momento interrompe a primeira
@@ -972,25 +1026,65 @@ impl Svc {
                     // Depois de três quadros entregues e com o relógio efetivamente andando,
                     // o mecanismo de recuperação volta a poder atuar.
                     if v.frames >= 3 && v.clock_moving {
-                        if let fermedia::sync::Action::JumpTo(k) = fermedia::sync::decide(next_s, av, false, key, since) {
+                        if let (fermedia::sync::Action::JumpTo(_), Some((_, alvo_s))) = (fermedia::sync::decide(next_s, av, false, key, since), key) {
                             for i in v.reorder.clear() { v.out.done(i); }
-                            println!("[fermedia] sincronia: vídeo {:.2}s atrasado; enfileirando salto para {:.2}s", av.unwrap_or(0.0) - next_s, secs_of(k));
-                            v.pending_seek = Some((secs_of(k), false));
+                            println!("[fermedia] sincronia: vídeo {:.2}s atrasado; enfileirando salto para {:.2}s", av.unwrap_or(0.0) - next_s, alvo_s);
+                            v.pending_seek = Some((alvo_s, false));
                             g.last_jump_us = now_us;
                             v.sync_jumps += 1;
                             moved = true;
                         }
                     }
                 }
-                if gpu_err.is_none() && v.pending_seek.is_none() && g.inflight.len() < 2 && g.next < g.samples.len() && v.out.free_count() > 0 {
+                // C27.7: depois de uma perda, as amostras até o próximo quadro-chave nem são lidas: todas dependem da perdida
+                while gpu_err.is_none() && g.espera_chave && g.next < g.am.v.len() && !g.am.v[g.next].key {
+                    g.next += 1;
+                    leitura::NAO_MOSTRADOS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    moved = true;
+                    g.am.garante(&mut ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len }, g.next);
+                }
+                // no quadro-chave: espera a GPU devolver o que ainda está nela e limpa as referências (a imagem perdida e as que
+                // se apoiaram nela saem do DPB); daqui em diante tudo é decodificado a partir de imagens que existem
+                if gpu_err.is_none() && g.espera_chave && g.inflight.is_empty() && g.next < g.am.v.len() {
+                    g.dec.flush();
+                    g.espera_chave = false;
+                    g.mostra_de = g.am.v[g.next].pts;
+                    leitura::RECOMECOS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    println!("[fermedia] recomecando limpo no quadro-chave {} ({:.3} s)", g.next, (g.mostra_de - g.start) as f64 / g.timescale as f64);
+                    self.diag.push(alloc::format!("{} ms: recomeco limpo no quadro-chave {}", sys::time_ms(), g.next));
+                    moved = true;
+                }
+                if gpu_err.is_none() && !to_cpu && !g.espera_chave && v.pending_seek.is_none() && g.inflight.len() < 2 && g.next < g.am.v.len() && v.out.free_count() > 0 {
                     let submit_t0 = sys::time_ms();
-                    let smp = g.samples[g.next];
+                    let smp = g.am.v[g.next];
+                    let mostra = smp.pts >= g.mostra_de;
+                    if !mostra { leitura::NAO_MOSTRADOS.fetch_add(1, core::sync::atomic::Ordering::Relaxed); }
                     let smp_s = (smp.pts - g.start) as f64 / g.timescale as f64;
-                    let mut raw = alloc::vec![0u8; smp.len as usize];
+                    // C27.5: o mesmo buffer de amostra em amostra (um filme de 2 h são 170 mil)
+                    let mut raw = core::mem::take(&mut g.raw);
                     let mut src = ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len };
-                    let ok = src.read_at(smp.off, &mut raw).is_ok_and(|n| n == raw.len());
-                    if !ok { g.next += 1; }
-                    else {
+                    let ok = g.am.le(&mut src, g.next, &mut raw);
+                    if !ok {
+                        // C27.5: antes a amostra era pulada na hora, e todas as seguintes se apoiavam numa imagem que não existia
+                        // (o borrão verde até o próximo quadro-chave). Pede de novo; só desiste se o arquivo não tem mesmo
+                        // C27.7: insiste por tempo (um pendrive que travou um instante volta), segurando o último quadro na tela.
+                        // Desistindo, a amostra é dada como perdida e o vídeo recomeça limpo no próximo quadro-chave: o que
+                        // dependia dela nunca chega à tela (era isso que virava o borrão verde)
+                        g.falhas += 1;
+                        if g.falha_desde == 0 { g.falha_desde = sys::time_ms(); }
+                        if sys::time_ms().saturating_sub(g.falha_desde) >= leitura::PRAZO_AMOSTRA_MS || smp.off + smp.len as u64 > v.len {
+                            println!("[fermedia] amostra {} ilegivel (byte {}, {} tentativas); perdida: esperando o proximo quadro-chave", g.next, smp.off, g.falhas);
+                            self.diag.push(alloc::format!("{} ms: amostra {} ilegivel ({} tentativas); ate o proximo quadro-chave nada aparece", sys::time_ms(), g.next, g.falhas));
+                            leitura::PERDIDAS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                            g.falhas = 0;
+                            g.falha_desde = 0;
+                            g.next += 1;
+                            g.espera_chave = true;
+                        } else { sys::sleep_ms(if g.falhas < 4 { 5 } else { 25 }); }
+                        moved = true;
+                    } else {
+                        g.falhas = 0;
+                        g.falha_desde = 0;
                         match &mut g.dec {
                             HwDec::Avc(dec) => {
                                 let nals = fermedia::h264::split_length_prefixed(&raw, g.nal_len);
@@ -1001,13 +1095,32 @@ impl Svc {
                                     moved = true;
                                 } else {
                                 match dec.decode(&mut p, &mut g.vcs, &nals) {
-                                    Ok(Some(s)) => { g.inflight.push_back(InFlight { surface: s.surface, fence: s.fence, pts: smp.pts, show: true, key: s.idr, submitted_ms: sys::time_ms() }); g.next += 1; moved = true; }
+                                    Ok(Some(s)) => { g.inflight.push_back(InFlight { surface: s.surface, fence: s.fence, pts: smp.pts, show: mostra, key: s.idr, submitted_ms: sys::time_ms() }); g.next += 1; moved = true; }
                                     Ok(None) => { g.next += 1; moved = true; }
                                     Err(DecodeError::NoSurface) => {}
                                     Err(DecodeError::Hw(e)) => gpu_err = Some(e.text()),
                                     Err(DecodeError::Stream(fermedia::h264::Error::Unsupported(w))) => { println!("[fermedia] {}: este vídeo continua no software", w); to_cpu = true; }
-                                    Err(DecodeError::Stream(e)) => { println!("[fermedia] amostra {} com erro {:?}; pulada", g.next, e); g.next += 1; moved = true; }
+                                    Err(DecodeError::Stream(e)) => { println!("[fermedia] amostra {} com erro {:?}; ate o proximo quadro-chave nada aparece", g.next, e); leitura::PERDIDAS.fetch_add(1, core::sync::atomic::Ordering::Relaxed); g.next += 1; g.espera_chave = true; moved = true; }
                                     Err(DecodeError::TooBig) => { println!("[fermedia] amostra {} maior que o buffer de bitstream; software", g.next); to_cpu = true; }
+                                }
+                                }
+                            }
+                            HwDec::Hevc(dec) => {
+                                let nals = fermedia::h264::split_length_prefixed(&raw, g.nal_len);
+                                let solto = g.pula_nonref && fermedia::h265::nonref(&nals);
+                                if fermedia::sync::decide(smp_s, av, solto, None, 0.0) == fermedia::sync::Action::SkipNonRef {
+                                    g.next += 1;
+                                    v.sync_skipped += 1;
+                                    moved = true;
+                                } else {
+                                match dec.decode(&mut p, &mut g.vcs, &nals) {
+                                    Ok(Some((s, aparece))) => { g.inflight.push_back(InFlight { surface: s.surface, fence: s.fence, pts: smp.pts, show: aparece && mostra, key: s.idr, submitted_ms: sys::time_ms() }); g.next += 1; moved = true; }
+                                    Ok(None) => { g.next += 1; moved = true; }
+                                    Err(hwhevc::DecodeError::NoSurface) => {}
+                                    Err(hwhevc::DecodeError::Hw(e)) => gpu_err = Some(e.text()),
+                                    Err(hwhevc::DecodeError::Stream(fermedia::h265::Error::Unsupported(w))) => { println!("[fermedia] {}: este vídeo continua no software", w); to_cpu = true; }
+                                    Err(hwhevc::DecodeError::Stream(e)) => { println!("[fermedia] HEVC amostra {} com erro {:?}; ate o proximo quadro-chave nada aparece", g.next, e); leitura::PERDIDAS.fetch_add(1, core::sync::atomic::Ordering::Relaxed); g.next += 1; g.espera_chave = true; moved = true; }
+                                    Err(hwhevc::DecodeError::TooBig) => { println!("[fermedia] HEVC amostra {} maior que o buffer de bitstream; software", g.next); to_cpu = true; }
                                 }
                                 }
                             }
@@ -1017,10 +1130,10 @@ impl Svc {
                                 if frames.len() > dec.pool.free_count() { /* espera superfícies */ } else {
                                     for fr in frames {
                                         match dec.decode(&mut p, &mut g.vcs, fr) {
-                                            Ok(o) => g.inflight.push_back(InFlight { surface: o.surface, fence: o.fence, pts: smp.pts, show: o.show, key: o.key, submitted_ms: sys::time_ms() }),
+                                            Ok(o) => g.inflight.push_back(InFlight { surface: o.surface, fence: o.fence, pts: smp.pts, show: o.show && mostra, key: o.key, submitted_ms: sys::time_ms() }),
                                             Err(hwvp9::DecodeError::Hw(e)) => { gpu_err = Some(e.text()); break; }
                                             Err(hwvp9::DecodeError::Stream(fermedia::vp9::Error::Unsupported(w))) => { println!("[fermedia] {}: este vídeo continua no software", w); to_cpu = true; break; }
-                                            Err(hwvp9::DecodeError::Stream(e)) => { println!("[fermedia] VP9 amostra {} com erro {:?}; pulada", g.next, e); break; }
+                                            Err(hwvp9::DecodeError::Stream(e)) => { println!("[fermedia] VP9 amostra {} com erro {:?}; ate o proximo quadro-chave nada aparece", g.next, e); leitura::PERDIDAS.fetch_add(1, core::sync::atomic::Ordering::Relaxed); g.espera_chave = true; break; }
                                             Err(hwvp9::DecodeError::NoSurface) => break,
                                             Err(hwvp9::DecodeError::TooBig) => { println!("[fermedia] VP9 amostra {} maior que o buffer; software", g.next); to_cpu = true; break; }
                                         }
@@ -1031,6 +1144,7 @@ impl Svc {
                             }
                         }
                     }
+                    g.raw = raw;
                     v.bench.gpu_submit_ms = v.bench.gpu_submit_ms.saturating_add(sys::time_ms().saturating_sub(submit_t0));
                     v.bench.gpu_submit_calls += 1;
                 }
@@ -1048,7 +1162,7 @@ impl Svc {
                         }
                     }
                 }
-                if g.next >= g.samples.len() && g.inflight.is_empty() { v.ended = true; }
+                if g.am.acabou(g.next) && g.inflight.is_empty() { v.ended = true; }
                 moved
             }
         };
@@ -1105,7 +1219,7 @@ impl Svc {
         }
         self.drop_gpu(gpu);
         let mut src = ProxySrc { link: &mut self.link, cache: &mut v.cache, len: v.len };
-        match mv::open_why(&mut src) {
+        match mv::open_why(&mut src).and_then(|(m, st)| cabe_no_heap(&m).map(|_| (m, st))) {
             Ok((_, mut st)) => {
                 st.seek(v.clock as f32);
                 for i in v.reorder.clear() { v.out.done(i); }
@@ -1119,7 +1233,11 @@ impl Svc {
                     for _ in 0..v.out.len() { if let Some(s) = self.arena.get(v.out.desc.size as usize) { v.out_bufs.push(s); } }
                     v.out = Pool::new(v.out_bufs.len(), v.out.desc);
                 }
-                let o = Opened { codec: v.info.codec, engine: proto::EngineKind::Cpu, width: st.meta.width, height: st.meta.height, secs: st.meta.secs, fps: st.meta.fps, has_audio: v.has_audio, n: v.out.len() as u8, base: v.out_bufs[0].va, desc: v.out.desc };
+                // C27.5: o mesmo grupo de superfícies muda de arranjo (NV12 -> I420): preto, e com o número do epoch novo; sem isto a
+                // GUI lia um quadro atrasado no arranjo errado, e o que o nó de saída devolvesse se perdia
+                for b in &v.out_bufs { v.out.desc.fill_black(b.bytes()); }
+                v.present_epoch = self.pres.as_ref().map_or(0, |p| p.epoch());
+                let o = Opened { serial: v.present_epoch as u8, codec: v.info.codec, engine: proto::EngineKind::Cpu, width: v.out.desc.width, height: v.out.desc.height, secs: st.meta.secs, fps: st.meta.fps, has_audio: v.has_audio, n: v.out.len() as u8, base: v.out_bufs[0].va, desc: v.out.desc };
                 let _ = self.link.send(proto::K_OPENED, &o.encode());
                 v.dec = Dec::Cpu(st);
                 v.ended = false;
@@ -1136,6 +1254,15 @@ impl Svc {
     fn write_diag(&mut self, now_please: bool) {
         let now = sys::time_ms();
         if !now_please && (self.cur.is_none() || now.saturating_sub(self.diag_ms) < 3000) { return; }
+        // C27.5: com o vídeo andando, nada de gravar: abrir, escrever e descarregar este arquivo a cada 3 s, na thread que
+        // decodifica, era um soluço a cada 3 s (a GUI já tinha parado de fazer isso na C22.7). Só parado, ou se travou
+        if !now_please {
+            if let Some(v) = self.cur.as_ref() {
+                let andou = v.frames != self.diag_frames;
+                self.diag_frames = v.frames;
+                if v.clock_moving && andou { self.diag_ms = now; return; }
+            }
+        }
         self.diag_ms = now;
         let retired_surfaces: usize = self.retired.iter().map(|r| r.out.with_client()).sum();
         let mut t = alloc::format!("FerMedia C3.201 - diagnostico do video ({} ms de funcionamento)\nGPU: {:?}\npulos pedidos pela GUI: {} ({} previas do arraste da barra)\nsessoes aposentadas: {} ({} superficies ainda com a GUI)\n", now, self.state, self.seeks, self.previews, self.retired.len(), retired_surfaces);
@@ -1146,6 +1273,8 @@ impl Svc {
             t.push_str(&alloc::format!("sincronia com o som: video {} ms atras do relogio; {} quadros sem referencia pulados antes de decodificar; {} saltos ao quadro-chave; {} atrasados descartados depois de decodificar; relogio {}\n",
                 v.sync_behind_ms, v.sync_skipped, v.sync_jumps, v.bench.gpu_late_frames, if v.clock_moving { "andando" } else { "parado" }));
         }
+        t.push_str(&leitura::diag());
+        t.push('\n');
         match self.pres.as_ref() { Some(p) => t.push_str(&p.diag()), None => t.push_str("no de saida de video: desligado (mediakit=0 ou falhou ao subir): quadros vao direto para a GUI\n") }
         t.push_str("eventos:\n");
         for e in self.diag.iter().rev().take(20).rev() { t.push_str("  "); t.push_str(e); t.push('\n'); }
@@ -1163,12 +1292,12 @@ fn deliver(link: &Link, pres: &Option<present::Presenter>, i: usize, gen: u16, p
     if let Some(p) = pres {
         if p.submit(link.client, i, gen, pts_us, va, gtt) { return true; }
     }
-    link.send(proto::K_FRAME, &Frame { idx: i as u8, gen, pts_us, va, gtt }.encode())
+    link.send(proto::K_FRAME, &Frame { idx: i as u8, gen, pts_us, va, gtt, serial: pres.as_ref().map_or(0, |p| p.epoch()) as u8 }.encode())
 }
 
-/// C3.177: `overlay=1` em /downloads/video.cfg (a mesma opcao que liga o plano de video na GUI).
+/// C3.177: `overlay=1` em /config/video.cfg (a mesma opcao que liga o plano de video na GUI).
 fn read_cfg_overlay() -> bool {
-    let fd = sys::open("/downloads/video.cfg", fer_rt::abi::O_READ);
+    let fd = sys::open(fer_rt::paths::VIDEO, fer_rt::abi::O_READ);
     if fd < 0 { return false; }
     let mut b = [0u8; 512];
     let n = sys::read(fd as u64, &mut b);
@@ -1197,6 +1326,30 @@ static TABLE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize:
 
 
 
+/// C27.6: cabe no heap deste processo decodificar este vídeo por software? (um HEVC 4K de 10 bits pede uns 250 MB; sem esta
+/// conta o serviço caía no meio da abertura e levava o próximo vídeo junto)
+fn cabe_no_heap(m: &mv::VideoMeta) -> Result<(), String> {
+    let (vivo, _) = fer_rt::rt::heap_stats();
+    let livre = (fer_rt::rt::heap_size() as u64).saturating_sub(vivo as u64);
+    let quer = mv::mem_estimate(m) + (24 << 20);
+    if quer > livre { Err(alloc::format!("vídeo {} de {}×{} precisa de ~{} MB para decodificar por software; há {} MB livres", m.codec, m.width, m.height, quer >> 20, livre >> 20)) } else { Ok(()) }
+}
+
+/// Diferença média (0..255) entre a saída NV12 da GPU e um quadro do software: o pior entre brilho e cor.
+fn diferenca(nv12: &[u8], d: &SurfDesc, f: &mv::YuvFrame) -> f32 {
+    let (w, h) = (f.width.min(d.width as usize), f.height.min(d.height as usize));
+    if w == 0 || h == 0 { return 0.0; }
+    // C27.5: o croma também (só o brilho era conferido: uma imagem certa no claro-escuro e verde na cor passava)
+    let (mut sum, mut csum) = (0u64, 0u64);
+    for y in 0..h { for x in 0..w { sum += (nv12[y * d.pitch as usize + x] as i32 - f.y[y * f.width + x] as i32).unsigned_abs() as u64; } }
+    let (cw, ch, fcw) = (w / 2, h / 2, f.width.div_ceil(2));
+    for y in 0..ch { for x in 0..cw {
+        let o = d.uv_off as usize + y * d.pitch as usize + 2 * x;
+        csum += (nv12[o] as i32 - f.u[y * fcw + x] as i32).unsigned_abs() as u64 + (nv12[o + 1] as i32 - f.v[y * fcw + x] as i32).unsigned_abs() as u64;
+    } }
+    (sum as f32 / (w * h) as f32).max(csum as f32 / (2 * cw * ch).max(1) as f32)
+}
+
 /// Autoverificação: o primeiro quadro-chave que a GPU entregou tem de ser (quase) igual ao do decodificador por
 /// software (H.264 é exato bit a bit; tolera-se diferença média de 1 por causa do recorte). Se não for, a GPU está
 /// programada errado neste aparelho e o FerMedia não confia mais nela nesta sessão.
@@ -1205,11 +1358,7 @@ fn verify_first_frame(nv12: &[u8], d: &SurfDesc, src: &mut dyn Source) -> Result
     for _ in 0..16 {
         let (f, _, end) = st.next_frame_step(src, sys::time_ms);
         if let Some((_, f)) = f {
-            let (w, h) = (f.width.min(d.width as usize), f.height.min(d.height as usize));
-            if w == 0 || h == 0 { return Ok(0.0); }
-            let mut sum = 0u64;
-            for y in 0..h { for x in 0..w { sum += (nv12[y * d.pitch as usize + x] as i32 - f.y[y * f.width + x] as i32).unsigned_abs() as u64; } }
-            let mad = sum as f32 / (w * h) as f32;
+            let mad = diferenca(nv12, d, &f);
             return if mad <= 1.0 { Ok(mad) } else { println!("[fermedia] 1o quadro da GPU difere do software: diferenca media {:.1}", mad); Err("GPU: a imagem do VDBox não bate com a do software no 1º quadro (programação MFX a revisar); software daqui em diante") };
         }
         if end { break; }
@@ -1218,14 +1367,14 @@ fn verify_first_frame(nv12: &[u8], d: &SurfDesc, src: &mut dyn Source) -> Result
 }
 
 fn main() -> u8 {
-    println!("[fermedia] FerMedia Engine (media-svc) C3.175 Media Kit (base C3.153 Video Benchmark): decodificacao fora da GUI (H.264 e VP9 pela GPU), saida de video em tempo real (100)");
+    println!("[fermedia] FerMedia Engine (media-svc) C3.175 Media Kit (base C3.153 Video Benchmark): decodificacao fora da GUI (H.264, HEVC e VP9 pela GPU), saida de video em tempo real (100)");
     let enabled = read_cfg();
     let gpu = if enabled { find_gpu() } else { None };
     if let Some(g) = &gpu { TABLE.store(g.table_bytes, core::sync::atomic::Ordering::Relaxed); }
     let state = if !enabled { HwState::Disabled } else if gpu.is_some() { HwState::Cold } else { HwState::Absent };
     // C3.175: grafo do Media Kit — decodificador nesta thread (prioridade 20), saida de video numa thread de 100
     let pres = if read_cfg_mediakit() { present::decoder_priority(); present::Presenter::start() } else { println!("[fermedia] mediakit=0: caminho antigo"); None };
-    let mut svc = Svc { link: Link { client: None, io: None, inbox: VecDeque::new() }, arena: Arena::default(), asm: OpenAsm::default(), gpu, state, cur: None, retired: Vec::new(), backend: caps::BACKEND_C3127, pres, diag: Vec::new(), diag_ms: 0, seeks: 0, previews: 0 };
+    let mut svc = Svc { link: Link { client: None, io: None, inbox: VecDeque::new() }, arena: Arena::default(), asm: OpenAsm::default(), gpu, state, cur: None, retired: Vec::new(), backend: caps::BACKEND_C276, conferido: [false; 2], pres, diag: Vec::new(), diag_ms: 0, diag_frames: 0, seeks: 0, previews: 0 };
     println!("[fermedia] GPU: {:?}", svc.state);
     let mut msg = [0u8; 72];
     loop {
@@ -1237,6 +1386,7 @@ fn main() -> u8 {
             svc.handle(m);
         }
         svc.take_recycled(None);
+        if let Some(v) = svc.cur.as_mut() { v.cache.adianta_proxy(&svc.link, v.len); } // C27.5
         let worked = svc.step();
         svc.write_diag(false);
         if !worked {

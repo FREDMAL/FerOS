@@ -58,6 +58,12 @@ impl HwAvc {
             Err(e) => { self.pool.done(surface); return Err(DecodeError::Stream(e)); }
         };
         for u in &r.unref { self.pool.drop_ref(*u); }
+        // C27.5: filme emendado de pedaços com tamanhos diferentes: as superfícies são do primeiro, e a GPU escreveria (e
+        // leria) fora delas. Continua por software, que aceita a troca
+        if r.plan.sps.coded_size() != (self.pool.desc.width, self.pool.desc.height) {
+            self.pool.done(surface);
+            return Err(DecodeError::Stream(H264Error::Unsupported("o tamanho da imagem mudou no meio do video")));
+        }
         if r.plan.reference { self.pool.add_ref(surface); }
         let (bs_gpu, bs_cap) = self.bitstream[slot];
         if r.plan.bitstream.len() > bs_cap {
@@ -269,6 +275,43 @@ mod mp4_tests {
             let mut sorted = pts.clone();
             sorted.sort();
             assert_eq!(pts, sorted, "{name}: POC e tempo de composição do MP4 contam a mesma ordem");
+        }
+    }
+
+    /// C27.7: uma imagem de referência não chegou (a leitura falhou e o `media-svc` desistiu dela). A próxima que
+    /// depende dela é recusada (lacuna em `frame_num`), em vez de ir para a GPU sobre uma referência que não existe;
+    /// depois do `flush`, só um quadro-chave recomeça, e dali em diante tudo decodifica.
+    #[test]
+    fn referencia_perdida_nao_vai_para_a_gpu() {
+        for name in ["vid_main", "vid_high", "vid_base"] {
+            let data = std::fs::read(std::format!("{}/../mp3core/testdata/{name}.mp4", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let tr = mp3core::mp4::open_video(&mut mp3core::Mem(&data)).expect("faixa H.264");
+            let sps = crate::h264::parse_sps(&crate::bits::unescape(&tr.sps[0])).unwrap();
+            let mut f = FakeVdbox::new(1 << 20, 0x7FF0_0000);
+            let (mut vcs, mut dec, _w) = setup(&mut f, sps.width_mbs as u32, sps.height_mbs() as u32, pool_size(sps.max_num_ref_frames));
+            for p in tr.sps.iter().chain(tr.pps.iter()) { dec.put_param(p).unwrap(); }
+            let nals_of = |i: usize| { let smp = &tr.samples[i]; split_length_prefixed(&data[smp.off as usize..smp.off as usize + smp.len as usize], tr.nal_len) };
+            let perdida = (4..tr.samples.len()).find(|&i| !tr.samples[i].key && nals_of(i).iter().any(|n| n[0] & 0x60 != 0 && matches!(n[0] & 31, 1 | 5))).expect("uma referência");
+            let chave = (perdida..tr.samples.len()).find(|&i| tr.samples[i].key).expect("outro quadro-chave");
+            let mut recusada = None;
+            for i in 0..chave {
+                if i == perdida { continue; }
+                match dec.decode(&mut f, &mut vcs, &nals_of(i)) {
+                    Ok(Some(s)) => { vcs.wait(&mut f, s.fence, 100).unwrap(); dec.output_done(s.surface); }
+                    Ok(None) => {}
+                    Err(DecodeError::Stream(_)) if i > perdida => { recusada = Some(i); break; }
+                    Err(e) => panic!("{name} #{i}: {e:?}"),
+                }
+            }
+            let r = recusada.unwrap_or_else(|| panic!("{name}: depois da perda ({perdida}) tudo foi para a GPU"));
+            assert!(r <= perdida + 3, "{name}: recusou so em {r} (perda em {perdida})");
+            dec.flush();
+            for i in chave..tr.samples.len() {
+                let s = dec.decode(&mut f, &mut vcs, &nals_of(i)).unwrap_or_else(|e| panic!("{name} #{i} depois do recomeco: {e:?}")).expect("imagem");
+                vcs.wait(&mut f, s.fence, 100).unwrap();
+                dec.output_done(s.surface);
+            }
+            assert!(f.errors.is_empty(), "{name}: {:?}", f.errors);
         }
     }
 }

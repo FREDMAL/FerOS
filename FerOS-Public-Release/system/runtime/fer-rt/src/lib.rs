@@ -11,6 +11,8 @@ extern crate alloc;
 #[cfg(all(feature = "rt", not(test)))]
 pub mod thread;
 pub mod abi;
+/// C22.8: caminhos das configurações (`/config`) e migração de `/downloads`.
+pub mod paths;
 /// C3.161: protocolo versionado de controle entre aplicativos `.fer` e o processo GUI.
 #[cfg(any(feature = "rt", test))]
 pub mod app_protocol;
@@ -30,5 +32,11 @@ pub mod sys;
 /// C3.174: Kernel Kit (semaforos, portas, areas, fontes de tempo, prioridades) no modelo BeOS/Haiku.
 #[cfg(all(feature = "rt", not(test)))]
 pub mod kernel_kit;
+/// C27: as duas rodovias do IPC (ida: comandos e pedidos; volta: respostas e eventos).
+#[cfg(any(feature = "rt", test))]
+pub mod rodovia;
+/// C25: acordar a interface pela porta "gui-acorda".
+#[cfg(all(feature = "rt", not(test)))]
+pub mod acorda;
 #[cfg(all(feature = "rt", not(test)))]
 pub mod rt;

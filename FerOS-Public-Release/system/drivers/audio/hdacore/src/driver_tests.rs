@@ -229,9 +229,12 @@ fn a_track_change_is_not_undone_by_a_ui_sound_rewind() {
 fn mixer_volume_curve_soft_clip_and_voice_limit() {
     assert_eq!(volume_gain(0.0), 0.0);
     assert!((volume_gain(1.0) - 2.0).abs() < 1e-6);
-    assert!((volume_gain(0.6) - 0.6f32.powf(1.6) * 2.0).abs() < 1e-4);
+    assert!((volume_gain(0.6) - 0.6f32.powf(1.25) * 2.0).abs() < 1e-4);
     assert!(volume_gain(0.3) < volume_gain(0.6) && volume_gain(0.6) < volume_gain(0.9));
-    assert_eq!(volume_gain(2.0), volume_gain(1.0));
+    // C27.5: o meio da barra ficou mais alto, 100 % continua 2x, e o reforco vai ate 5x (200 %)
+    assert!(volume_gain(0.6) > 0.6f32.powf(1.6) * 2.0 * 1.15);
+    assert!((volume_gain(2.0) - 5.0).abs() < 1e-3 && volume_gain(9.0) == volume_gain(2.0) && volume_gain(f32::NAN) == 0.0);
+    assert!((volume_gain(1.001) - volume_gain(1.0)).abs() < 0.01, "sem degrau ao passar de 100 %");
     assert_eq!(soft_clip(0.5), 0.5);
     assert_eq!(soft_clip(-0.8), -0.8);
     assert!(soft_clip(3.0) <= 1.0 && soft_clip(3.0) > 0.95 && soft_clip(-3.0) >= -1.0 && soft_clip(-3.0) < -0.95);
@@ -459,7 +462,7 @@ fn a_long_stall_plays_silence_not_a_repeat_of_the_old_sound() {
 
 #[test]
 fn a_short_stall_plays_silence_after_the_written_audio_even_without_quiesce() {
-    // travada entre 80 ms e uma volta do anel: depois do que estava escrito sai silêncio (o anel atrás do ponteiro foi zerado), não lixo
+    // travada entre o AHEAD (120 ms) e uma volta do anel: depois do que estava escrito sai silêncio (o anel atrás do ponteiro foi zerado), não lixo
     let (mut s, mut d) = up();
     let mut m = Mix::new();
     let mut now = 0u64;
@@ -470,7 +473,7 @@ fn a_short_stall_plays_silence_after_the_written_audio_even_without_quiesce() {
     s.advance(AUDIO_LEN * 3 / 4);
     let st: Vec<u8> = s.played[before..].to_vec();
     let loud = |b: &[u8]| b.chunks_exact(2).filter(|c| i16::from_le_bytes([c[0], c[1]]) != 0).count();
-    assert_eq!(loud(&st[20_000..AUDIO_LEN * 3 / 4 - 2048]), 0, "depois do escrito: silêncio");
+    assert_eq!(loud(&st[AHEAD as usize + 4_000..AUDIO_LEN * 3 / 4 - 2048]), 0, "depois do escrito (AHEAD): silêncio");
 }
 
 #[test]
@@ -507,4 +510,60 @@ fn c22_ring_copy_frames_from_absolute_positions() {
     assert_eq!(r.copy_frames(2000, &mut small), 1, "só quadros inteiros");
     r.trim_before(2001);
     assert_eq!(r.copy_frames(2001, &mut out), 2);
+}
+
+/// C22.9: pausar/parar corta na hora: o que já estava escrito à frente no anel (os 120 ms do `AHEAD`) é refeito sem a
+/// música (antes ele tocava até o fim: o som "sobrava" depois de fechar o vídeo).
+#[test]
+fn c229_pause_and_stop_cut_within_the_rewind_margin_not_after_the_whole_ahead() {
+    for stop in [false, true] {
+        let (mut s, mut d) = up();
+        let mut m = music_mix(5.0, 0.5);
+        let mut now = 0u64;
+        d.feed(&mut s, &mut m, 1.0, true, now);
+        run(&mut s, &mut d, &mut m, 1.0, true, &mut now, 20);
+        let mark = s.played.len();
+        if stop { m.set_music(None, 0.0); }
+        m.cut_now();
+        run(&mut s, &mut d, &mut m, 1.0, stop, &mut now, 20);
+        // o simulador anda 25 ms (4800 bytes) por volta: o corte é visto uma volta depois, volta ao ponto salvo seguinte
+        // à margem e, no pior caso, a mais uma volta. Antes do corte tocava o `AHEAD` inteiro (23040 bytes).
+        let from = mark + 4800 + REWIND_MARGIN as usize + 4800;
+        assert!(from < mark + AHEAD as usize);
+        let tail: Vec<i16> = s.played[from..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        assert!(!tail.is_empty() && tail.iter().all(|&v| v == 0), "corte imediato ({})", if stop { "parar" } else { "pausar" });
+        assert_eq!(d.underruns, 0);
+    }
+}
+
+/// C27.5: o ALC298 do Surface Go sai do reset com o EAPD automatico ligado (coef 0x10, bit 9): desliga e nao mexe no resto.
+#[test]
+fn c275_o_eapd_automatico_do_realtek_e_desligado() {
+    let (s, d) = up();
+    assert_eq!(s.coef[0x10], 0x0020);
+    assert!(s.coef.iter().enumerate().all(|(i, &v)| i == 0x10 || v == 0), "nenhum outro registrador do codec muda");
+    assert!(d.codec.lines.iter().any(|l| l.contains("EAPD automatico desligado")));
+    assert!(d.codec.lines.iter().any(|l| l.contains("amplificadores do pino") && l.contains("nid 2 39/39 (0 dB 39, max 87)")), "{:?}", d.codec.lines);
+}
+
+/// C27.5: acima de 100 % a musica sobe de verdade e nao satura; um som da interface nao fica mais alto que em 100 %.
+#[test]
+fn c275_reforco_e_som_envolvente() {
+    fn rms(b: &[u8]) -> f32 { let v: Vec<f32> = b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect(); (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt() }
+    let run = |amp: f32, bar: f32, enh: bool| {
+        let mut m = Mix::new();
+        m.set_enhanced(enh);
+        m.set_music(Some(wav::parse(sine_wav(48000, 4.0, amp).leak()).unwrap()), 0.0);
+        let mut out = vec![0u8; 48000 * 4 * 3];
+        m.render(&mut out, bar, true);
+        let tail = &out[48000 * 4 * 2..];
+        assert!(tail.chunks_exact(2).all(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() < 32700), "sem saturar");
+        rms(tail)
+    };
+    let (a, b) = (run(0.05, 1.0, false), run(0.05, 2.0, false));
+    assert!((b / a - 2.5).abs() < 0.05, "200 % = +8 dB em som baixo: {}", b / a);
+    assert!(run(0.05, 1.0, true) / a > 1.8, "o som envolvente levanta o filme gravado baixo");
+    let _ = run(0.9, 2.0, true);
+    let ui = |bar: f32| { let mut m = Mix::new(); m.play(wav::parse(click_wav(2000, 0.2)).unwrap()); m.activate_pending(); let mut o = vec![0u8; 8000]; m.render(&mut o, bar, false); rms(&o) };
+    assert!((ui(2.0) / ui(1.0) - 1.0).abs() < 0.01, "clique da interface nao passa do volume normal");
 }

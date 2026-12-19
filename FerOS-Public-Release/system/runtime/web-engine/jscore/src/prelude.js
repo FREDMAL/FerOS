@@ -3,6 +3,8 @@
 (function (g) {
   'use strict';
   const req = g.__fer_request;
+  // C24 (N2): os cabeçalhos da página vão junto (`nome: valor` separados por U+001E); o net-svc filtra os proibidos
+  const hdrs = (h) => Object.keys(h._h).filter((k) => k !== 'content-type').map((k) => k + ': ' + h._h[k]).join('\u001e');
 
   // ── URLSearchParams / URL ──
   const dec = (s) => { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { return s; } };
@@ -149,7 +151,8 @@
     }
     text() { if (this.bodyUsed) return Promise.reject(new TypeError('o corpo já foi lido')); this.bodyUsed = true; return Promise.resolve(this._b); }
     json() { return this.text().then((t) => JSON.parse(t)); }
-    arrayBuffer() { return this.text().then((t) => new TextEncoder().encode(t)); }
+    arrayBuffer() { return this.text().then((t) => new TextEncoder().encode(t).buffer); }
+    bytes() { return this.text().then((t) => new TextEncoder().encode(t)); }
     blob() { return this.text().then((t) => ({ size: t.length, type: this.headers.get('content-type') || '', text: () => Promise.resolve(t) })); }
     formData() { return this.text().then((t) => { const f = new FormData(); new URLSearchParams(t).forEach((v, k) => f.append(k, v)); return f; }); }
     clone() { return new Response(this._b, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url }); }
@@ -185,7 +188,7 @@
     return new Promise((ok, fail) => {
       let done = false;
       if (r.signal) r.signal.addEventListener('abort', () => { if (!done) { done = true; fail(abortErr()); } });
-      req(r.method, r.url, r.headers.get('content-type') || '', text).then((x) => {
+      req(r.method, r.url, r.headers.get('content-type') || '', text, hdrs(r.headers)).then((x) => {
         if (done) return; done = true;
         ok(new Response(x[2], { status: x[0], headers: { 'content-type': x[1] }, url: x[4] }));
       }, (e) => { if (!done) { done = true; fail(e); } });
@@ -222,14 +225,14 @@
       const h = new Headers(this._h);
       const text = this._m === 'GET' || this._m === 'HEAD' ? '' : body(b, h);
       this._fire('loadstart');
-      req(this._m, this._u, h.get('content-type') || '', text).then((x) => {
+      req(this._m, this._u, h.get('content-type') || '', text, hdrs(h)).then((x) => {
         if (this._aborted) return;
         this.status = x[0]; this.statusText = STATUS[x[0]] || ''; this._ct = x[1]; this.responseURL = x[4];
         this.readyState = 2; this._fire('readystatechange');
         this.responseText = x[2];
         this.readyState = 3; this._fire('readystatechange'); this._fire('progress');
         if (this.responseType === 'json') { try { this.response = JSON.parse(x[2]); } catch (e) { this.response = null; } }
-        else if (this.responseType === 'arraybuffer') this.response = new TextEncoder().encode(x[2]);
+        else if (this.responseType === 'arraybuffer') this.response = new TextEncoder().encode(x[2]).buffer;
         else this.response = x[2];
         this.readyState = 4; this._fire('readystatechange'); this._fire('load'); this._fire('loadend');
       }, () => {
@@ -241,4 +244,46 @@
   for (const [k, v] of [['UNSENT', 0], ['OPENED', 1], ['HEADERS_RECEIVED', 2], ['LOADING', 3], ['DONE', 4]]) { XMLHttpRequest[k] = v; XMLHttpRequest.prototype[k] = v; }
 
   Object.assign(g, { URL, URLSearchParams, FormData, AbortController, AbortSignal, Headers, Response, Request, XMLHttpRequest });
+
+  // ── C31: módulos ES ──
+  // Cada módulo é baixado uma vez (`fetchOne`); o grafo é percorrido com um "já vi" próprio, então um ciclo
+  // (A importa B, B importa A) não espera por ele mesmo. Depois de tudo baixado, `__fer_module_eval` liga e roda.
+  const parsed = new Map();
+  const fetchOne = (url, src) => {
+    let p = parsed.get(url);
+    if (p) return p;
+    const go = (code) => g.__fer_module_parse(url, code);
+    const known = g.__fer_module_deps(url);
+    p = known ? Promise.resolve(known) : src !== undefined ? Promise.resolve().then(() => go(src))
+      : req('GET', url, '', '', 'Accept: */*').then((r) => {
+        if (!(r[0] >= 200 && r[0] < 300)) throw new TypeError('não consegui baixar o módulo ' + url + ' (' + r[0] + ')');
+        return go(r[2]);
+      });
+    parsed.set(url, p);
+    return p;
+  };
+  const loadGraph = async (root, src) => {
+    const seen = new Set();
+    const visit = async (u, s) => {
+      if (seen.has(u)) return;
+      seen.add(u);
+      const deps = await fetchOne(u, s);
+      await Promise.all(deps.map((d) => visit(d)));
+    };
+    await visit(root, src);
+  };
+  const hide = (k, v) => Object.defineProperty(g, k, { value: v, writable: false, enumerable: false, configurable: true });
+  hide('__fer_import', (url) => loadGraph(url).then(() => g.__fer_module_eval(url)));
+  // os `<script type="module">` da página: [[endereço, código ou undefined], …]; baixam juntos e rodam em ordem
+  hide('__fer_module_page', (list) => {
+    const loads = list.map(([u, s]) => loadGraph(u, s).then(() => null, (e) => e));
+    (async () => {
+      for (let i = 0; i < list.length; i++) {
+        const err = await loads[i];
+        try { if (err) throw err; g.__fer_module_eval(list[i][0]); }
+        catch (e) { console.error('Uncaught ' + (e && e.name ? e.name + ': ' + e.message : String(e)) + ' (módulo ' + list[i][0] + ')'); }
+      }
+      g.__fer_modules_done();
+    })();
+  });
 })(globalThis);

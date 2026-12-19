@@ -31,6 +31,13 @@ multiboot2_header:
     .long 8
 multiboot2_header_end:
 
+/* C22.8: marca para o loader UEFI do FerOS (boot/uefi-loader): "FER64ENT" + endereco da entrada de 64 bits. Fica
+   depois do cabecalho Multiboot2 (o GRUB so le o cabecalho), nos primeiros 32 KiB do arquivo. */
+.align 8
+fer64_entry_marker:
+    .ascii "FER64ENT"
+    .quad _start64
+
 .section .text.boot,"ax",@progbits
 .code32
 .global _start
@@ -100,7 +107,71 @@ _start:
     lgdt gdt64_pointer
     ljmp $0x08, $long_mode_entry
 
+/* C22.8: entrada de 64 bits (loader UEFI do FerOS). O loader ja saiu dos servicos de boot e chega em modo longo,
+   com as tabelas de paginas da UEFI (identidade), interrupcoes desligadas, EAX = magic do Multiboot2 e EBX = info
+   Multiboot2 (montada por ele, abaixo de 1 GiB). Daqui em diante e o mesmo caminho do Multiboot2: tabelas proprias
+   (identidade de 1 GiB + pagina da xAPIC), NXE e WP, GDT do kernel e long_mode_entry. */
 .code64
+.global _start64
+.type _start64, @function
+_start64:
+    cli
+    cld
+    movl %eax, boot_magic(%rip)
+    movl %ebx, boot_info(%rip)
+    leaq boot_stack_top(%rip), %rsp
+
+    leaq pml4_table(%rip), %rdi
+    movl $(4096 * 5 / 8), %ecx
+    xorl %eax, %eax
+    rep stosq
+
+    leaq pdpt_table(%rip), %rax
+    orq $0x03, %rax
+    movq %rax, pml4_table(%rip)
+    leaq pd_table(%rip), %rax
+    orq $0x03, %rax
+    movq %rax, pdpt_table(%rip)
+
+    leaq pd_table(%rip), %rdi
+    movq $0x00000083, %rax
+    movl $512, %ecx
+3:
+    movq %rax, (%rdi)
+    addq $0x200000, %rax
+    addq $8, %rdi
+    loop 3b
+
+    leaq apic_page_directory(%rip), %rax
+    orq $0x3, %rax
+    movq %rax, pdpt_table + 24(%rip)
+    leaq apic_page_table(%rip), %rax
+    orq $0x3, %rax
+    movq %rax, apic_page_directory + 4024(%rip)
+    movq $0xFEE0001B, %rax
+    movq %rax, apic_page_table(%rip)
+
+    /* EFER.NXE (LME ja esta ligado: estamos em modo longo) */
+    movl $0xC0000080, %ecx
+    rdmsr
+    orl $(1 << 11), %eax
+    wrmsr
+    /* CR0.WP; CR4.PAE ja ligado; desliga PGE enquanto troca as tabelas */
+    movq %cr4, %rax
+    andq $~(1 << 7), %rax
+    movq %rax, %cr4
+    movq %cr0, %rax
+    orq $(1 << 16), %rax
+    movq %rax, %cr0
+    leaq pml4_table(%rip), %rax
+    movq %rax, %cr3
+
+    lgdt gdt64_pointer64(%rip)
+    pushq $0x08
+    leaq long_mode_entry(%rip), %rax
+    pushq %rax
+    lretq
+
 long_mode_entry:
     movw $0x10, %ax
     movw %ax, %ds
@@ -140,6 +211,11 @@ gdt64_end:
 gdt64_pointer:
     .word gdt64_end - gdt64 - 1
     .long gdt64
+/* C22.8: o lgdt em modo longo le 10 bytes (base de 64 bits) */
+.align 8
+gdt64_pointer64:
+    .word gdt64_end - gdt64 - 1
+    .quad gdt64
 
 .section .bss,"aw",@nobits
 .align 8

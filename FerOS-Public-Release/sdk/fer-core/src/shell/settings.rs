@@ -65,8 +65,14 @@ impl SettingsState {
 
 /// Estado vivo que a página precisa (vem do resto do shell).
 pub(super) struct Live { pub brightness: f32, pub cfg: DisplayCfg, pub env: DisplayEnv, pub wall: usize, pub lock: LockCfg, pub notices: usize, pub volume: f32,
+    /// C27.5: som envolvente e volume acima de 100 %.
+    pub envolvente: bool, pub boost: bool, pub vol_frac: f32,
     /// C3.173: modos do driver Intel (vazio = sem driver), o ativo e a linha de informacao do painel.
-    pub modes: Vec<super::DisplayMode>, pub mode_active: Option<usize>, pub disp_info: String }
+    pub modes: Vec<super::DisplayMode>, pub mode_active: Option<usize>, pub disp_info: String,
+    /// C25: bateria, nomes, escolhas de energia e o modo que vale agora.
+    pub bat: Option<super::energia::BatteryDetail>, pub bat_names: (String, String, String), pub power: super::energia::PowerCfg, pub profile_now: u8, pub bat_testing: bool,
+    /// C26: o último sono profundo (quanto durou e gastou).
+    pub last_sleep: Option<super::energia::SleepResult> }
 
 const BG: Color = rgb(0x1a, 0x1d, 0x24);
 const SIDE: Color = rgb(0x15, 0x18, 0x1e);
@@ -76,22 +82,28 @@ const SEL: Color = rgb(0x2c, 0x32, 0x3d);
 /// C16: menu reorganizado por assunto. Tela e Papel de parede lado a lado (aparência), Som e Notificações (avisos),
 /// Privacidade e segurança, e o que é hardware sem página própria (Bluetooth, toque, disco) junto em Dispositivos.
 /// "Armazenamento" (dois cartões mortos) e "Atualização" (só a versão) viraram Dispositivos e Sobre o Fer.
-pub(super) const PAGES: [&str; 8] = [
-    "Rede e Internet", "Tela", "Papel de parede", "Som", "Notificações", "Privacidade e segurança", "Dispositivos", "Sobre o Fer",
+/// C25: "Bateria" logo depois de "Tela" (as duas que mais mexem no consumo).
+/// C32: "Estilo" logo depois de "Papel de parede" (aparência): o estilo Fer (padrão) ou o FerStyle.
+pub(super) const PAGES: [&str; 10] = [
+    "Rede e Internet", "Tela", "Bateria", "Papel de parede", "Estilo", "Som", "Notificações", "Privacidade e segurança", "Dispositivos", "Sobre o Fer",
 ];
 pub(super) const NET_PAGE: usize = 0;
 pub(super) const SCREEN_PAGE: usize = 1;
+/// C25: saúde, ciclos, consumo, modo de energia e o testador.
+pub(super) const BATTERY_PAGE: usize = 2;
 /// Pagina de papeis de parede.
-pub(super) const WALL_PAGE: usize = 2;
-pub(super) const SOUND_PAGE: usize = 3;
-pub(super) const NOTIF_PAGE: usize = 4;
+pub(super) const WALL_PAGE: usize = 3;
+/// C32: os estilos do sistema, com uma prévia de cada.
+pub(super) const STYLE_PAGE: usize = 4;
+pub(super) const SOUND_PAGE: usize = 5;
+pub(super) const NOTIF_PAGE: usize = 6;
 /// Página Privacidade e segurança (tela de bloqueio + capacidades).
-pub(super) const PRIVACY_PAGE: usize = 5;
-pub(super) const DEVICES_PAGE: usize = 6;
-pub(super) const ABOUT_PAGE: usize = 7;
+pub(super) const PRIVACY_PAGE: usize = 7;
+pub(super) const DEVICES_PAGE: usize = 8;
+pub(super) const ABOUT_PAGE: usize = 9;
 /// Ícone de cada página (mesma ordem de `PAGES`): 0 Wi-Fi, 1 Bluetooth, 2 monitor, 3 alto-falante, 4 sino, 6 escudo,
-/// 8 imagem, 9 informação. Antes a tabela estava deslocada (Som com o sino, Privacidade com a seta de atualização).
-const PAGE_ICONS: [usize; PAGES.len()] = [0, 2, 8, 3, 4, 6, 1, 9];
+/// 7 bateria, 8 imagem, 9 informação, 10 paleta. Antes a tabela estava deslocada (Som com o sino, Privacidade com a seta de atualização).
+const PAGE_ICONS: [usize; PAGES.len()] = [0, 2, 7, 8, 10, 3, 4, 6, 1, 9];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -111,6 +123,12 @@ enum Kind {
     WifiNet(usize),
     /// C3.173: grade com os `n` modos de video que o driver Intel oferece.
     Modes(usize),
+    /// C25: a bateria em destaque (medidor, porcentagem, estado, tempo).
+    BatteryHero,
+    /// C25: os três modos de energia.
+    Profile,
+    /// C32: as prévias dos estilos, lado a lado (tocar numa troca o estilo do sistema todo).
+    Styles,
 }
 
 #[derive(Clone)]
@@ -120,6 +138,8 @@ fn card(title: &str, sub: &str, toggle: Option<bool>, locked: bool, toast: &'sta
     Item { kind: Kind::Card { toggle, locked, toast }, title: title.into(), sub: sub.into() }
 }
 
+/// C32: toque no cartão da fonte do FerStyle.
+pub(super) const STYLE_FONT_INFO: &str = "A FerStyle Sans é a Ubuntu ajustada (mais estreita e justa); a Segoe UI não pode ser distribuída";
 /// Toast do cartão da etapa 2 do Wi-Fi: tocar nele PEDE o experimento (ver `Shell::take_wifi_step2`).
 pub(super) const WIFI2: &str = "Etapa 2 do Wi-Fi pedida: acorda o chip e grava /downloads/wifi-etapa2-diagnostico.txt";
 pub(super) const WIFI_CE_PREFLIGHT: &str = "Criar marcador e executar teste seguro de memoria DMA/CE";
@@ -153,6 +173,8 @@ pub(super) const WIFI_C387_DMAR_SCOPE_CLASSIFICATION: &str = "Classificar scopes
 pub(super) const WIFI_C388_DMA_ISOLATION_ELIGIBILITY: &str = "Auditar elegibilidade de isolamento DMA (C3.88)";
 pub(super) const WIFI_C389_ROOT_CONTEXT_PLAN: &str = "Decodificar capacidades VT-d do snapshot DRHD (C3.94)";
 pub(super) const WIFI_C354_FULL_SAFE_SUITE: &str = "Executar diagnóstico completo seguro do Wi-Fi QCA6174 (C3.54)";
+pub(super) const SOM_ENVOLVENTE: &str = "Som envolvente";
+pub(super) const SOM_BOOST: &str = "Volume acima de 100%";
 pub(super) const TEST_SOUND: &str = "Testar som";
 /// C3.173: cartões do driver de exibição Intel.
 /// C17: toast do cartão que abre o Instalador na aba Atualizar.
@@ -168,6 +190,16 @@ pub(super) const WIFI_DISCONNECT: &str = "Esquecer esta rede Wi-Fi";
 pub(super) const LOCK_AUTO: &str = "Bloqueio de tela automático";
 pub(super) const LOCK_NOTIF: &str = "Notificações na tela de bloqueio";
 pub(super) const WALL_PICK: &str = "Escolher uma foto para o papel de parede";
+/// C25: cartões da página Bateria.
+pub(super) const BAT_AUTO: &str = "Economia automática abaixo de 20%";
+pub(super) const BAT_PANEL: &str = "Desligar o painel com a tela apagada";
+pub(super) const BAT_TESTER: &str = "Abrindo o Monitor: testador da bateria";
+pub(super) const BAT_INFO: &str = "Diagnóstico completo em /downloads/bateria.txt";
+/// C26: sono profundo com a tela bloqueada.
+pub(super) const BAT_DEEP: &str = "Sono profundo";
+pub(super) const BAT_DEEP_WIFI: &str = "Desligar o Wi-Fi no sono";
+pub(super) const BAT_DEEP_PANEL: &str = "Desligar o painel no sono";
+pub(super) const BAT_LAST_SLEEP: &str = "Último sono";
 
 fn items(page: usize, st: &SettingsState, lv: &Live) -> Vec<Item> {
     let caps = st.info.caps;
@@ -177,6 +209,11 @@ fn items(page: usize, st: &SettingsState, lv: &Live) -> Vec<Item> {
              "Capacidades só mudam pelo Root Manager")
     };
     match page {
+        STYLE_PAGE => alloc::vec![
+            Item { kind: Kind::Heading, title: "Estilo do sistema".into(), sub: "Troca de uma vez a paleta de cores, a fonte, os botões, os cantos e os ícones. Toque num estilo para usar.".into() },
+            Item { kind: Kind::Styles, title: String::new(), sub: String::new() },
+            card("Fonte do FerStyle", "FerStyle Sans: derivada da Ubuntu (licença UFL), com proporções próximas da Segoe UI", None, false, STYLE_FONT_INFO),
+        ],
         NET_PAGE => {
             let wf = &st.wifi;
             let mut v = alloc::vec![card("Wi-Fi", &wf.label(), Some(wf.on()), wf.state == Some(netcore::proto::wifi::S_NO_CHIP), WIFI_TOGGLE)];
@@ -222,9 +259,12 @@ fn items(page: usize, st: &SettingsState, lv: &Live) -> Vec<Item> {
             Item { kind: Kind::Quality, title: "Qualidade gráfica".into(), sub: "Escolha o equilíbrio entre qualidade visual e desempenho".into() },
             card("Informações do display", &format!("Resolução do display: {} × {} ({}) · Taxa de atualização: não informada pelo firmware", lv.env.panel.0, lv.env.panel.1, panel_ratio(lv.env.panel)), None, true, "A resolução física e a taxa de atualização dependem do driver de vídeo"),
         ],
+        BATTERY_PAGE => battery_items(lv),
         SOUND_PAGE => alloc::vec![
             card("Saída de áudio", "Intel HD Audio: alto-falante e fone (driver de som do Fer); o diagnóstico fica em /downloads/som.txt", None, true, "Diagnóstico completo em /downloads/som.txt"),
             card("Volume", &format!("{}% — também no painel de ajustes rápidos e nos botões de volume", (lv.volume * 100.0 + 0.5) as u32), None, true, "O volume também fica no painel de ajustes rápidos"),
+            card(SOM_ENVOLVENTE, "Levanta a fala e os trechos baixos, reforça os graves e abre o som (o realce de cinema do Fer)", Some(lv.envolvente), false, SOM_ENVOLVENTE),
+            card(SOM_BOOST, "Deixa a barra de volume ir até 200%. Pode causar problemas na audição: use por pouco tempo", Some(lv.boost), false, SOM_BOOST),
             card("Testar som", "Toque para ouvir o sinal de teste (os sons do sistema são os do Fer)", None, true, TEST_SOUND),
             card("Controlador de áudio (somente leitura)", &if st.info.audio.is_empty() { "Sem informação do diagnóstico de áudio".into() } else { clip(&st.info.audio, 110) }, None, true, "Diagnóstico completo em /downloads/audio-diagnostico.txt"),
         ],
@@ -271,6 +311,56 @@ fn items(page: usize, st: &SettingsState, lv: &Live) -> Vec<Item> {
         ],
         _ => Vec::new(),
     }
+}
+
+/// C25: a página Bateria. Só o que o firmware informa de verdade; o que ele não informa aparece como "não informa".
+fn battery_items(lv: &Live) -> Vec<Item> {
+    use super::energia::{health_word, hm, watts, wh, PROFILE_NAMES, SAVER_AT_PCT};
+    let mut v = alloc::vec![Item { kind: Kind::BatteryHero, title: "Bateria".into(), sub: String::new() }];
+    match lv.bat {
+        None => v.push(card("Sem leitura da bateria", "O driver ACPI ainda não respondeu (ou o aparelho está sem bateria). O que ele viu fica em /downloads/bateria.txt", None, true, BAT_INFO)),
+        Some(b) => {
+            v.push(Item { kind: Kind::Heading, title: "Saúde da bateria".into(), sub: "Quanto a bateria ainda guarda, comparada com o que guardava nova".into() });
+            let saude = match b.health_pct() {
+                Some(h) => format!("{}% — {} · carga cheia {} de {} do projeto", h, health_word(h), wh(b.full_mwh), wh(b.design_mwh)),
+                None => format!("O firmware não informa a capacidade de projeto · carga cheia {}", wh(b.full_mwh)),
+            };
+            v.push(card("Saúde", &saude, None, true, BAT_INFO));
+            v.push(card("Ciclos de carga", &match b.cycles { Some(c) => format!("{} ciclos completos", c), None => "O firmware desta bateria não informa".into() }, None, true, BAT_INFO));
+            let consumo = match (b.power_mw, b.state) {
+                (Some(p), 0) => format!("Saindo {} agora · tensão {},{:02} V", watts(p), b.volt_mv / 1000, b.volt_mv % 1000 / 10),
+                (Some(p), 1) => format!("Entrando {} agora · tensão {},{:02} V", watts(p), b.volt_mv / 1000, b.volt_mv % 1000 / 10),
+                _ => format!("O firmware não informa a potência agora · tensão {},{:02} V", b.volt_mv / 1000, b.volt_mv % 1000 / 10),
+            };
+            v.push(card("Consumo", &consumo, None, true, BAT_INFO));
+            let (m, f, q) = &lv.bat_names;
+            if !(m.is_empty() && f.is_empty() && q.is_empty()) {
+                let parts: Vec<&str> = [m.as_str(), f.as_str(), q.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
+                v.push(card("Bateria instalada", &format!("{}{}", parts.join(" · "), if b.design_mv > 0 { format!(" · {},{} V nominal", b.design_mv / 1000, b.design_mv % 1000 / 100) } else { String::new() }), None, true, BAT_INFO));
+            }
+            let _ = hm;
+        }
+    }
+    v.push(Item { kind: Kind::Heading, title: "Economia de energia".into(), sub: "O modo muda como o processador escolhe a frequência; a tela apagada sempre economiza o máximo".into() });
+    let auto_on = lv.profile_now == 2 && lv.power.profile != 2;
+    v.push(Item { kind: Kind::Profile, title: "Modo de energia".into(), sub: if auto_on { format!("Agora: Economia (automática, abaixo de {}%)", SAVER_AT_PCT) } else { format!("Agora: {}", PROFILE_NAMES[lv.profile_now.min(2) as usize]) } });
+    v.push(card(BAT_AUTO, &format!("Na bateria, liga o modo Economia quando a carga cai até {}%", SAVER_AT_PCT), Some(lv.power.auto_saver), false, BAT_AUTO));
+    v.push(card(BAT_PANEL, "Experimental: além da luz de fundo, desliga o painel e o enlace eDP (o processador repousa mais fundo). Ao acordar o enlace é treinado de novo", Some(lv.power.panel_sleep), false, BAT_PANEL));
+    // C26: o que acontece com a tela bloqueada
+    v.push(Item { kind: Kind::Heading, title: "Com a tela bloqueada".into(), sub: "Bloqueado e apagado, o aparelho dorme: quase nada fica ligado, e o botão liga/desliga acorda".into() });
+    v.push(card(BAT_DEEP, &format!("Depois de {} s bloqueado e apagado (ou {} min só apagado): processador no mínimo, serviços parados e o que estiver ligado abaixo desligado. Música, vídeo e downloads impedem o sono", super::energia::DEEP_AFTER_LOCKED_S as u32, super::energia::DEEP_AFTER_UNLOCKED_S as u32 / 60), Some(lv.power.deep), false, BAT_DEEP));
+    if lv.power.deep {
+        v.push(card(BAT_DEEP_WIFI, "O rádio desliga no sono e volta a conectar sozinho ao acordar (alguns segundos)", Some(lv.power.deep_wifi), false, BAT_DEEP_WIFI));
+        v.push(card(BAT_DEEP_PANEL, "Além da luz de fundo, desliga o painel e a varredura da imagem (a maior economia); ao acordar o enlace é treinado de novo", Some(lv.power.deep_panel), false, BAT_DEEP_PANEL));
+    }
+    if let Some(r) = lv.last_sleep {
+        let mut sub = r.line();
+        if let Some(h) = lv.bat.and_then(|b| r.full_hours(b.full_mwh)) { sub.push_str(&format!(" · uma carga cheia duraria ~{} h dormindo", h)); }
+        v.push(card(BAT_LAST_SLEEP, &sub, None, true, BAT_LAST_SLEEP));
+    }
+    v.push(Item { kind: Kind::Heading, title: "Medir".into(), sub: "O consumo real, com o aparelho do jeito que você usa".into() });
+    v.push(card("Testador da bateria", if lv.bat_testing { "Medindo agora · toque para ver no Monitor" } else { "No Monitor: mede o consumo real e projeta quanto dura uma carga cheia" }, None, false, BAT_TESTER));
+    v
 }
 
 /// Cartoes de diagnostico do chip (etapas C3.x). Fora da tela desde a C3.105 (a página Rede e internet só tem o Wi-Fi).
@@ -329,7 +419,7 @@ fn panel_ratio(panel: (usize, usize)) -> &'static str {
 fn clip(s: &str, n: usize) -> String { if s.chars().count() > n { s.chars().take(n - 1).chain(core::iter::once('…')).collect() } else { s.into() } }
 
 fn item_h(k: Kind, u: f32) -> f32 {
-    match k { Kind::Card { .. } | Kind::WifiNet(_) | Kind::Choice(_) => 64.0 * u, Kind::Heading => 74.0 * u, Kind::Brightness | Kind::Quality | Kind::Resolution => 96.0 * u, Kind::Wall { n, .. } => (62.0 + (n.div_ceil(WALL_COLS)) as f32 * 52.0) * u, Kind::Modes(n) => (58.0 + (n.div_ceil(MODE_COLS)) as f32 * 52.0) * u }
+    match k { Kind::Card { .. } | Kind::WifiNet(_) | Kind::Choice(_) => 64.0 * u, Kind::Heading => 74.0 * u, Kind::Brightness | Kind::Quality | Kind::Resolution | Kind::Profile => 96.0 * u, Kind::BatteryHero => 112.0 * u, Kind::Styles => 300.0 * u, Kind::Wall { n, .. } => (62.0 + (n.div_ceil(WALL_COLS)) as f32 * 52.0) * u, Kind::Modes(n) => (58.0 + (n.div_ceil(MODE_COLS)) as f32 * 52.0) * u }
 }
 
 /// Geometria compartilhada pelo desenho e pelo toque.
@@ -346,8 +436,10 @@ fn layout(body: Rect, u: f32, its: &[Item], scroll: f32) -> Layout {
     let w = body.w;
     let side_w = (w * 0.30).clamp(190.0 * u, 320.0 * u).min(w * 0.5);
     let mut rows = [Rect::new(0.0, 0.0, 0.0, 0.0); PAGES.len()];
+    // C25: nove páginas; numa janela baixa as linhas encolhem para caber (até 40u)
+    let step = ((body.h - 20.0 * u) / PAGES.len() as f32).clamp(40.0 * u, 54.0 * u);
     for (i, r) in rows.iter_mut().enumerate() {
-        *r = Rect::new(8.0 * u, body.y + 12.0 * u + i as f32 * 54.0 * u, side_w - 16.0 * u, 50.0 * u);
+        *r = Rect::new(8.0 * u, body.y + 12.0 * u + i as f32 * step, side_w - 16.0 * u, step - 4.0 * u);
     }
     let cw = w - side_w;
     let sw = (cw * 0.42).clamp(110.0 * u, 260.0 * u);
@@ -374,16 +466,44 @@ fn grid_buttons(r: Rect, u: f32, n: usize, cols: usize, row_h: f32) -> Vec<Rect>
 const WALL_COLS: usize = 10;
 fn wall_buttons(r: Rect, u: f32, n: usize) -> Vec<Rect> { grid_buttons(r, u, n, WALL_COLS, 44.0 * u) }
 fn qual_buttons(r: Rect, u: f32) -> Vec<Rect> { grid_buttons(r, u, 3, 3, 36.0 * u) }
+fn profile_buttons(r: Rect, u: f32) -> Vec<Rect> { grid_buttons(r, u, 3, 3, 36.0 * u) }
+/// Ordem dos botões do modo: Desempenho, Equilibrado, Economia (os números da dica: 1, 0, 2).
+const PROFILE_ORDER: [u8; 3] = [1, 0, 2];
 fn mode_buttons(r: Rect, u: f32, n: usize) -> Vec<Rect> { grid_buttons(r, u, n, MODE_COLS, 44.0 * u) }
+/// C32: as duas prévias de estilo dentro do cartão (lado a lado; numa janela estreita, uma embaixo da outra).
+fn style_tiles(r: Rect, u: f32) -> [Rect; 2] {
+    let gap = 14.0 * u;
+    if r.w >= 520.0 * u {
+        let w = (r.w - gap) * 0.5;
+        [Rect::new(r.x, r.y, w, r.h), Rect::new(r.x + w + gap, r.y, w, r.h)]
+    } else {
+        let h = (r.h - gap) * 0.5;
+        [Rect::new(r.x, r.y, r.w, h), Rect::new(r.x, r.y + h + gap, r.w, h)]
+    }
+}
 
 
 // ───────────── ícones da barra lateral ─────────────
 fn side_icon(cv: &mut Canvas, icon_idx: usize, cx: f32, cy: f32, u: f32) {
     let i = PAGE_ICONS[icon_idx.min(PAGES.len() - 1)];
-    let cols = [0x2f8cff, 0x3b6fe0, 0x1fb5a8, 0x8a5cf0, 0xf08a24, 0x7c8794, 0x2eb872, 0x2fa8e8, 0xd9467a, 0x6d7a8c];
+    let cols = [0x2f8cff, 0x3b6fe0, 0x1fb5a8, 0x8a5cf0, 0xf08a24, 0x7c8794, 0x2eb872, 0x34b24a, 0xd9467a, 0x6d7a8c, 0xe0457a];
     let c = cols[i];
     let sq = 32.0 * u;
-    cv.rrect(Rect::new(cx - sq * 0.5, cy - sq * 0.5, sq, sq), 8.0 * u, Paint::Solid(rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)), 1.0);
+    let base = rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    if crate::theme::ferstyle() {
+        // C32: ladrilho com gradiente vivo, brilho e borda clara, como os ícones dos apps no FerStyle
+        let r = Rect::new(cx - sq * 0.5, cy - sq * 0.5, sq, sq);
+        let base = crate::theme::map(base);
+        let raw = cv.raw;
+        cv.raw = true;
+        let rad = crate::theme::radius(8.0 * u, sq, sq);
+        cv.rrect(r, rad, Paint::VGrad(lerp_color(base, WHITE, 0.28), base), 1.0);
+        cv.rrect(Rect::new(r.x + 1.5 * u, r.y + 1.0 * u, r.w - 3.0 * u, r.h * 0.45), rad * 0.8, Paint::VGrad(argb(70, 255, 255, 255), argb(0, 255, 255, 255)), 1.0);
+        cv.rrect_stroke(r.inset(0.5 * u), rad, 1.0 * u, fade(lerp_color(base, WHITE, 0.55), 0.8));
+        cv.raw = raw;
+    } else {
+    cv.rrect(Rect::new(cx - sq * 0.5, cy - sq * 0.5, sq, sq), 8.0 * u, Paint::Solid(base), 1.0);
+    }
     let k = u;
     match i {
         0 => {
@@ -414,10 +534,26 @@ fn side_icon(cv: &mut Canvas, icon_idx: usize, cx: f32, cy: f32, u: f32) {
             cv.polyline(&[(cx, cy - 10.0 * k), (cx + 9.0 * k, cy - 6.0 * k), (cx + 8.0 * k, cy + 3.0 * k), (cx, cy + 10.0 * k), (cx - 8.0 * k, cy + 3.0 * k), (cx - 9.0 * k, cy - 6.0 * k), (cx, cy - 10.0 * k)], 1.8 * k, WHITE);
             cv.polyline(&[(cx - 4.0 * k, cy), (cx - 1.0 * k, cy + 3.0 * k), (cx + 4.5 * k, cy - 3.0 * k)], 1.8 * k, WHITE);
         }
+        7 => {
+            // bateria deitada com o polo à direita e um raio
+            cv.rrect_stroke(Rect::new(cx - 11.0 * k, cy - 6.0 * k, 19.0 * k, 12.0 * k), 2.5 * k, 1.8 * k, WHITE);
+            cv.rrect(Rect::new(cx + 8.5 * k, cy - 2.5 * k, 2.5 * k, 5.0 * k), 1.0 * k, Paint::Solid(WHITE), 1.0);
+            cv.tri((cx - 1.0 * k, cy - 5.0 * k), (cx - 5.0 * k, cy + 1.0 * k), (cx - 0.5 * k, cy + 0.5 * k), WHITE);
+            cv.tri((cx - 0.5 * k, cy - 0.5 * k), (cx + 3.0 * k, cy - 1.0 * k), (cx - 2.0 * k, cy + 5.0 * k), WHITE);
+        }
         8 => {
             cv.rrect_stroke(Rect::new(cx - 10.0 * k, cy - 8.0 * k, 20.0 * k, 16.0 * k), 2.5 * k, 1.8 * k, WHITE);
             cv.polyline(&[(cx - 8.0 * k, cy + 6.0 * k), (cx - 2.0 * k, cy - 1.0 * k), (cx + 2.0 * k, cy + 3.0 * k), (cx + 5.0 * k, cy), (cx + 8.0 * k, cy + 6.0 * k)], 1.8 * k, WHITE);
             cv.circle(cx + 4.0 * k, cy - 4.0 * k, 1.8 * k, Paint::Solid(WHITE), 1.0);
+        }
+        10 => {
+            // paleta de pintor com quatro tintas
+            cv.circle(cx, cy, 10.0 * k, Paint::Solid(WHITE), 1.0);
+            cv.circle(cx + 4.0 * k, cy + 4.5 * k, 2.6 * k, Paint::Solid(rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)), 1.0);
+            for (j, t) in [0x2f8cff_u32, 0xffcc00, 0x34c759, 0x9c27b0].iter().enumerate() {
+                let a = -2.4 + j as f32 * 0.85;
+                cv.circle(cx + a.cos() * 5.6 * k, cy + a.sin() * 5.6 * k, 2.0 * k, Paint::Solid(rgb((t >> 16) as u8, (t >> 8) as u8, *t as u8)), 1.0);
+            }
         }
         9 => {
             // "i" de informação
@@ -433,6 +569,7 @@ fn side_icon(cv: &mut Canvas, icon_idx: usize, cx: f32, cy: f32, u: f32) {
 }
 
 fn toggle(cv: &mut Canvas, cx: f32, cy: f32, on: bool, locked: bool, u: f32) {
+    if crate::theme::ferstyle() { return super::ferstyle_toggle(cv, cx, cy, on, locked, u); }
     let (tw, th) = (44.0 * u, 22.0 * u);
     let r = Rect::new(cx - tw * 0.5, cy - th * 0.5, tw, th);
     let a = if locked { 0.45 } else { 1.0 };
@@ -477,6 +614,10 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
     cv.clip_intersect(content_view);
     for (it, r) in its.iter().zip(&lay.items) {
         if r.y + r.h < content_view.y || r.y > content_view.y + content_view.h { continue; }
+        if it.kind == Kind::Styles {
+            for (k, t) in style_tiles(*r, u).iter().enumerate() { draw_style_tile(cv, fonts, u, *t, k as u8); }
+            continue;
+        }
         if it.kind == Kind::Heading {
             cv.text(fonts, Weight::Semi, 18.0 * u, &it.title, r.x + 4.0 * u, r.y + 6.0 * u, Align::Left, TEXT);
             for (k, l) in fonts.wrap(Weight::Regular, 14.0 * u, &it.sub, r.w - 8.0 * u).iter().take(2).enumerate() {
@@ -516,9 +657,11 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
                 let t = slider_track(*r, u);
                 let f = ((lv.brightness - 0.1) / 0.9).clamp(0.0, 1.0);
                 cv.text(fonts, Weight::Semi, 16.0 * u, &format!("{}%", (lv.brightness * 100.0 + 0.5) as u32), r.x + r.w - 20.0 * u, ty, Align::Right, TEXT);
+                if crate::theme::ferstyle() { super::style_slider(cv, t, f, u); } else {
                 cv.rrect(t, 4.0 * u, Paint::Solid(rgb(0x3a, 0x40, 0x4c)), 1.0);
                 cv.rrect(Rect::new(t.x, t.y, (t.w * f).max(1.0), t.h), 4.0 * u, Paint::Solid(ACCENT), 1.0);
                 cv.circle(t.x + t.w * f, t.cy(), 10.0 * u, Paint::Solid(WHITE), 1.0);
+                }
             }
             Kind::Resolution => {
                 let b = Rect::new(r.x + r.w - 142.0 * u, r.y + 48.0 * u, 122.0 * u, 34.0 * u);
@@ -557,6 +700,16 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
                 }
             }
             Kind::Heading => {}
+            Kind::Profile => {
+                for (i, b) in profile_buttons(*r, u).iter().enumerate() {
+                    let p = PROFILE_ORDER[i];
+                    let on = lv.power.profile == p;
+                    cv.rrect(*b, 8.0 * u, Paint::Solid(if on { ACCENT } else { rgb(0x34, 0x3a, 0x46) }), 1.0);
+                    cv.text(fonts, Weight::Semi, 13.0 * u, super::energia::PROFILE_NAMES[p as usize], b.cx(), b.cy() - 8.0 * u, Align::Center, if on { WHITE } else { rgb(0xc4, 0xc4, 0xce) });
+                }
+            }
+            Kind::BatteryHero => draw_battery_hero(cv, fonts, u, *r, lv),
+            Kind::Styles => {}
             Kind::Choice(w) => {
                 let label = if w == 0 { BLANK_OPTS[lv.lock.blank].0 } else { LOCK_DELAY_OPTS[lv.lock.delay].0 };
                 let off = w == 1 && !lv.lock.auto_lock;
@@ -582,6 +735,123 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
     }
     if let Some(w) = st.drop { draw_drop(cv, fonts, u, w, &lay, &its, lv, body); }
     if let Some(p) = &st.prompt { super::wifi::draw_prompt(cv, fonts, u, body, p); }
+}
+
+/// C32: a prévia de um estilo, desenhada NO estilo dela (cores, cantos, fonte, ícones e controles), seja qual for o
+/// estilo de agora; a escolhida tem a borda de destaque e o selo "Em uso".
+fn draw_style_tile(cv: &mut Canvas, fonts: &mut Fonts, u: f32, r: Rect, k: u8) {
+    use crate::theme::{self, fs};
+    let now = theme::get();
+    let on = now == k;
+    let accent = theme::accent();
+    theme::set(k);
+    let fsy = k == theme::FERSTYLE;
+    let (bg, card, text, dim) = if fsy { (fs::BLACK, fs::PANEL, fs::WHITE, rgb(0x98, 0x98, 0x9d)) } else { (rgb(0x15, 0x18, 0x1e), CARD, TEXT, DIM) };
+    let rad = 14.0 * u;
+    // o contorno da escolhida fica no estilo de agora (é o que diz "é este")
+    if on { cv.rrect(r.inset(-3.0 * u), rad + 3.0 * u, Paint::Solid(accent), 1.0); }
+    let raw0 = cv.raw;
+    let clip0 = cv.get_clip();
+    cv.clip_intersect(r);
+    cv.raw = true;
+    let rr = theme::radius(rad, r.w, r.h);
+    cv.rrect(r, rr, Paint::Solid(bg), 1.0);
+    cv.rrect_stroke(r, rr, 1.0 * u, if fsy { fs::BORDER } else { rgb(0x34, 0x3a, 0x46) });
+    let x0 = r.x + 18.0 * u;
+    let mut y = r.y + 14.0 * u;
+    if fsy {
+        // a faixa de arco-íris do espécime
+        let line = Rect::new(r.x + rr, r.y + 1.0 * u, r.w - 2.0 * rr, 3.0 * u);
+        super::rainbow_line(cv, line);
+    }
+    cv.text(fonts, Weight::Bold, 20.0 * u, theme::name(k), x0, y, Align::Left, text);
+    if on {
+        let b = Rect::new(r.x + r.w - 92.0 * u, y + 1.0 * u, 76.0 * u, 24.0 * u);
+        cv.rrect(b, theme::radius(12.0 * u, b.w, b.h), Paint::Solid(if fsy { fs::BLUE } else { ACCENT }), 1.0);
+        cv.text(fonts, Weight::Semi, 12.0 * u, "Em uso", b.cx(), b.y + 4.0 * u, Align::Center, WHITE);
+    }
+    y += 32.0 * u;
+    let desc = if fsy { "Preto e cinza puros, cores vivas, cantos redondos, FerStyle Sans" } else { "O visual de sempre: azul, cinza-azulado, FerUi" };
+    let desc = fonts.fit(Weight::Regular, 13.0 * u, desc, r.w - 36.0 * u);
+    cv.text(fonts, Weight::Regular, 13.0 * u, &desc, x0, y, Align::Left, dim);
+    y += 30.0 * u;
+    // paleta
+    let pal: &[Color] = if fsy { &[fs::BLACK, fs::DARK_GRAY, fs::MID_GRAY, fs::SILVER, fs::WHITE, fs::BLUE, fs::RED, fs::PINK, fs::PURPLE, fs::YELLOW] }
+        else { &[rgb(0x15, 0x18, 0x1e), rgb(0x25, 0x2a, 0x33), rgb(0x3a, 0x40, 0x4c), DIM, TEXT, ACCENT, rgb(0xff, 0x5a, 0x5a), rgb(0x34, 0xc7, 0x59), rgb(0xf0, 0x8a, 0x24), rgb(0x8a, 0x5c, 0xf0)] };
+    let sw = ((r.w - 36.0 * u) / pal.len() as f32).min(26.0 * u);
+    for (i, c) in pal.iter().enumerate() {
+        let cx = x0 + sw * (i as f32 + 0.5);
+        cv.circle(cx, y + sw * 0.5, sw * 0.38, Paint::Solid(*c), 1.0);
+        cv.ring(cx, y + sw * 0.5, sw * 0.38, 1.0 * u, argb(60, 255, 255, 255));
+    }
+    y += sw + 12.0 * u;
+    // a fonte
+    cv.text(fonts, Weight::Bold, 40.0 * u, "Aa", x0, y - 4.0 * u, Align::Left, text);
+    let fx = x0 + 70.0 * u;
+    let fname = if fsy { "FerStyle Sans" } else { "FerUi" };
+    cv.text(fonts, Weight::Semi, 15.0 * u, fname, fx, y + 2.0 * u, Align::Left, text);
+    cv.text(fonts, Weight::Regular, 12.0 * u, "Regular · Médio · Negrito", fx, y + 24.0 * u, Align::Left, dim);
+    y += 58.0 * u;
+    // controles: chave ligada, chave desligada, controle deslizante e os botões da janela
+    let panel = Rect::new(x0, y, r.w - 36.0 * u, 52.0 * u);
+    cv.rrect(panel, theme::radius(10.0 * u, panel.w, panel.h), Paint::Solid(card), 1.0);
+    let cy = panel.cy();
+    if fsy { super::ferstyle_toggle(cv, panel.x + 34.0 * u, cy, true, false, u); super::ferstyle_toggle(cv, panel.x + 88.0 * u, cy, false, false, u); }
+    else {
+        let t = |cv: &mut Canvas, x: f32, on: bool| {
+            let tr = Rect::new(x - 22.0 * u, cy - 11.0 * u, 44.0 * u, 22.0 * u);
+            if on { cv.rrect(tr, 11.0 * u, Paint::Solid(ACCENT), 1.0); cv.circle(tr.x + 33.0 * u, cy, 7.0 * u, Paint::Solid(WHITE), 1.0); }
+            else { cv.rrect_stroke(tr, 11.0 * u, 1.6 * u, rgb(0xa0, 0xa0, 0xac)); cv.circle(tr.x + 11.0 * u, cy, 6.2 * u, Paint::Solid(rgb(0xa0, 0xa0, 0xac)), 1.0); }
+        };
+        t(cv, panel.x + 34.0 * u, true);
+        t(cv, panel.x + 88.0 * u, false);
+    }
+    let (sx0, sx1) = (panel.x + 124.0 * u, panel.x + panel.w - 92.0 * u);
+    if sx1 > sx0 + 30.0 * u {
+        super::style_slider(cv, Rect::new(sx0, cy - 3.0 * u, sx1 - sx0, 6.0 * u), 0.62, u);
+    }
+    super::window_buttons_preview(cv, panel.x + panel.w - 76.0 * u, cy, u);
+    y += 64.0 * u;
+    // ícones
+    let ic = crate::icons::IconCtx { hour: 10.0, min: 8.0, sec: 0.0, day: 19, wday: "Sáb" };
+    let isz = 40.0 * u;
+    let ids = [crate::icons::AppId::Terminal, crate::icons::AppId::Files, crate::icons::AppId::Web, crate::icons::AppId::Settings, crate::icons::AppId::Music, crate::icons::AppId::Tasks, crate::icons::AppId::Camera];
+    let n = (((r.w - 36.0 * u) / (isz + 10.0 * u)) as usize).min(ids.len());
+    cv.raw = false;
+    for (i, id) in ids.iter().take(n).enumerate() {
+        let ir = Rect::new(x0 + i as f32 * (isz + 10.0 * u), y, isz, isz);
+        if ir.y + ir.h > r.y + r.h - 6.0 * u { break; }
+        crate::icons::draw_icon(cv, fonts, *id, ir, 1.0, 0.0, &ic);
+    }
+    cv.raw = raw0;
+    cv.set_clip_raw(clip0);
+    theme::set(now);
+}
+
+/// C25: o destaque da página Bateria: um medidor grande, a porcentagem, o estado e o tempo.
+fn draw_battery_hero(cv: &mut Canvas, fonts: &mut Fonts, u: f32, r: Rect, lv: &Live) {
+    use super::energia::hm;
+    // o cartão já foi pintado e o título "Bateria" escrito em cima: o medidor fica à direita do título
+    let (gx, gy, gw, gh) = (r.x + 20.0 * u, r.y + 44.0 * u, (r.w * 0.34).clamp(90.0 * u, 200.0 * u), 46.0 * u);
+    cv.rrect_stroke(Rect::new(gx, gy, gw, gh), 8.0 * u, 2.2 * u, TEXT);
+    cv.rrect(Rect::new(gx + gw + 2.0 * u, gy + gh * 0.3, 6.0 * u, gh * 0.4), 2.0 * u, Paint::Solid(TEXT), 1.0);
+    let Some(b) = lv.bat else {
+        cv.text(fonts, Weight::Regular, 14.0 * u, "sem leitura", gx + gw * 0.5, gy + gh * 0.5 - 9.0 * u, Align::Center, DIM);
+        return;
+    };
+    let f = b.pct as f32 / 100.0;
+    let col = if b.state != 0 { rgb(0x34, 0xc7, 0x59) } else if b.pct <= 10 { rgb(0xff, 0x5a, 0x5a) } else if b.pct <= 20 { rgb(0xff, 0xb3, 0x40) } else { ACCENT };
+    let inner = Rect::new(gx + 5.0 * u, gy + 5.0 * u, (gw - 10.0 * u) * f, gh - 10.0 * u);
+    if inner.w > 1.0 { cv.rrect(inner, 5.0 * u, Paint::Solid(col), 1.0); }
+    let tx = gx + gw + 24.0 * u;
+    cv.text(fonts, Weight::Semi, 30.0 * u, &format!("{}%", b.pct), tx, gy - 2.0 * u, Align::Left, TEXT);
+    let tempo = match (b.state, b.minutes) {
+        (0, Some(m)) => format!("{} · resta {}", b.state_label(), hm(m)),
+        (1, Some(m)) => format!("{} · cheia em {}", b.state_label(), hm(m)),
+        _ => b.state_label().into(),
+    };
+    let tempo = fonts.fit(Weight::Regular, 14.0 * u, &tempo, (r.x + r.w - tx - 16.0 * u).max(40.0 * u));
+    cv.text(fonts, Weight::Regular, 14.0 * u, &tempo, tx, gy + 34.0 * u, Align::Left, if b.critical { rgb(0xff, 0x6b, 0x6b) } else { DIM });
 }
 
 /// Opções do menu suspenso `w` e qual está escolhida.
@@ -618,13 +888,22 @@ fn draw_drop(cv: &mut Canvas, fonts: &mut Fonts, u: f32, w: u8, lay: &Layout, it
     }
 }
 
-enum Hit { Page(usize), Search, Card(&'static str), WifiNet(usize), Slider, Res, Qual(usize), Wall(usize), Choice(u8), Mode(usize), Nothing }
+enum Hit { Page(usize), Search, Card(&'static str), WifiNet(usize), Slider, Res, Qual(usize), Wall(usize), Choice(u8), Mode(usize), Profile(u8), Style(u8), Nothing }
 
 impl Shell {
     pub fn set_system_info(&mut self, info: SysInfo) { self.settings.info = info; self.dirty = true; }
     /// C3.186: o resumo e as linhas do diagnóstico do Wi-Fi chegam depois, do processo `wifi-diag`.
     pub fn set_wifi_diag_info(&mut self, summary: String, log: Vec<String>) { self.settings.info.wifi = summary; self.settings.info.wifi_log = log; self.dirty = true; }
     pub fn settings_page(&self) -> usize { self.settings.page }
+    /// C32: o centro da prévia do estilo `k` na página Estilo (`None` fora dela ou se não aparece).
+    pub fn style_tile_center(&self, k: usize) -> Option<(f32, f32)> {
+        if self.settings.page != STYLE_PAGE { return None; }
+        let body = win::body_rect(self.w as f32, self.h as f32, self.u);
+        let its = items(self.settings.page, &self.settings, &self.settings_live());
+        let lay = layout(body, self.u, &its, self.settings.content_scroll);
+        let i = its.iter().position(|it| it.kind == Kind::Styles)?;
+        style_tiles(lay.items[i], self.u).get(k).map(|r| (r.cx(), r.cy()))
+    }
 
     /// Carrega as miniaturas na primeira vez que a pagina de papeis de parede aparece.
     pub(super) fn settings_prepare(&mut self) {
@@ -633,8 +912,9 @@ impl Shell {
         }
     }
 
-    pub(super) fn settings_live(&self) -> Live { Live { brightness: self.qs.brightness, cfg: self.disp_cfg, env: self.disp_env, wall: self.wall_idx, lock: self.lock_cfg, notices: self.notices.len(), volume: self.volume,
-        modes: self.disp_modes.clone(), mode_active: self.disp_mode_active, disp_info: self.disp_info.clone() } }
+    pub(super) fn settings_live(&self) -> Live { Live { brightness: self.qs.brightness, cfg: self.disp_cfg, env: self.disp_env, wall: self.wall_idx, lock: self.lock_cfg, notices: self.notices.len(), volume: self.volume, envolvente: self.som_ui.envolvente, boost: self.som_ui.boost, vol_frac: self.vol_frac(),
+        modes: self.disp_modes.clone(), mode_active: self.disp_mode_active, disp_info: self.disp_info.clone(),
+        bat: self.battery_detail, bat_names: self.battery_names.clone(), power: self.power_cfg, profile_now: self.power_profile(), bat_testing: self.bat_test.running, last_sleep: self.deep.last } }
 
     fn settings_hit(&self, x: f32, y: f32) -> Hit {
         let u = self.u;
@@ -657,6 +937,9 @@ impl Shell {
                 Kind::Card { toast, .. } => if r.contains(x, y) { return Hit::Card(toast); },
                 Kind::WifiNet(i) => if r.contains(x, y) { return Hit::WifiNet(i); },
                 Kind::Modes(n) => if let Some(i) = mode_buttons(*r, u, n).iter().position(|b| b.contains(x, y)) { return Hit::Mode(i); },
+                Kind::Profile => if let Some(i) = profile_buttons(*r, u).iter().position(|b| b.contains(x, y)) { return Hit::Profile(PROFILE_ORDER[i]); },
+                Kind::BatteryHero => {}
+                Kind::Styles => if let Some(k) = style_tiles(*r, u).iter().position(|t| t.contains(x, y)) { return Hit::Style(k as u8); },
             }
         }
         Hit::Nothing
@@ -784,6 +1067,49 @@ impl Shell {
                 self.say("Abra uma imagem e toque em \"Usar como papel de parede\"".into());
             }
             Hit::Wall(i) => { self.set_wallpaper(i); self.say(format!("Papel de parede: {}", wallpaper::name(i))); }
+            Hit::Style(k) => {
+                if self.style() == k { self.say(format!("O estilo {} já está em uso", crate::theme::name(k))); }
+                else { self.set_style(k); self.say(format!("Estilo: {}", crate::theme::name(k))); }
+            }
+            Hit::Profile(p) => {
+                let c = super::energia::PowerCfg { profile: p, ..self.power_cfg };
+                self.set_power_cfg(c);
+                self.say(match p { 1 => "Modo Desempenho: o processador sobe de frequência mais cedo (gasta mais bateria)".into(), 2 => "Modo Economia: o processador prefere frequências baixas".into(), _ => "Modo Equilibrado".into() });
+            }
+            Hit::Card(t) if t == SOM_ENVOLVENTE => self.toggle_envolvente(),
+            Hit::Card(t) if t == SOM_BOOST => self.ask_volume_boost(),
+            Hit::Card(t) if t == BAT_AUTO => {
+                self.sound(Sound::Click);
+                let c = super::energia::PowerCfg { auto_saver: !self.power_cfg.auto_saver, ..self.power_cfg };
+                self.set_power_cfg(c);
+                self.say(if c.auto_saver { format!("O modo Economia liga sozinho abaixo de {}% na bateria", super::energia::SAVER_AT_PCT) } else { "Economia automática desligada".into() });
+            }
+            Hit::Card(t) if t == BAT_PANEL => {
+                self.sound(Sound::Click);
+                let c = super::energia::PowerCfg { panel_sleep: !self.power_cfg.panel_sleep, ..self.power_cfg };
+                self.set_power_cfg(c);
+                self.say(if c.panel_sleep { "Com a tela apagada, o painel também desliga (experimental)".into() } else { "Com a tela apagada, só a luz de fundo apaga".into() });
+            }
+            Hit::Card(t) if t == BAT_DEEP || t == BAT_DEEP_WIFI || t == BAT_DEEP_PANEL => {
+                self.sound(Sound::Click);
+                let p = self.power_cfg;
+                let c = if t == BAT_DEEP { super::energia::PowerCfg { deep: !p.deep, ..p } } else if t == BAT_DEEP_WIFI { super::energia::PowerCfg { deep_wifi: !p.deep_wifi, ..p } } else { super::energia::PowerCfg { deep_panel: !p.deep_panel, ..p } };
+                self.set_power_cfg(c);
+                self.say(match t {
+                    BAT_DEEP if c.deep => "Sono profundo ligado: bloqueado e apagado, o aparelho gasta o mínimo".into(),
+                    BAT_DEEP => "Sono profundo desligado: com a tela apagada, só a luz de fundo e o ritmo dos serviços economizam".into(),
+                    BAT_DEEP_WIFI if c.deep_wifi => "No sono, o Wi-Fi desliga e volta sozinho ao acordar".into(),
+                    BAT_DEEP_WIFI => "No sono, o Wi-Fi continua ligado (gasta mais)".into(),
+                    _ if c.deep_panel => "No sono, o painel desliga de verdade".into(),
+                    _ => "No sono, só a luz de fundo apaga".into(),
+                });
+            }
+            Hit::Card(t) if t == BAT_TESTER => {
+                self.sound(Sound::Click);
+                let from = Rect::new(self.w as f32 * 0.5, self.h as f32 * 0.5, 10.0, 10.0);
+                self.win_open(AppId::Tasks, from);
+                self.say("Monitor: toque em \"Iniciar teste\" no testador da bateria".into());
+            }
             Hit::Search => self.say("A busca das configurações ainda não existe".into()),
             Hit::WifiNet(i) => self.wifi_pick(i),
             Hit::Card(t) if t == OPEN_UPDATER => {
@@ -869,6 +1195,12 @@ impl Shell {
         if self.prompt_key(k) { return true; }
         let n = PAGES.len();
         match k {
+            // C32: na página Estilo, Esquerda/Direita escolhem o estilo (Fer | FerStyle) pelo teclado
+            Key::Left | Key::Right if self.settings.page == STYLE_PAGE => {
+                let want = if k == Key::Right { crate::theme::FERSTYLE } else { crate::theme::FER };
+                if self.style() != want { self.sound(Sound::Click); self.set_style(want); self.say(format!("Estilo: {}", crate::theme::name(want))); }
+                true
+            }
             Key::Down => { self.settings.page = (self.settings.page + 1) % n; self.settings_prepare(); true }
             Key::Up => { self.settings.page = (self.settings.page + n - 1) % n; self.settings_prepare(); true }
             _ => false,
@@ -899,13 +1231,34 @@ mod tests {
         (layout(body, s.u, &its, s.settings.content_scroll), its)
     }
     fn tap(s: &mut Shell, x: f32, y: f32) { s.pointer_down(x, y); s.pointer_up(x, y); s.render(); }
+
+    #[test]
+    fn c32_pagina_estilo_troca_pelo_toque_e_pelo_teclado() {
+        let mut s = open();
+        go_page(&mut s, STYLE_PAGE);
+        assert_eq!(s.settings.page, STYLE_PAGE);
+        assert_eq!(PAGES[STYLE_PAGE], "Estilo");
+        assert_eq!(s.style(), crate::theme::FER, "o padrão é o Fer");
+        let fer = s.render().px.clone();
+        // tela estreita (320 px): as prévias ficam uma embaixo da outra; a de baixo é o FerStyle
+        let (x, y) = s.style_tile_center(1).unwrap();
+        tap(&mut s, x, y);
+        assert_eq!(s.style(), crate::theme::FERSTYLE);
+        assert_eq!(s.take_style_change(), Some(crate::theme::FERSTYLE));
+        assert_ne!(s.render().px, fer, "o quadro muda no FerStyle");
+        s.key(Key::Left);
+        assert_eq!(s.style(), crate::theme::FER, "Esquerda volta ao Fer");
+        s.key(Key::Right);
+        assert_eq!(s.style(), crate::theme::FERSTYLE, "Direita escolhe o FerStyle");
+        s.set_style(crate::theme::FER);
+    }
     fn go_page(s: &mut Shell, i: usize) { let (l, _) = geo(s); tap(s, l.rows[i].cx(), l.rows[i].cy()); }
 
     #[test]
     fn sidebar_rows_switch_pages_and_arrows_wrap_around() {
         let mut s = open();
         assert_eq!(s.settings_page(), 0);
-        for i in [2usize, 6, 7, 0, 5] {
+        for i in [2usize, 6, 7, 0, PRIVACY_PAGE] {
             go_page(&mut s, i);
             assert_eq!(s.settings_page(), i);
         }
@@ -1212,8 +1565,63 @@ mod tests {
     }
 
     #[test]
+    fn c25_pagina_bateria_mostra_saude_troca_o_modo_e_abre_o_testador() {
+        use super::super::energia::{BatteryDetail, PowerCfg};
+        let mut s = open();
+        let b = BatteryDetail { pct: 64, state: 0, ac: Some(false), count: 1, minutes: Some(185), volt_mv: 7_912, power_mw: Some(5_240),
+            remaining_mwh: 16_200, full_mwh: 25_300, design_mwh: 27_500, design_mv: 7_660, cycles: Some(142), critical: false };
+        s.set_battery_detail(Some(b));
+        s.set_battery_names("DYNH01\tSurface\tLION");
+        go_page(&mut s, BATTERY_PAGE);
+        let (_, its) = geo(&s);
+        let sub = |t: &str| its.iter().find(|i| i.title == t).map(|i| i.sub.clone()).unwrap_or_else(|| panic!("{t}: {:?}", its.iter().map(|i| &i.title).collect::<Vec<_>>()));
+        assert!(sub("Saúde").starts_with("92% — ótima"), "{}", sub("Saúde"));
+        assert!(sub("Saúde").contains("25,3 Wh de 27,5 Wh"));
+        assert_eq!(sub("Ciclos de carga"), "142 ciclos completos");
+        assert!(sub("Consumo").starts_with("Saindo 5,2 W agora"));
+        assert!(sub("Bateria instalada").contains("DYNH01 · Surface · LION"));
+        s.render();
+        // modo: Economia, depois Desempenho
+        let (l, its) = geo(&s);
+        let k = its.iter().position(|i| i.kind == Kind::Profile).unwrap();
+        // rola até o cartão do modo (na janela pequena ele fica abaixo da área visível)
+        s.settings.content_scroll = (l.items[k].y - l.items[0].y).max(0.0);
+        let (l, _) = geo(&s);
+        let bs = profile_buttons(l.items[k], s.u);
+        tap(&mut s, bs[2].cx(), bs[2].cy());
+        assert_eq!(s.power_cfg().profile, 2);
+        assert_eq!(s.take_power_change().map(|c| c.profile), Some(2));
+        tap(&mut s, bs[0].cx(), bs[0].cy());
+        assert_eq!(s.power_cfg().profile, 1);
+        assert_eq!(fer_abi::energia::profile(s.power_hint()), 1);
+        assert_eq!(s.power_hint() & fer_abi::energia::H_ON_BATTERY, fer_abi::energia::H_ON_BATTERY);
+        // economia automática: abaixo de 20% na bateria vale Economia mesmo escolhendo Desempenho
+        s.set_battery_detail(Some(BatteryDetail { pct: 18, ..b }));
+        assert_eq!(s.power_profile(), 2);
+        s.set_power_cfg(PowerCfg { auto_saver: false, ..s.power_cfg() });
+        assert_eq!(s.power_profile(), 1);
+        // o cartão do testador abre o Monitor; o botão de lá liga e desliga o teste e deixa o relatório
+        let (l, its) = geo(&s);
+        let k = its.iter().position(|i| i.title == "Testador da bateria").unwrap();
+        s.settings.content_scroll = (l.items[k].y - l.items[0].y).max(0.0);
+        s.settings_tap_card("Testador da bateria");
+        for _ in 0..60 { s.update(1.0 / 60.0); s.render(); }
+        assert_eq!(s.foreground(), Some(AppId::Tasks));
+        let body = win::body_rect(s.w as f32, s.h as f32, s.u);
+        let bt = super::super::perf::tester_button(body, s.u);
+        tap(&mut s, bt.cx(), bt.cy());
+        assert!(s.battery_test_running());
+        for _ in 0..200 { s.update(0.05); }
+        tap(&mut s, bt.cx(), bt.cy());
+        assert!(!s.battery_test_running());
+        let rep = s.take_battery_report().expect("relatório");
+        assert!(rep.contains("testador da bateria") && rep.contains("saúde da bateria: 92%"), "{rep}");
+    }
+
+    #[test]
     fn c16_menu_is_grouped_and_every_page_has_its_own_icon() {
-        assert_eq!(PAGES, ["Rede e Internet", "Tela", "Papel de parede", "Som", "Notificações", "Privacidade e segurança", "Dispositivos", "Sobre o Fer"]);
+        assert_eq!(PAGES, ["Rede e Internet", "Tela", "Bateria", "Papel de parede", "Estilo", "Som", "Notificações", "Privacidade e segurança", "Dispositivos", "Sobre o Fer"]);
+        assert_eq!(PAGES[BATTERY_PAGE], "Bateria");
         assert_eq!((PAGES[NET_PAGE], PAGES[SCREEN_PAGE], PAGES[WALL_PAGE], PAGES[SOUND_PAGE]), ("Rede e Internet", "Tela", "Papel de parede", "Som"));
         assert_eq!((PAGES[NOTIF_PAGE], PAGES[PRIVACY_PAGE], PAGES[DEVICES_PAGE], PAGES[ABOUT_PAGE]), ("Notificações", "Privacidade e segurança", "Dispositivos", "Sobre o Fer"));
         let mut icons = PAGE_ICONS.to_vec();

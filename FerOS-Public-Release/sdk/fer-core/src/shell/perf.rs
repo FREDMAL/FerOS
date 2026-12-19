@@ -35,6 +35,43 @@ pub struct PerfData {
     pub heap_limit_kib: u32,
     /// Duração das últimas voltas (ms), da mais antiga para a mais nova.
     pub hist: Vec<f32>,
+    /// C22.9: a "Atualização" por parte (ms por volta), da maior para a menor.
+    pub update_parts: Vec<(String, f32)>,
+    /// C22.9: quadros pedidos por segundo, por quem pediu (da maior para a menor), e quantos foram parciais.
+    pub redraw_why: Vec<(String, f32)>,
+    pub partial_per_s: f32,
+    /// C22.9: processador: frequência agora e nominal (MHz; 0 = não se sabe), ocupação de todos os núcleos (%, de verdade:
+    /// tempo fora do `hlt`), de cada núcleo, quantos graus faltam para o limite térmico, se está sendo segurado agora
+    /// (temperatura/energia) e o que o kernel pediu ("HWP", "nominal", "nada").
+    pub cpu_mhz: u32,
+    pub cpu_base_mhz: u32,
+    pub cpu_busy_pct: f32,
+    pub cpu_cores: Vec<f32>,
+    pub cpu_headroom_c: Option<u32>,
+    pub cpu_throttled: bool,
+    pub cpu_mode: String,
+    /// C22.9: a partida dos outros processadores em palavras ("1 de 4 processadores ligados: ..."); `cpu_smp_ok` = todos.
+    pub cpu_smp: String,
+    pub cpu_smp_ok: bool,
+    /// C22.9: ritmo do vídeo tocando (vazio sem vídeo): quadros na tela, cadência, atrasos, cópia, modo.
+    pub video_line: String,
+    /// C22.10: o Compasso (relógio de quadros): fonte da varredura, cadência, quadros perdidos, esperas do feixe, custo.
+    pub frame_line: String,
+    /// C22.9: quem gastou o processador na janela ("Processos (% de um núcleo): media-svc 45 · Fer 30 ...").
+    pub procs_line: String,
+    /// C22.9: ritmo do som tocando (vazio sem música): faltas, estouros do DMA, folga, atraso do serviço.
+    pub audio_line: String,
+    /// C22.9: repouso dos núcleos (MWAIT/hlt) e residência do pacote nos C-states fundos.
+    pub idle_line: String,
+    /// C25: energia medida pelo kernel: processador inteiro, núcleos e gráficos (mW, RAPL; 0 = sem o contador), acordadas
+    /// dos processadores por segundo e a preferência de energia (EPP) em uso.
+    pub pkg_mw: u32,
+    pub cores_mw: u32,
+    pub gfx_mw: u32,
+    pub wakes_per_s: f32,
+    pub epp: u32,
+    /// C25: o testador da bateria (preenchido pela interface).
+    pub bat: super::energia::TestView,
 }
 
 /// Região do mapa de memória normalizado entregue pelo GRUB/Multiboot2.
@@ -137,8 +174,27 @@ pub fn advise(p: &PerfData) -> Vec<(Sev, String)> {
     if p.sleep_ms > 0.5 * p.cycle_ms && p.cycle_ms > 15.0 {
         v.push((1, format!("O laço passa {:.0}% da volta dormindo ({:.1} ms). Desde a C3.130 o relógio do kernel é de 1 ms: um sono longo aqui é pedido pela GUI, não arredondamento (amostragem do toque ~{:.0} Hz).", 100.0 * p.sleep_ms / p.cycle_ms.max(0.1), p.sleep_ms, p.loops_per_s)));
     }
-    if p.fps > 0.0 && p.fps < 30.0 && p.render_ms + p.present_ms > 25.0 {
+    // C22.9: só quando o desenho é o gargalo (quase toda volta desenhou um quadro); parada, a interface desenha pouco
+    // porque ninguém pediu, e isso não é lentidão
+    if p.fps > 0.0 && p.fps < 30.0 && p.fps >= 0.8 * p.loops_per_s && p.render_ms + p.present_ms > 25.0 {
         v.push((2, format!("Só {:.0} quadros/s: desenho + cópia ({:.0} ms) não cabem em 33 ms.", p.fps, p.render_ms + p.present_ms)));
+    }
+    if let Some((name, ms)) = p.update_parts.first().filter(|x| x.1 > 8.0) {
+        v.push((if *ms > 16.0 { 2 } else { 1 }, format!("ATUALIZAÇÃO: {:.1} ms por volta em \"{}\" (a maior parte de {:.1} ms).", ms, name, p.update_ms)));
+    }
+    if p.cpu_throttled {
+        v.push((2, format!("O processador está sendo SEGURADO agora (temperatura ou limite de energia){}: tudo fica mais lento. Sem ventoinha, ele esquenta mais carregando e com o brilho alto.", p.cpu_headroom_c.map(|c| format!(", {} °C abaixo do limite", c)).unwrap_or_default())));
+    } else if p.cpu_base_mhz > 0 && p.cpu_mhz > 0 && p.cpu_mhz * 10 < p.cpu_base_mhz * 7 && p.cpu_busy_pct > 50.0 {
+        v.push((1, format!("Processador a {} MHz com {:.0}% de uso (nominal {} MHz).", p.cpu_mhz, p.cpu_busy_pct, p.cpu_base_mhz)));
+    }
+    if p.cpu_busy_pct > 0.0 && p.cycle_ms > 0.0 && p.loops_per_s > 0.0 {
+        // o laço da interface usa ~ volta x voltas/s; o resto da ocupação é de outros processos
+        let ui_pct = (p.cycle_ms * p.loops_per_s / 10.0).min(100.0);
+        let cores = p.cpu_cores.len().max(1) as f32;
+        if p.cpu_busy_pct * cores - ui_pct > 60.0 { v.push((1, format!("Outros processos usam ~{:.0}% de um núcleo além da interface (rede, som, compositor, drivers).", p.cpu_busy_pct * cores - ui_pct))); }
+    }
+    if !p.cpu_smp.is_empty() && !p.cpu_smp_ok {
+        v.push((2, format!("Só parte dos processadores está trabalhando ({}): tudo roda em menos núcleos do que o aparelho tem.", p.cpu_smp)));
     }
     if p.heap_limit_kib > 0 && p.heap_peak_kib * 10 > p.heap_limit_kib * 8 {
         v.push((2, format!("Memória do Fer no limite: pico {} de {} KiB.", p.heap_peak_kib, p.heap_limit_kib)));
@@ -170,6 +226,77 @@ fn wrap(s: &str, n: usize) -> Vec<String> {
     out
 }
 
+/// C22.9: linhas do processador, da atualização por parte e de quem pede quadros (vazias = sem dado).
+pub fn extra_lines(p: &PerfData) -> Vec<(Sev, String)> {
+    let mut out = Vec::new();
+    let mut cpu = String::from("Processador: ");
+    let mut sev = 0;
+    if p.cpu_mhz > 0 { cpu.push_str(&format!("{} MHz agora", p.cpu_mhz)); if p.cpu_base_mhz > 0 { cpu.push_str(&format!(" (nominal {})", p.cpu_base_mhz)); } }
+    else { cpu.push_str("frequência desconhecida"); }
+    if !p.cpu_cores.is_empty() {
+        cpu.push_str(&format!(" · ocupado {:.0}%", p.cpu_busy_pct));
+        if p.cpu_cores.len() > 1 { cpu.push_str(&format!(" ({})", p.cpu_cores.iter().map(|c| format!("{:.0}", c)).collect::<Vec<_>>().join(" · "))); }
+    }
+    if let Some(c) = p.cpu_headroom_c { cpu.push_str(&format!(" · {} °C abaixo do limite", c)); if c < 10 { sev = 1; } }
+    if p.cpu_throttled { cpu.push_str(" · SEGURADO"); sev = 2; }
+    if !p.cpu_mode.is_empty() { cpu.push_str(&format!(" · pedido: {}", p.cpu_mode)); }
+    if p.cpu_mhz > 0 || !p.cpu_cores.is_empty() { out.push((sev, cpu)); }
+    if !p.cpu_smp.is_empty() { out.push((if p.cpu_smp_ok { 0 } else { 1 }, format!("Núcleos: {}", p.cpu_smp))); }
+    if !p.procs_line.is_empty() { out.push((0, p.procs_line.clone())); }
+    if !p.idle_line.is_empty() { out.push((0, p.idle_line.clone())); }
+    // C25: energia medida pelo próprio processador (RAPL) e quantas vezes os processadores acordam
+    if p.pkg_mw > 0 || p.wakes_per_s > 0.0 {
+        let mut e = String::from("Energia: ");
+        if p.pkg_mw > 0 { e.push_str(&format!("processador e gráficos {} (núcleos {} · gráficos {}) · ", super::energia::watts(p.pkg_mw), super::energia::watts(p.cores_mw), super::energia::watts(p.gfx_mw))); }
+        e.push_str(&format!("acordadas {:.0}/s", p.wakes_per_s));
+        if p.epp > 0 { e.push_str(&format!(" · EPP {:#x}", p.epp)); }
+        out.push((if p.wakes_per_s > 400.0 { 1 } else { 0 }, e));
+    }
+    if !p.audio_line.is_empty() { out.push((if p.audio_line.contains("faltas da música 0 ms") && p.audio_line.contains("estouros do DMA 0 ") { 0 } else { 1 }, p.audio_line.clone())); }
+    if !p.video_line.is_empty() { out.push((if p.video_line.contains("regular 100") || p.video_line.contains("regular 99") { 0 } else { 1 }, p.video_line.clone())); }
+    if !p.frame_line.is_empty() { out.push((if p.frame_line.contains("perdidos 0 ") { 0 } else { 1 }, p.frame_line.clone())); }
+    if !p.update_parts.is_empty() {
+        let parts: Vec<String> = p.update_parts.iter().filter(|x| x.1 >= 0.05).take(5).map(|(n, ms)| format!("{} {:.1}", n, ms)).collect();
+        if !parts.is_empty() { out.push((if p.update_ms >= 10.0 { 1 } else { 0 }, format!("Atualização por parte (ms/volta): {}", parts.join(" · ")))); }
+    }
+    if !p.redraw_why.is_empty() || p.partial_per_s > 0.0 {
+        let mut why: Vec<String> = p.redraw_why.iter().filter(|x| x.1 >= 0.2).take(5).map(|(n, k)| format!("{} {:.1}/s", n, k)).collect();
+        if p.partial_per_s >= 0.5 { why.push(format!("{:.0}/s só um canto", p.partial_per_s)); }
+        if !why.is_empty() { out.push((0, format!("Quadros pedidos por: {}", why.join(" · ")))); }
+    }
+    out
+}
+
+/// C25: o painel do testador da bateria (logo abaixo dos cartões) e o botão dele.
+pub(super) fn tester_rect(body: Rect, u: f32) -> Rect { Rect::new(body.x + 20.0 * u, body.y + 144.0 * u, body.w - 40.0 * u, 96.0 * u) }
+pub(super) fn tester_button(body: Rect, u: f32) -> Rect { let r = tester_rect(body, u); Rect::new(r.x + r.w - 160.0 * u, r.y + 12.0 * u, 146.0 * u, 38.0 * u) }
+
+/// C25: as linhas do testador (puro, testado).
+pub fn tester_lines(t: &super::energia::TestView) -> Vec<(Sev, String)> {
+    use super::energia::{hm, watts, wh};
+    let mut v = Vec::new();
+    if !t.running && t.elapsed_s == 0 {
+        v.push((0, "Mede o consumo real enquanto você usa o aparelho e projeta quanto dura uma carga cheia. Tire da tomada antes.".into()));
+        return v;
+    }
+    let mut a = format!("{} {} · carga {}% → {}%", if t.running { "Medindo há" } else { "Mediu" }, hm(t.elapsed_s / 60), t.start_pct, t.now_pct);
+    if t.used_mwh > 0 { a.push_str(&format!(" · usou {}", wh(t.used_mwh))); }
+    v.push((0, a));
+    let mut b = String::new();
+    if t.avg_mw > 0 { b.push_str(&format!("Consumo médio {}", watts(t.avg_mw))); } else { b.push_str("Consumo médio: esperando a bateria informar (a primeira medida leva até 1 min)"); }
+    if let Some(m) = t.full_runtime_min { b.push_str(&format!(" · carga cheia dura {}", hm(m))); }
+    if let Some(m) = t.left_min { b.push_str(&format!(" · o resto dura {}", hm(m))); }
+    let sev = match t.avg_mw { 0..=6_500 => 0, 6_501..=9_000 => 1, _ => 2 };
+    v.push((sev, b));
+    let mut c = String::new();
+    if t.pkg_avg_mw > 0 { c.push_str(&format!("Processador {} (RAPL)", watts(t.pkg_avg_mw))); }
+    if t.wakes_avg > 0.0 { if !c.is_empty() { c.push_str(" · "); } c.push_str(&format!("acordadas {:.0}/s", t.wakes_avg)); }
+    if !t.verdict.is_empty() { if !c.is_empty() { c.push_str(" · "); } c.push_str(&t.verdict); }
+    if !c.is_empty() { v.push((0, c)); }
+    if !t.note.is_empty() { v.push((1, t.note.clone())); }
+    v
+}
+
 pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, p: &PerfData) {
     cv.rrect(body, 0.0, Paint::Solid(rgb(0x0d, 0x0e, 0x12)), 1.0);
     let x0 = body.x + 20.0 * u;
@@ -194,7 +321,24 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, p: &P
         cv.text(fonts, Weight::Semi, 30.0 * u, val, r.x + 14.0 * u, r.y + 8.0 * u, Align::Left, sev_color(*sev));
         cv.text(fonts, Weight::Regular, 12.0 * u, label, r.x + 14.0 * u, r.y + 48.0 * u, Align::Left, DIM);
     }
-    y += 90.0 * u;
+
+    // C25: testador da bateria
+    let tr = tester_rect(body, u);
+    cv.rrect(tr, 10.0 * u, Paint::Solid(rgb(0x1a, 0x1c, 0x24)), 1.0);
+    cv.text(fonts, Weight::Semi, 15.0 * u, "Testador da bateria", tr.x + 14.0 * u, tr.y + 10.0 * u, Align::Left, rgb(0xc4, 0xc4, 0xce));
+    let tb = tester_button(body, u);
+    cv.rrect(tb, 9.0 * u, Paint::Solid(if p.bat.running { rgb(0xc6, 0x3b, 0x3b) } else { ACCENT }), 1.0);
+    cv.text(fonts, Weight::Semi, 14.0 * u, if p.bat.running { "Parar teste" } else { "Iniciar teste" }, tb.cx(), tb.cy() - 9.0 * u, Align::Center, WHITE);
+    let mut ty = tr.y + 32.0 * u;
+    let tw = tb.x - tr.x - 24.0 * u;
+    for (k, (sev, l)) in tester_lines(&p.bat).iter().enumerate() {
+        let w_line = if k == 0 { tw } else { tr.w - 28.0 * u };
+        let l = fonts.fit(Weight::Regular, 13.0 * u, l, w_line);
+        cv.text(fonts, Weight::Regular, 13.0 * u, &l, tr.x + 14.0 * u, ty, Align::Left, if *sev == 0 { rgb(0xd8, 0xd8, 0xe0) } else { sev_color(*sev) });
+        ty += 17.0 * u;
+        if ty > tr.y + tr.h - 12.0 * u { break; }
+    }
+    y = tr.y + tr.h + 14.0 * u;
 
     // onde o tempo vai
     cv.text(fonts, Weight::Semi, 15.0 * u, "Onde o tempo vai (média por volta do laço; escala 0–33 ms)", x0, y, Align::Left, rgb(0xc4, 0xc4, 0xce));
@@ -206,7 +350,7 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, p: &P
         ("Vídeo (decodificar + cores)", p.video_ms, ms_sev(p.video_ms, 33.0, 60.0)),
         ("Leitura do toque (I2C)", p.touch_ms, ms_sev(p.touch_ms, 4.0, 10.0)),
         ("Entrada (teclado/mouse)", p.input_ms, ms_sev(p.input_ms, 2.0, 6.0)),
-        ("Descanso (processador livre)", p.sleep_ms, 0),
+        ("Espera (laço dormindo)", p.sleep_ms, 0),
         ("Uma leitura I2C do toque", p.i2c_read_ms, ms_sev(p.i2c_read_ms, 4.0, 8.0)),
     ];
     let lab_w = 230.0 * u;
@@ -219,6 +363,13 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, p: &P
         if fw > 1.0 { cv.rrect(Rect::new(bx, y + 3.0 * u, fw.max(8.0 * u), 12.0 * u), 6.0 * u, Paint::Solid(sev_color(sev)), 1.0); }
         cv.text(fonts, Weight::Regular, 13.0 * u, &format!("{:.1} ms", ms), bx + bar_w + 10.0 * u, y, Align::Left, TEXT);
         y += 22.0 * u;
+    }
+    // C22.9: processador, a atualização por parte e quem pediu os quadros
+    let lines = extra_lines(p);
+    for (sev, l) in &lines {
+        let l = fonts.fit(Weight::Regular, 13.0 * u, l, w);
+        cv.text(fonts, Weight::Regular, 13.0 * u, &l, x0, y, Align::Left, if *sev == 0 { rgb(0xb8, 0xb8, 0xc4) } else { sev_color(*sev) });
+        y += 19.0 * u;
     }
     y += 10.0 * u;
 
@@ -369,12 +520,44 @@ mod tests {
         assert!(!advise(&p).iter().any(|x| x.1.contains("400 kHz")));
     }
     #[test]
+    fn c229_processador_partes_e_motivos_aparecem_e_aconselham() {
+        let mut p = base();
+        assert!(extra_lines(&p).is_empty(), "sem dado, sem linha");
+        p.update_ms = 22.0;
+        p.update_parts = alloc::vec![("rede".into(), 18.0), ("interface".into(), 3.0), ("outros".into(), 1.0)];
+        p.redraw_why = alloc::vec![("interface".into(), 20.0), ("instalador".into(), 10.0)];
+        p.partial_per_s = 10.0;
+        p.cpu_smp = "1 de 4 processadores ligados: o processador de APIC id 2 nao respondeu ao SIPI".into();
+        p.cpu_mhz = 800; p.cpu_base_mhz = 1600; p.cpu_busy_pct = 70.0; p.cpu_cores = alloc::vec![90.0, 50.0, 70.0, 70.0]; p.cpu_headroom_c = Some(6); p.cpu_throttled = true; p.cpu_mode = "HWP".into();
+        let l = extra_lines(&p);
+        assert!(l[0].1.contains("800 MHz") && l[0].1.contains("nominal 1600") && l[0].1.contains("SEGURADO") && l[0].0 == 2, "{l:?}");
+        assert!(l.iter().any(|x| x.1.contains("rede 18.0")), "{l:?}");
+        assert!(l.iter().any(|x| x.1.contains("instalador 10.0/s") && x.1.contains("canto")), "{l:?}");
+        let a = advise(&p);
+        assert!(a.iter().any(|x| x.1.contains("\"rede\"")) && a.iter().any(|x| x.1.contains("SEGURADO")), "{a:?}");
+        assert!(l.iter().any(|x| x.1.starts_with("Núcleos: 1 de 4") && x.0 == 1) && a.iter().any(|x| x.1.contains("parte dos processadores")), "{l:?} {a:?}");
+    }
+    #[test]
     fn wrap_breaks_on_spaces_and_never_loses_words() {
         let t = "uma frase bem comprida para quebrar em varias linhas curtas";
         let l = wrap(t, 20);
         assert!(l.len() >= 3 && l.iter().all(|x| x.chars().count() <= 20));
         assert_eq!(l.join(" "), t);
     }
+    #[test]
+    fn c25_linhas_do_testador_e_da_energia() {
+        let mut p = base();
+        p.pkg_mw = 1_840; p.cores_mw = 620; p.gfx_mw = 310; p.wakes_per_s = 132.0; p.epp = 0x80;
+        let e = extra_lines(&p);
+        assert!(e.iter().any(|(_, l)| l.contains("processador e gráficos 1,8 W") && l.contains("acordadas 132/s") && l.contains("EPP 0x80")), "{e:?}");
+        assert!(tester_lines(&Default::default())[0].1.contains("Tire da tomada"));
+        let t = super::super::energia::TestView { running: true, elapsed_s: 600, start_pct: 80, now_pct: 77, used_mwh: 833, avg_mw: 5_000, full_runtime_min: Some(303), left_min: Some(233), pkg_avg_mw: 1_800, wakes_avg: 140.0, ..Default::default() };
+        let l = tester_lines(&t);
+        assert!(l[0].1.contains("Medindo há 10 min") && l[0].1.contains("80% → 77%"));
+        assert!(l[1].1.contains("Consumo médio 5,0 W") && l[1].1.contains("carga cheia dura 5 h 03 min"));
+        assert!(l[2].1.contains("Processador 1,8 W"));
+    }
+
     #[test]
     fn the_monitor_page_draws_inside_the_body_without_panicking() {
         let mut cv = Canvas::new(1024, 768);

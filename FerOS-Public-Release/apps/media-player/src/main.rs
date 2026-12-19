@@ -4,7 +4,7 @@
 //! arquivo estragado derrubava a interface inteira.
 //!
 //! O player continua na interface (o som e a tela são dela; quem decodifica para tocar é o FerMedia). Tocar um vídeo é
-//! um pedido para ela (`CTL_PLAY`). Favoritos e vistos ficam em `/downloads/videos.cfg`, gravado por este processo.
+//! um pedido para ela (`CTL_PLAY`). Favoritos e vistos ficam em `/config/videos.cfg`, gravado por este processo.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -25,7 +25,7 @@ use remote::*;
 
 fer_rt::entry!(main);
 
-const CFG: &str = "/downloads/videos.cfg";
+const CFG: &str = fer_rt::paths::VIDEOS_LIB;
 const MAX_DEPTH: u8 = 6;
 const MAX_DIRS: usize = 400;
 /// Depois de cada passo espera `PACE`× o tempo que ele levou (o resto do sistema respira).
@@ -133,12 +133,13 @@ fn probe(s: &mut dyn Source) -> Option<(f32, u32, u32, &'static str)> {
     if let Some(m) = mp3core::mkv::probe(s) {
         let t = m.video()?;
         let codec = match t.codec.as_str() { "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "HEVC", _ => "?" };
-        let secs = (m.duration as f64 * m.scale.max(1) as f64 / 1e9) as f32;
+        // C27.6: a duração já vem em nanossegundos (multiplicar pela escala outra vez dava filmes de anos)
+        let secs = (m.duration as f64 / 1e9) as f32;
         return Some((secs, t.width, t.height, codec));
     }
     let t = mp3core::mp4::open_video(s)?;
     let secs = t.duration as f32 / t.timescale.max(1) as f32;
-    Some((secs, t.width, t.height, if t.is_av1 { "AV1" } else { "H.264" }))
+    Some((secs, t.width, t.height, if !t.hevc.is_empty() { "HEVC" } else if t.is_av1 { "AV1" } else { "H.264" }))
 }
 
 /// Capa: um quadro perto de 10% do vídeo, preenchendo `POSTER_W`×`POSTER_H` (corta as sobras do meio para fora).
@@ -148,7 +149,9 @@ fn poster(s: &mut dyn Source) -> Option<(usize, usize, Vec<u32>)> {
     let free = (fer_rt::rt::heap_size() as u64).saturating_sub(live as u64);
     if mv::mem_estimate(&meta) + (64 << 20) > free { return None; }
     st.set_fast(true);
-    if meta.secs > 4.0 { st.seek(meta.secs * 0.1); }
+    // C27.6: o quadro-chave antes do ponto, não o quadro exato: num filme eram até 250 quadros decodificados (dezenas de
+    // segundos de processador cheio por capa, a tela dividindo o núcleo com isso)
+    if meta.secs > 4.0 { st.seek_key(meta.secs * 0.1); }
     let (_, f) = st.next_frame(s)?;
     let (pw, ph) = (fer_core::shell::POSTER_W, fer_core::shell::POSTER_H);
     let (fw, fh) = (f.width.max(1) as f32, f.height.max(1) as f32);
@@ -248,6 +251,7 @@ fn main() -> u8 {
                 Some(ToApp::Visible(v)) => { visible = v; if v { force = true; } prio(v); }
                 Some(ToApp::FsDone(s)) => rpc.on_done(s),
                 Some(ToApp::DrivesChanged) => { if rpc.ok() { drv = drives(&mut rpc); } }
+                Some(ToApp::Event { code: fer_core::webproto::EV_STYLE, arg }) => { app.shell.set_style(arg as u8); force = true; println!("[videos] estilo: {}", fer_core::theme::key(arg as u8)); } // C32
                 Some(ToApp::Event { code, arg }) => {
                     // o que aconteceu no player da interface, com o vídeo que ela está tocando
                     let cur = rpc.call(Op::Ctl { code: fp::CTL_VIDS_CURRENT, a0: 0, a1: 0, data: Vec::new() }).ok()

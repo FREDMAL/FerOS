@@ -57,7 +57,7 @@ impl gpucore::hw::Hw for Regs {
     }
 }
 
-const CFG: &str = "/downloads/video.cfg";
+const CFG: &str = fer_rt::paths::VIDEO;
 const MARK_FILE: &str = "/downloads/video-brilho.txt";
 const MARK: &str = "(aplicando o brilho por hardware";
 /// C3.173: relatorio do driver (aberto pelo app Arquivos em Downloads) e marcadores de travamento das operacoes de risco.
@@ -71,6 +71,8 @@ pub struct Hw { regs: Regs, bl: gpucore::Backlight, bl_on: bool, last: Option<u3
     drv: Option<Driver>,
     /// O painel foi desligado de verdade por `lights(false)` (com `painel_desligar=1`).
     panel_off: bool,
+    /// C26: o painel religou mal depois de desligado (o sono deixa de desligá-lo).
+    panel_failed: bool,
     /// C3.176: periodo do quadro (µs, da taxa medida/nominal) e o instante do ultimo vblank visto: a espera dorme ate
     /// ~1,5 ms antes do proximo e so entao le o contador (antes girava lendo MMIO o quadro inteiro, ate 16 ms de CPU).
     vs_period_us: u64,
@@ -79,6 +81,13 @@ pub struct Hw { regs: Regs, bl: gpucore::Backlight, bl_on: bool, last: Option<u3
     /// nao travou ligando-o; `ov` = ligado agora; `ov_failed` = deu underrun nesta sessao (fica no software).
     ov_allowed: bool,
     ov: Option<gpucore::overlay::Overlay>,
+    /// C22.10: a linha do feixe (PIPEDSL) serve para o Compasso? `feixe=0` em video.cfg desliga. Uma linha que não anda
+    /// em 3 leituras seguidas (>200 µs entre elas: painel em autorrefresco, pipe parado) suspende o feixe até ela voltar a
+    /// andar. `beam_last` = (linha, µs) da última leitura.
+    beam_on: bool,
+    beam_last: (u32, u64),
+    beam_stuck: u8,
+    beam_frozen: bool,
     ov_surf: u32,
     ov_failed: bool,
     pub ov_flips: u64 }
@@ -162,12 +171,25 @@ impl Hw {
 
     /// C3.127: tela bloqueada/apagada = luz de fundo APAGADA de verdade (BKLT_EN do painel, PWM do PCH e a luz própria do
     /// painel pelo AUX do eDP, o que estiver ligado); ao acordar volta exatamente como estava. Desliga com
-    /// `apagar_luz=0` em /downloads/video.cfg. Devolve o registro do que foi feito.
+    /// `apagar_luz=0` em /config/video.cfg. Devolve o registro do que foi feito.
     pub fn lights(&mut self, on: bool) -> Vec<String> {
         self.overlay_hide(); // C3.177: o plano de video guarda o plano 1 de antes; volta antes de mexer na varredura
         // C3.173 (opt-in `painel_desligar=1`): desliga o PAINEL de verdade (energia + enlace) e retreina ao acordar
         let cfg = crate::touch::load_text(CFG).unwrap_or_default();
         let mut pre: Vec<String> = Vec::new();
+        // C26: o painel desligado (pela linha do video.cfg ou pelo sono profundo) religa SEMPRE ao acordar, e a luz de
+        // fundo que tinha sido apagada antes volta junto
+        if on && self.panel_off {
+            if let Some(d) = self.drv.as_mut() {
+                self.panel_off = false;
+                let out = d.wake(&mut self.regs);
+                if matches!(out, Outcome::Failed { .. }) { self.panel_failed = true; }
+                let mut v = alloc::vec![match out { Outcome::Done { cfg, .. } => format!("painel religado: {} · {} pistas × {} Mb/s", cfg.timing.label(), cfg.link.lanes, cfg.link.mbps()), Outcome::Recovered { error } => { self.panel_failed = true; format!("painel religado na configuracao do firmware ({})", error) } Outcome::Failed { error } => format!("painel NAO religou: {}", error) }];
+                let mut now = || sys::time_ms() as u32;
+                if let Some(off) = self.lights.take() { v.extend(gpucore::panel::lights_on(&mut self.regs, &off, &mut now)); }
+                return v;
+            }
+        }
         if cfg.lines().any(|l| l.trim() == "painel_desligar=1") {
             if let Some(d) = self.drv.as_mut() {
                 if !on && !self.panel_off && self.lights.is_none() {
@@ -175,11 +197,6 @@ impl Hw {
                         Ok(()) => { self.panel_off = true; return alloc::vec!["painel desligado de verdade (energia, enlace e luz); religa com treinamento do enlace".into()]; }
                         Err(e) => pre.push(format!("painel_desligar: {} (uso so a luz de fundo)", e)),
                     }
-                }
-                if on && self.panel_off {
-                    self.panel_off = false;
-                    let out = d.wake(&mut self.regs);
-                    return alloc::vec![match out { Outcome::Done { cfg, .. } => format!("painel religado: {} · {} pistas × {} Mb/s", cfg.timing.label(), cfg.link.lanes, cfg.link.mbps()), Outcome::Recovered { error } => format!("painel religado na configuracao do firmware ({})", error), Outcome::Failed { error } => format!("painel NAO religou: {}", error) }];
                 }
             }
         }
@@ -195,6 +212,18 @@ impl Hw {
             gpucore::panel::lights_on(&mut self.regs, &off, &mut now)
         } else { Vec::new() }
     }
+    /// C26: sono profundo: desliga o painel e a varredura (a luz de fundo já apagou com a tela). Religa no `lights(true)`.
+    pub fn deep_panel_off(&mut self) -> Option<String> {
+        if self.panel_off { return None; }
+        self.overlay_hide();
+        let d = self.drv.as_mut()?;
+        Some(match d.sleep(&mut self.regs) {
+            Ok(()) => { self.panel_off = true; "sono: painel e varredura desligados".into() }
+            Err(e) => format!("sono: painel continua ligado ({})", e),
+        })
+    }
+    /// C26: o painel religou mal (não religou, ou só na configuração do firmware) desde a última pergunta.
+    pub fn take_panel_failed(&mut self) -> bool { core::mem::take(&mut self.panel_failed) }
     /// A luz de fundo está apagada por nós agora?
     pub fn dark(&self) -> bool { self.lights.is_some() || self.panel_off }
     /// Ajusta o brilho (0..=1). Em qualquer falha devolve `false` e desliga o brilho por hardware; o chamador volta ao escurecimento por software.
@@ -282,6 +311,31 @@ impl Hw {
         self.ov_surf = 0;
     }
 
+    /// C22.9: o contador de quadros anda (dá para prender o vídeo ao vblank)? Período do quadro em µs.
+    pub fn vblank_ok(&self) -> bool { self.vsync_ok && !self.panel_off }
+    pub fn frame_period_us(&self) -> u64 { if self.vs_period_us >= 4_000 { self.vs_period_us } else { 16_667 } }
+    /// C22.9: leitura do contador de quadros (MMIO, ~1 µs).
+    pub fn frame_count(&mut self) -> u32 { gpucore::frame_count(&mut self.regs) }
+    /// C22.10: a linha do feixe agora e o contador de quadros, lidos juntos sem girar (~2 µs). `None` = sem feixe
+    /// confiável (painel desligado, contador parado, `feixe=0`, ou a linha parou de andar).
+    pub fn beam(&mut self) -> Option<(u32, u32)> {
+        if !self.beam_on || !self.vblank_ok() { return None; }
+        let line = gpucore::scanline(&mut self.regs)?;
+        let count = gpucore::frame_count(&mut self.regs);
+        let now = fer_rt::kernel_kit::system_time();
+        if line == self.beam_last.0 && now.saturating_sub(self.beam_last.1) > 200 {
+            self.beam_stuck = self.beam_stuck.saturating_add(1);
+            if self.beam_stuck >= 3 && !self.beam_frozen { self.beam_frozen = true; fer_rt::println!("[video] Compasso: a linha do feixe (PIPEDSL) parou em {}; sigo pelo contador de quadros ate ela andar de novo", line); }
+        } else if line != self.beam_last.0 {
+            self.beam_stuck = 0;
+            if self.beam_frozen { self.beam_frozen = false; fer_rt::println!("[video] Compasso: a linha do feixe voltou a andar"); }
+        }
+        if line != self.beam_last.0 || now.saturating_sub(self.beam_last.1) > 200 { self.beam_last = (line, now); }
+        if self.beam_frozen || line >= 8191 { return None; }
+        Some((line, count))
+    }
+    /// C22.10: linhas ativas e total da varredura (do transcoder EDP).
+    pub fn v_timing(&mut self) -> Option<(u32, u32)> { gpucore::v_timing(&mut self.regs) }
     pub fn wait_vsync(&mut self) {
         if !self.vsync { return; }
         let now = fer_rt::kernel_kit::system_time();
@@ -377,7 +431,7 @@ pub fn probe(fb: &FbDesc) -> Gpu {
     let has = |k: &str| cfg.lines().any(|l| l.trim() == k);
     // C3.120 (boot rapido): para saber se o contador de quadros anda basta ver UM quadro passar -- espera com teto curto
     // (40 ms; num painel de 60 Hz volta em <= ~17 ms). A medicao da taxa (dormir 250 ms e contar quadros) era uma espera
-    // fixa em TODA partida; agora so roda se `/downloads/video.cfg` pedir `medir_taxa=1` (diagnostico). A taxa nominal
+    // fixa em TODA partida; agora so roda se `/config/video.cfg` pedir `medir_taxa=1` (diagnostico). A taxa nominal
     // continua no relatorio, calculada pelo enlace eDP (M/N) sem esperar nada.
     let ticking = gpucore::wait_frame(&mut regs, 40, || sys::time_ms() as u32);
     if ticking && has("medir_taxa=1") {
@@ -393,7 +447,7 @@ pub fn probe(fb: &FbDesc) -> Gpu {
     for l in rep.lines(fbinfo, if bar2_base != 0 { Some(bar2_base) } else { None }) { log.push(l); }
     // C3.121: o plano 2 do pipe A serviria de plano de video NV12 por hardware; aqui so se LE o que falta (DDB, WM, escalador)
     for l in gpucore::overlay_preflight(&mut regs).lines() { log.push(l); }
-    // Opt-in (`/downloads/video.cfg`): `brilho=1` (PWM da luz de fundo) e `vsync=1` (espera o quadro antes de copiar a imagem).
+    // Opt-in (`/config/video.cfg`): `brilho=1` (PWM da luz de fundo) e `vsync=1` (espera o quadro antes de copiar a imagem).
     let (want_bl, want_vs) = (has("brilho=1"), has("vsync=1"));
     let mut bl_on = false;
     if want_bl {
@@ -422,8 +476,9 @@ pub fn probe(fb: &FbDesc) -> Gpu {
     else if vsync { log.push(format!("vsync: LIGADO (espera o contador de quadros 0x70040 antes de copiar a imagem; taxa {} {}.{:03} Hz)", if rep.edp.measured_milli_hz > 0 { "medida" } else { "nominal" }, hz / 1000, hz % 1000)); }
     else { log.push("vsync: desligado (ligue em Configuracoes > Tela > Brilho e vsync por hardware)".into()); }
     let mut g = done(rep.summary(), log);
-    g.hw = Some(Hw { regs, bl: rep.backlight, bl_on, last: None, vsync_ok: ticking, vsync, vs_fail: 0, window: (fb.reserved >> 52) << 20, lights: None, drv: Some(drv), panel_off: false,
+    g.hw = Some(Hw { regs, bl: rep.backlight, bl_on, last: None, vsync_ok: ticking, vsync, vs_fail: 0, window: (fb.reserved >> 52) << 20, lights: None, drv: Some(drv), panel_off: false, panel_failed: false,
         vs_period_us: if hz > 0 { 1_000_000_000 / hz as u64 } else { 0 }, vs_last_us: 0,
+        beam_on: ticking && !has("feixe=0"), beam_last: (u32::MAX, 0), beam_stuck: 0, beam_frozen: false,
         ov_allowed, ov: None, ov_surf: 0, ov_failed: false, ov_flips: 0 });
     g
 }

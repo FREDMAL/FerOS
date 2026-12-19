@@ -66,7 +66,8 @@ pub fn slot_boot_cfg(slot: char, m: &Manifest) -> String {
     if let Some(k) = m.files.iter().find(|f| f.is_kernel()) {
         s.push_str(&format!("multiboot2 /feros/{slot}/{} fer.slot={slot} ${{fer_mode}} ${{fer_extra}}\n", k.file));
     }
-    for f in m.files.iter().filter(|f| !f.is_kernel()) {
+    // C22.8: o GRUB de reserva (`grubefi`) mora no slot mas não é módulo do kernel
+    for f in m.files.iter().filter(|f| !f.is_kernel() && f.module != "grubefi") {
         s.push_str(&format!("module2 /feros/{slot}/{} {}\n", f.file, f.module));
     }
     s.push_str("boot\n");
@@ -108,6 +109,8 @@ impl Env {
         self.boot_direct();
         self.set("fer_slot", if booted == 'A' { "A" } else { "B" });
         self.set("fer_trying", "");
+        // C22.8: o carregador UEFI do FerOS conta os boots que fez sem confirmação (na 2ª passa ao GRUB)
+        self.set("fer_uefi_fail", "");
         if self.slot_var("fer_bad") == Some(booted) { self.set("fer_bad", ""); }
         *self != before
     }
@@ -188,6 +191,8 @@ mod tests {
         assert!(env.commit('A'), "o primeiro boot confirmado grava o boot direto");
         assert_eq!((env.get("timeout"), env.get("timeout_style")), ("0", "hidden"));
         assert!(!env.commit('A'), "depois disso não regrava a cada boot");
+        env.set("fer_uefi_fail", "1");
+        assert!(env.commit('A') && env.get("fer_uefi_fail").is_empty(), "C22.8: confirmar zera o contador do carregador UEFI");
         let mut e2 = Env::parse(b"# GRUB Environment Block\nfer_slot=A\n");
         e2.arm_trial('B');
         assert_eq!((e2.get("timeout"), e2.get("fer_try")), ("0", "B"), "a atualização já leva o boot direto");
@@ -203,6 +208,8 @@ mod tests {
         let c = slot_boot_cfg('B', &m);
         assert!(c.contains("multiboot2 /feros/B/feros-x86_64.elf fer.slot=B ${fer_mode} ${fer_extra}\n"));
         assert!(c.contains("module2 /feros/B/disk.nximg disk\nmodule2 /feros/B/gui.nximg gui\nboot\n"));
+        let t = crate::manifest::build_signed("20261203.1530", "0.26.0", 1 << 20, &[("kernel", "feros-x86_64.elf", b"k"), ("gui", "gui.nximg", b"g"), ("grubefi", "grubx64.efi", b"G")], None, &[1; 32]);
+        assert!(!slot_boot_cfg('A', &Manifest::parse(&t).unwrap()).contains("grubx64"), "C22.8: GRUB de reserva fora do boot.cfg");
         let g = grub_cfg();
         assert!(g.contains("save_env fer_try fer_trying") && g.contains("save_env fer_bad fer_trying") && g.contains("export fer_boot"));
     }

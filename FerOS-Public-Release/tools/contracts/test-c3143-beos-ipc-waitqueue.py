@@ -10,7 +10,8 @@ checks={
  'endpoint IPC exposto pelo scheduler':'pub fn ipc_endpoint' in SCHED,
  'wake por evento de mensagem':'fn wake_ready_ipc_waiters' in SCHED and 'pending(self.ipc_id[i]) > 0' in SCHED,
  'fila IPC volta para Ready':'self.state[i] = TaskState::Ready' in SCHED and 'self.wait_queue_id[i] = 0' in SCHED,
- 'recv bloqueante registra fila do endpoint':'g.sched.block_on_wait_queue(i, endpoint)' in KERNEL,
+ # C27: a espera registra a fila do endpoint com o prazo de `SYS_RODOVIA_RECEBER` (0 = sem prazo, como antes)
+ 'recv bloqueante registra fila do endpoint':'g.sched.block_on_wait_queue_until(i, endpoint, dl)' in KERNEL,
  'teste de acordar por mensagem':'c3143_ipc_wait_queue_wakes_when_endpoint_receives_message' in SCHED,
  'teste de fila externa':'c3143_non_ipc_wait_queue_requires_explicit_wake' in SCHED,
  'limites documentados':(ROOT/'docs/legacy/md/CHANGELOG-C3.143-BeOS-IPC-WaitQueue-Integration.md').exists(),

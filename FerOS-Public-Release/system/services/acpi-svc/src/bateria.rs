@@ -86,6 +86,22 @@ impl Bateria {
         self.save(false);
     }
 
+    /// C25: o detalhe para Configurações → Bateria e o testador do Monitor (capacidades em mWh).
+    pub fn detail(&self) -> Option<fer_rt::acpi_protocol::BatteryDetail> {
+        use amlcore::battery::PowerState;
+        let r = self.drv.as_ref()?.reading.as_ref()?;
+        Some(fer_rt::acpi_protocol::BatteryDetail {
+            pct: r.pct, state: match r.state { PowerState::Discharging => 0, PowerState::Charging => 1, PowerState::Full => 2, PowerState::Idle => 3 },
+            ac: r.ac, critical: r.critical, count: r.count, minutes: r.minutes, volt_mv: r.volt_mv, power_mw: r.power_mw(),
+            remaining_mwh: r.to_mwh(r.remaining), full_mwh: r.to_mwh(r.full), design_mwh: r.to_mwh(r.design), design_mv: r.design_mv, cycles: r.cycles,
+        })
+    }
+    /// C25: `modelo\tfabricante\tquímica` (vazio = o firmware não informa).
+    pub fn names(&self) -> String {
+        let Some(d) = self.drv.as_ref() else { return String::new() };
+        alloc::format!("{}\t{}\t{}", d.names.0, d.names.1, d.names.2)
+    }
+
     /// `(percentual, carregando/na tomada)` para o icone; `None` = sem bateria ou sem leitura confiavel (o icone some).
     pub fn icon(&self) -> Option<(u8, bool)> { self.drv.as_ref().and_then(|d| d.icon()) }
 

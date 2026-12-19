@@ -47,7 +47,7 @@ pack!("click", "toggle_on", "toggle_off", "unlock", "lock", "whoosh", "notify", 
 fn sound(i: usize) -> Option<Wav<'static>> { SOUNDS.get(i).and_then(|s| wav::parse(sound_bytes(s)).ok()) }
 
 const LOG: &str = "/downloads/som.txt";
-const CFG: &str = "/downloads/som.cfg";
+const CFG: &str = fer_rt::paths::SOM;
 const MARK: &str = "(iniciando o driver de som";
 const PERIOD_US: u64 = 5_000;
 
@@ -93,10 +93,34 @@ struct Som {
     pcm: Option<Area>,
     /// o estado mudou: grava `/downloads/som.txt` fora da volta de tempo real (no máximo a cada 2 s)
     status_dirty: bool,
+    /// C22.9: o que o ajuste de snoop/TCSEL encontrou (vai no `som.txt` e na linha de estado)
+    snoop: String,
+    /// C22.9: ritmo desde o começo do fluxo: pior atraso de uma volta (µs) e menor folga do DMA (µs)
+    late_max_us: u64,
+    low_ahead_us: u64,
+    /// C30: banco de sons do app `.fer` da frente (jogo): a área mapeada (só leitura) e os WAVs dentro dela. O banco
+    /// anterior fica mapeado mais 3 s (o driver pode estar refazendo um trecho com um som dele).
+    bank: Option<(Area, Vec<Wav<'static>>)>,
+    retired: Vec<(Area, u64)>,
+}
+
+/// C30: `G8BK`, número de sons (u32 LE), (deslocamento, tamanho) de cada um e os WAVs.
+fn parse_bank(b: &'static [u8]) -> Option<Vec<Wav<'static>>> {
+    if b.len() < 8 || &b[..4] != b"G8BK" { return None; }
+    let n = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
+    if n == 0 || n > 64 || b.len() < 8 + n * 8 { return None; }
+    let mut v = Vec::with_capacity(n);
+    for i in 0..n {
+        let o = 8 + i * 8;
+        let off = u32::from_le_bytes(b[o..o + 4].try_into().ok()?) as usize;
+        let len = u32::from_le_bytes(b[o + 4..o + 8].try_into().ok()?) as usize;
+        v.push(wav::parse(b.get(off..off.checked_add(len)?)?).ok()?);
+    }
+    Some(v)
 }
 
 impl Som {
-    fn new() -> Som { Som { dev: None, drv: None, mix: Mix::new(), status: "som: ainda nao iniciado".into(), head: Vec::new(), last_jack: 0, saved: (0, 0), vol: 0.0, playing: false, ring: None, pcm: None, status_dirty: false } }
+    fn new() -> Som { Som { dev: None, drv: None, mix: Mix::new(), status: "som: ainda nao iniciado".into(), head: Vec::new(), last_jack: 0, saved: (0, 0), vol: 0.0, playing: false, ring: None, pcm: None, status_dirty: false, snoop: String::new(), late_max_us: 0, low_ahead_us: u64::MAX, bank: None, retired: Vec::new() } }
 
     fn save(&self) {
         let mut t = String::new();
@@ -142,6 +166,14 @@ impl Som {
         arq::save_text(LOG, &format!("{} — se este texto nao mudar, a inicializacao travou)\n{}\n", MARK, self.head.join("\n")));
         let prev = sys::pci_wake(bdf);
         self.head.push(format!("pci_wake -> {}", prev));
+        // C22.9: TCSEL 2:0 e "no snoop" zerados (Linux `azx_init_pci`): sem isso o controlador pode ler o som direto da
+        // RAM enquanto o mais novo ainda está no cache do processador -> estalos, "CD riscado"
+        let sn = sys::pci_hda_snoop(bdf);
+        self.snoop = if sn < 0 { format!("snoop: nao ajustado (errno {})", -sn) } else {
+            let (t, d) = (sn & 0xFF, (sn >> 8) & 0xFFFF);
+            format!("snoop: TCSEL {:#x}{} · DEVC {:#06x}{}", t, if t & 7 != 0 { " -> 0" } else { "" }, d, if d & 0x800 != 0 { " (no snoop desligado agora)" } else { " (ja com snoop)" })
+        };
+        self.head.push(self.snoop.clone());
         sys::sleep_ms(15);
         let va = sys::mmio_map(bdf, 0);
         if va < 0 { return self.fail(format!("mmio_map da BAR0 falhou (errno {})", -va)); }
@@ -161,7 +193,7 @@ impl Som {
                         }
                     }
                 }
-                self.status = format!("som: {}", drv.summary());
+                self.status = format!("som: {}; {}", drv.summary(), self.snoop);
                 self.head.push("resultado: driver iniciado; sons do sistema e musica saem por aqui".into());
                 self.drv = Some(drv);
                 self.dev = Some(dev);
@@ -211,18 +243,30 @@ impl Som {
         if now.saturating_sub(self.last_jack) >= 1500 { self.last_jack = now; drv.poll_jack(dev); }
         let key = (drv.starts.min(1), drv.underruns.min(8));
         let changed = key != self.saved;
-        if changed { self.saved = key; self.status = format!("som: {}", drv.summary()); }
+        if changed { self.saved = key; self.status = format!("som: {}; {}", drv.summary(), self.snoop); }
+        if let Some(a) = drv.take_low_ahead() { self.low_ahead_us = self.low_ahead_us.min(a); }
         let clock = if drv.running && self.mix.music.has_source() && !self.mix.music.finished() {
             Some((self.mix.music.position_secs() - drv.queued_secs()).max(0.0))
         } else { None };
+        let clock_at = kk::system_time(); // C22.9: o instante em que o relógio vale isto
         let (running, underruns) = (drv.running, drv.underruns);
         if changed { self.status_dirty = true; }
         if let (Some(p), Some(c), Some(f), Some(u), Some(ah)) = (self.hdr32(H_POS), self.hdr32(H_CLOCK), self.hdr32(H_FLAGS), self.hdr32(H_UNDERRUNS), self.hdr32(H_AHEAD)) {
             p.store(self.mix.music.position_secs().to_bits(), Ordering::Relaxed);
+            // C22.9: relógio e instante como um par (sequência ímpar = escrevendo)
+            let (seq, at) = (self.hdr32(H_CLOCK_SEQ), self.hdr(H_CLOCK_AT));
+            if let Some(q) = seq { q.fetch_add(1, Ordering::AcqRel); }
             c.store(clock.map_or(u32::MAX, f32::to_bits), Ordering::Relaxed);
+            if let Some(a) = at { a.store(clock_at, Ordering::Relaxed); }
+            if let Some(q) = seq { q.fetch_add(1, Ordering::Release); }
             f.store(1 | (running as u32) << 1 | (self.mix.music.has_source() as u32) << 2, Ordering::Relaxed);
             u.store(underruns, Ordering::Relaxed);
             ah.store(self.mix.music.buffered_secs().to_bits(), Ordering::Release);
+            if let (Some(st), Some(lm), Some(la)) = (self.hdr32(H_STARVE), self.hdr32(H_LATE_MAX), self.hdr32(H_LOW_AHEAD)) {
+                st.store(self.ring.as_ref().map_or(0, |r| r.borrow().underruns), Ordering::Relaxed);
+                lm.store(self.late_max_us.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+                la.store(self.low_ahead_us.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+            }
         }
         clock
     }
@@ -241,12 +285,51 @@ impl Handler for Som {
                 if let (Some(w), Some(rr)) = (self.hdr(H_W), self.hdr(H_R)) { rr.store(0, Ordering::Relaxed); w.store(0, Ordering::Relaxed); }
                 self.mix.set_music_stream(ring.clone(), start);
                 self.ring = Some(ring);
+                self.late_max_us = 0;
+                self.low_ahead_us = u64::MAX;
                 (0, 0)
             }
             OP_EOF => { self.drain_pcm(); if let Some(r) = &self.ring { r.borrow_mut().eof = true; } (0, 0) }
-            OP_STOP => { self.ring = None; self.mix.set_music(None, 0.0); (0, 0) }
-            OP_CTL => { self.vol = f32::from_bits(r.a as u32).clamp(0.0, 1.0); self.playing = r.b != 0; (0, 0) }
+            // C22.9: parar corta na hora (o que já estava escrito à frente no DMA é refeito sem a música)
+            OP_STOP => { self.ring = None; self.mix.set_music(None, 0.0); self.mix.cut_now(); (0, 0) }
+            OP_CTL => {
+                let v = f32::from_bits(r.a as u32);
+                self.vol = if v.is_finite() { v.clamp(0.0, hdacore::mix::BAR_MAX) } else { 0.0 };
+                let playing = r.b & 1 != 0;
+                self.mix.set_enhanced(r.b & 2 != 0); // C27.5
+                if self.playing && !playing { self.mix.cut_now(); } // pausa: corta na hora, como a imagem
+                self.playing = playing;
+                (0, 0)
+            }
             OP_SOUND => { if self.drv.is_some() { if let Some(w) = sound(r.a as usize) { self.mix.play(w); } } (0, 0) }
+            OP_BANK => match Area::clone_from("fer:som:banco", r.a as i32, kk::B_READ_AREA) {
+                Ok(a) => {
+                    // SEGURANCA: a área fica mapeada enquanto os WAVs existirem (ela só sai em `retired`, 3 s depois de
+                    // trocada, quando nenhuma voz a usa mais: as vozes do banco antigo param aqui embaixo)
+                    let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(a.address() as *const u8, a.len()) };
+                    match parse_bank(bytes) {
+                        Some(w) => {
+                            self.mix.stop_tag(0, false);
+                            if let Some((old, _)) = self.bank.take() { self.retired.push((old, sys::time_ms() + 3000)); }
+                            println!("[audio-svc] banco de sons de app: {} sons ({} KiB)", w.len(), a.len() / 1024);
+                            self.bank = Some((a, w));
+                            (0, 0)
+                        }
+                        None => { println!("[audio-svc] banco de sons invalido"); (-22, 0) }
+                    }
+                }
+                Err(e) => { println!("[audio-svc] area do banco recusada: {:?}", e); (-1, 0) }
+            },
+            OP_BANK_SOUND => {
+                let (slot, op) = ((r.a & 0xFF) as usize, ((r.a >> 8) & 0xFF) as u8);
+                let g = f32::from_bits(r.b as u32);
+                match op {
+                    0 | 1 => if self.drv.is_some() { if let Some(w) = self.bank.as_ref().and_then(|b| b.1.get(slot)) { self.mix.play_ex(w.clone(), g, op == 1, slot as u8 + 1); } },
+                    2 => self.mix.stop_tag(slot as u8 + 1, true),
+                    _ => self.mix.stop_tag(0, false),
+                }
+                (0, 0)
+            }
             _ => (-38, 0),
         }
     }
@@ -256,7 +339,7 @@ fn main() -> u8 {
     let mut srv = Server::new();
     let mut som = Som::new();
     let t0 = sys::time_ms();
-    while !srv.has_area() && sys::time_ms().saturating_sub(t0) < 2000 { srv.poll(&mut som); sys::sleep_ms(1); }
+    while !srv.has_area() && sys::time_ms().saturating_sub(t0) < 2000 { srv.poll(&mut som); srv.wait(5); }
     let status = som.start();
     println!("[audio-svc] som em processo proprio (C22): {} ({} ms)", status, sys::time_ms().saturating_sub(t0));
     srv.hello(&status);
@@ -274,10 +357,19 @@ fn main() -> u8 {
     let mut was_running = false;
     let mut next = kk::system_time();
     let mut trim_at = 0u64;
+    let mut late_said = 0u64;
     loop {
         next += PERIOD_US;
         srv.poll(&mut som);
+        if !som.retired.is_empty() { let now = sys::time_ms(); som.retired.retain(|(_, t)| *t > now); }
         let t0 = kk::system_time();
+        // C22.9: quanto esta volta acordou depois do combinado (só com som tocando: parado a volta é de 20 ms)
+        if som.drv.as_ref().is_some_and(|d| d.running) {
+            let late = t0.saturating_sub(next - PERIOD_US);
+            som.late_max_us = som.late_max_us.max(late);
+            // no serial, no máximo uma linha a cada 5 s: volta que passou de 40 ms (a folga do DMA é 120 ms)
+            if late > 40_000 && t0.saturating_sub(late_said) > 5_000_000 { late_said = t0; println!("[audio-svc] volta atrasada {} ms (folga do DMA {} ms)", late / 1000, hdacore::driver::AHEAD * 1000 / hdacore::driver::OUT_BYTES_PER_SEC as u64); }
+        }
         let clock = som.tick();
         if let Some(ts) = &ts {
             match clock {
@@ -296,8 +388,18 @@ fn main() -> u8 {
         // C22.1: sem nada tocando (DMA parado, sem sons, sem música) a volta é de 20 ms, não de 5: o processador
         // descansa. Um som pedido começa no máximo 20 ms depois.
         let idle = !som.drv.as_ref().is_some_and(|d| d.running) && som.mix.voices() == 0 && !som.mix.music.has_source();
-        if idle { next = next.max(t1 + 20_000); }
+        // C25: parado e com a tela apagada, 100 ms (ninguém toca na tela; um aviso sonoro espera no máximo isso).
+        // Tocando música com a tela apagada, o ritmo de 5 ms continua: é o custo da música, não desperdício
+        // C26: no sono profundo (que só começa sem nada tocando), 1 s
+        if idle { next = next.max(t1 + sys::pace(20, 100, 1000) * 1000); }
         if next < t1 { next = t1 + PERIOD_US; }
-        kk::snooze_until(next);
+        // C27: parado, dorme na própria ida: um som pedido (o clique de um botão) acorda o serviço na hora, em vez de
+        // esperar o fim dos 20 ms (ou de 1 s no sono profundo). Tocando, o ritmo de 5 ms segue preso ao relógio
+        if idle {
+            let us = next.saturating_sub(t1);
+            if srv.wait(us.div_ceil(1000)) { next = kk::system_time(); }
+        } else {
+            kk::snooze_until(next);
+        }
     }
 }

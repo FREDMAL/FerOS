@@ -191,6 +191,8 @@ pub fn acpi_mem(addr: u64, buf: &mut [u8]) -> i64 { unsafe { syscall6(SYS_ACPI_M
 pub fn acpi_read(index: u32, off: u32, buf: &mut [u8]) -> i64 { unsafe { syscall6(SYS_ACPI_READ, [index as u64, off as u64, buf.as_mut_ptr() as u64, buf.len().min(4096) as u64, 0, 0]) } }
 /// Acorda um controlador I2C da lista (sai de D3, liga memoria). Devolve o estado de energia anterior (0..3, ou 0x100|e sem PM) ou `-errno`. Espere ~10 ms depois.
 /// Desliga o ASPM (L0s/L1) do enlace PCIe de um dispositivo da lista com DMA; devolve o Link Control anterior ou -errno (CAP_PCI).
+/// C22.9: HD Audio Intel: TCSEL 2:0 e "no snoop" zerados (som sem chiado). Devolve `tcsel | devc << 8` antigos.
+pub fn pci_hda_snoop(bdf: u16) -> i64 { unsafe { syscall6(SYS_PCI_HDA_SNOOP, [bdf as u64, 0, 0, 0, 0, 0]) } }
 pub fn pci_aspm_off(bdf: u16) -> i64 { unsafe { syscall6(SYS_PCI_ASPM_OFF, [bdf as u64, 0, 0, 0, 0, 0]) } }
 // ---- C17: discos inteiros, boot e modulos (Instalador; exigem CAP_BLOCK, menos boot_info) ----
 /// Setores do disco `dev` (0 ATA mestre, 1 ATA escravo, 2 NVMe, 3 eMMC/SD); `out` recebe o modelo (40 bytes) e as flags (bit 0: raiz montada aqui).
@@ -310,6 +312,145 @@ pub fn spawn_image(bytes: &[u8], caps: u32, dest_mask: u32) -> Result<(u32, u32)
 }
 
 /// C21: o processo `pid` (criado por este, ou descendente) ainda está vivo? `false` = caiu ou saiu (pids não se repetem).
+/// C22.9: retrato do processador (frequência, temperatura, tempo ocioso por núcleo) para o Monitor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CpuStats { pub flags: u32, pub base_mhz: u32, pub max_mhz: u32, pub cur_mhz: u32, pub therm: u64, pub pkg_therm: u64, pub tsc: u64, pub cpus: u32, pub mode: u32, pub idle: [u64; 8], pub request: u64, pub smp: u32,
+    /// C22.9: notas da APIC local (ver `smp_hw::LAPIC_NOTES`) e os bits 8..23 do IA32_APIC_BASE lido no boot.
+    pub lapic_notes: u16, pub lapic_base: u16 }
+/// C22.9: tempo de processador acumulado (µs) de cada processo vivo: `(pid, nome, µs)`.
+pub fn proc_cpu() -> alloc::vec::Vec<(u32, alloc::string::String, u64)> {
+    let mut buf = alloc::vec![0u8; 32 * 64];
+    let n = unsafe { syscall6(SYS_PROC_CPU, [buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0, 0, 0]) };
+    if n <= 0 { return alloc::vec::Vec::new(); }
+    (0..n as usize).map(|i| {
+        let e = &buf[i * 32..(i + 1) * 32];
+        let pid = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+        let mut b = [0u8; 8]; b.copy_from_slice(&e[8..16]);
+        let end = e[16..32].iter().position(|&c| c == 0).unwrap_or(16);
+        (pid, alloc::string::String::from_utf8_lossy(&e[16..16 + end]).into_owned(), u64::from_le_bytes(b))
+    }).collect()
+}
+/// Bits de `CpuStats::flags` (ver `kernel/src/runtime/cpufreq.rs`) e de IA32_THERM_STATUS.
+pub const CPU_F_INTEL: u32 = 1;
+pub const CPU_F_OFF: u32 = 1 << 8;
+pub const THERM_NOW: u64 = 1;
+pub const THERM_POWER_LIMIT_NOW: u64 = 1 << 10;
+pub const THERM_READING_VALID: u64 = 1 << 31;
+/// C22.9: a partida dos outros processadores, em palavras (`CpuStats::smp`; ver `smp_hw::SMP_STATUS`).
+/// C22.9: o que aconteceu com a APIC local, em palavras (vazio = nada de especial).
+pub fn lapic_text(notes: u16, base: u16) -> alloc::string::String {
+    let mut v: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+    if notes & 1 != 0 { v.push("APIC desligada pelo firmware, religada".into()); }
+    if notes & 2 != 0 { v.push("pagina da APIC refeita sem cache".into()); }
+    if notes & 4 != 0 { v.push("CPUID ainda diz sem APIC".into()); }
+    match (notes >> 8) & 0xFF {
+        0 => {}
+        1 => v.push("desligada pelo firmware e o processador nao deixou religar".into()),
+        2 => v.push("endereco fora da janela".into()),
+        3 => v.push("sem tabela para mapear".into()),
+        4 => v.push("dentro de uma pagina de 1 GiB".into()),
+        k => v.push(alloc::format!("falha {}", k)),
+    }
+    // bits 8..23 do IA32_APIC_BASE: 8 = processador de boot, 10 = x2APIC, 11 = ligada, 12..23 = parte do endereco
+    let b = (base as u32) << 8;
+    if !v.is_empty() || notes != 0 {
+        v.push(alloc::format!("IA32_APIC_BASE ...{:05x}{}{}{}", b & 0xFF_F000 | 0, if b & (1 << 11) != 0 { " ligada" } else { " desligada" }, if b & (1 << 10) != 0 { " x2APIC" } else { "" }, if b & (1 << 8) != 0 { " BSP" } else { "" }));
+    }
+    v.join(", ")
+}
+pub fn smp_text(smp: u32, online: u32) -> alloc::string::String {
+    let (code, madt, apic) = (smp & 0xFF, (smp >> 8) & 0xFF, smp >> 24);
+    let why = match code {
+        0 => "a partida nem foi tentada".into(),
+        1 => return alloc::format!("{} de {} processadores ligados", online, madt.max(online)),
+        2 => "desligado pela linha do kernel (fer.smp)".into(),
+        3 => "sem informacao de boot".into(),
+        4 => "sem tabela MADT no ACPI".into(),
+        5 => alloc::format!("a MADT lista so {} processador", madt),
+        6 => "sem pagina livre abaixo de 1 MiB para o trampolim".into(),
+        7 => "sem APIC local".into(),
+        8 => "o timer da APIC nao calibrou".into(),
+        9 => "trampolim invalido".into(),
+        10 => alloc::format!("o processador de APIC id {} nao respondeu ao SIPI", apic),
+        11 => alloc::format!("o processador de APIC id {} nao terminou de iniciar", apic),
+        _ => alloc::format!("motivo {}", code),
+    };
+    alloc::format!("{} de {} processadores ligados: {}", online, madt.max(online), why)
+}
+/// C25: a dica de energia (tela apagada, bateria, modo). Os serviços leem a cada volta para dormir mais com a tela
+/// apagada; 0 se o kernel não tem a syscall.
+pub fn power_hint() -> u32 { let r = unsafe { syscall6(SYS_POWER_HINT, [u64::MAX, 0, 0, 0, 0, 0]) }; if r < 0 { 0 } else { r as u32 } }
+/// C25: a tela está apagada (atalho para os serviços).
+pub fn screen_off() -> bool { fer_abi::energia::screen_off(power_hint()) }
+/// C26: o ritmo de um laço de serviço pela dica (uma leitura só): `on` com a tela acesa, `off` apagada, `deep` no sono
+/// profundo (tela bloqueada e apagada, nada tocando).
+pub fn pace(on: u64, off: u64, deep: u64) -> u64 {
+    let h = power_hint();
+    if fer_abi::energia::deep_sleep(h) { deep } else if fer_abi::energia::screen_off(h) { off } else { on }
+}
+/// C26: sono profundo (tela bloqueada e apagada, nada tocando): os serviços dormem ~1 s por volta.
+pub fn deep_sleep() -> bool { fer_abi::energia::deep_sleep(power_hint()) }
+/// C25: troca a dica (só a interface, CAP_POWER). Devolve a anterior ou `-errno`.
+pub fn set_power_hint(h: u32) -> i64 { unsafe { syscall6(SYS_POWER_HINT, [h as u64, 0, 0, 0, 0, 0]) } }
+
+/// C25: energia para o Monitor (`SYS_ENERGY`): acordadas dos processadores e os contadores RAPL.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Energy { pub hint: u32, pub rapl: bool, pub ps2: bool, pub wakes: u64, pub tsc: u64, pub unit: u32, pub epp: u32, pub pkg: u64, pub cores: u64, pub gfx: u64, pub hint_changes: u32 }
+pub fn energy() -> Option<Energy> {
+    let mut w = [0u8; 64];
+    if unsafe { syscall6(SYS_ENERGY, [w.as_mut_ptr() as u64, 0, 0, 0, 0, 0]) } != 0 { return None; }
+    let u32_at = |o: usize| u32::from_le_bytes([w[o], w[o + 1], w[o + 2], w[o + 3]]);
+    let u64_at = |o: usize| { let mut b = [0u8; 8]; b.copy_from_slice(&w[o..o + 8]); u64::from_le_bytes(b) };
+    let f = u32_at(4);
+    Some(Energy { hint: u32_at(0), rapl: f & 1 != 0, ps2: f & 2 != 0, wakes: u64_at(8), tsc: u64_at(16), unit: u32_at(24), epp: u32_at(28), pkg: u64_at(32), cores: u64_at(40), gfx: u64_at(48), hint_changes: u32_at(56) })
+}
+/// C25: potência média (mW) entre duas leituras: (pacote, núcleos, gráficos) e as acordadas por segundo. `tsc_khz`:
+/// ciclos do TSC por ms. Os contadores do RAPL têm 32 bits e dão a volta (a diferença é feita módulo 2^32).
+pub fn energy_rates(a: &Energy, b: &Energy, tsc_khz: u64) -> Option<(u32, u32, u32, f32)> {
+    let dt_ms = b.tsc.wrapping_sub(a.tsc) as f64 / tsc_khz.max(1) as f64;
+    if dt_ms < 50.0 { return None; }
+    let wakes = b.wakes.wrapping_sub(a.wakes) as f64 * 1000.0 / dt_ms;
+    if !b.rapl || b.unit == 0 { return Some((0, 0, 0, wakes as f32)); }
+    // unidade de energia = 1/2^unit J; mW = (delta / 2^unit) J / (dt_ms / 1000) s * 1000
+    let mw = |x: u64, y: u64| { let d = (y.wrapping_sub(x)) & 0xFFFF_FFFF; (d as f64 / (1u64 << b.unit.min(31)) as f64 * 1e6 / dt_ms) as u32 };
+    Some((mw(a.pkg, b.pkg), mw(a.cores, b.cores), mw(a.gfx, b.gfx), wakes as f32))
+}
+
+/// C22.9: o repouso dos processadores (`SYS_CPU_IDLE`): MWAIT ou hlt, a dica e a residência do pacote.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct CpuIdle { pub mwait: bool, pub hint: u32, pub flags: u32, pub leaf5: u32, pub tsc: u64, pub pkg: [u64; 7] }
+pub const CIDLE_F_RES: u32 = 1 << 2;
+pub const CIDLE_F_RES_LOW: u32 = 1 << 3;
+pub const CIDLE_F_OFF: u32 = 1 << 4;
+pub fn cpu_idle() -> Option<CpuIdle> {
+    let mut w = [0u8; 80];
+    if unsafe { syscall6(SYS_CPU_IDLE, [w.as_mut_ptr() as u64, 0, 0, 0, 0, 0]) } != 0 { return None; }
+    let u32_at = |o: usize| u32::from_le_bytes([w[o], w[o + 1], w[o + 2], w[o + 3]]);
+    let u64_at = |o: usize| { let mut b = [0u8; 8]; b.copy_from_slice(&w[o..o + 8]); u64::from_le_bytes(b) };
+    let mut pkg = [0u64; 7];
+    for (i, v) in pkg.iter_mut().enumerate() { *v = u64_at(24 + i * 8); }
+    Some(CpuIdle { mwait: u32_at(0) != 0, hint: u32_at(4), flags: u32_at(8), leaf5: u32_at(12), tsc: u64_at(16), pkg })
+}
+/// C22.9: linha do Monitor sobre o repouso, comparando duas leituras.
+pub fn cpu_idle_text(a: &CpuIdle, b: &CpuIdle) -> alloc::string::String {
+    let mode = if b.mwait { alloc::format!("MWAIT C{}", match b.hint { 0x10 => 3, 0x20 => 6, 0x33 => 7, 0x40 => 8, 0x50 => 9, 0x60 => 10, _ => 1 }) }
+        else if b.flags & CIDLE_F_OFF != 0 { "hlt (fer.cstate=1)".into() } else { "hlt".into() };
+    if b.flags & CIDLE_F_RES == 0 { return alloc::format!("Repouso dos núcleos: {}", mode); }
+    let dt = b.tsc.wrapping_sub(a.tsc).max(1) as f64;
+    let pct = |i: usize| 100.0 * b.pkg[i].wrapping_sub(a.pkg[i]) as f64 / dt;
+    let low = if b.flags & CIDLE_F_RES_LOW != 0 { pct(4) + pct(5) + pct(6) } else { 0.0 };
+    alloc::format!("Repouso dos núcleos: {} · pacote em C2 {:.0}% · C3 {:.0}% · C6 {:.0}% · C7 {:.0}% · C8-C10 {:.0}%", mode, pct(0), pct(1), pct(2), pct(3), low)
+}
+pub fn cpu_stats() -> Option<CpuStats> {
+    let mut w = [0u8; 128];
+    if unsafe { syscall6(SYS_CPU_STATS, [w.as_mut_ptr() as u64, 0, 0, 0, 0, 0]) } != 0 { return None; }
+    let u32_at = |o: usize| u32::from_le_bytes([w[o], w[o + 1], w[o + 2], w[o + 3]]);
+    let u64_at = |o: usize| { let mut b = [0u8; 8]; b.copy_from_slice(&w[o..o + 8]); u64::from_le_bytes(b) };
+    let mut idle = [0u64; 8];
+    for (i, v) in idle.iter_mut().enumerate() { *v = u64_at(48 + i * 8); }
+    Some(CpuStats { flags: u32_at(0), base_mhz: u32_at(4), max_mhz: u32_at(8), cur_mhz: u32_at(12), therm: u64_at(16), pkg_therm: u64_at(24), tsc: u64_at(32), cpus: u32_at(40), mode: u32_at(44), idle, request: u64_at(112), smp: u32_at(120),
+        lapic_notes: u16::from_le_bytes([w[124], w[125]]), lapic_base: u16::from_le_bytes([w[126], w[127]]) })
+}
 pub fn proc_alive(pid: u32) -> bool { unsafe { syscall6(SYS_PROC_STATUS, [pid as u64, 0, 0, 0, 0, 0]) == 0 } }
 
 /// C22.3: `proc_alive` no máximo a cada 100 ms por pid (a pergunta sai do processo e volta pelo escalonador: feita a

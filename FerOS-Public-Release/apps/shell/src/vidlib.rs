@@ -1,6 +1,6 @@
 //! Biblioteca do app **Vídeos** (lado da GUI): varre `/videos`, `/downloads` e os pendrives atrás de vídeos, lê de
 //! cada um a duração, a resolução e o codec (só o cabeçalho; pendrive aos pedaços), faz as capas com um quadro do
-//! próprio vídeo (perto de 10% da duração) e guarda favoritos/vistos em `/downloads/videos.cfg`.
+//! próprio vídeo (perto de 10% da duração) e guarda favoritos/vistos em `/config/videos.cfg`.
 //! Anda um passo por volta do laço, com folga (a tela não trava) e nunca com um vídeo tocando.
 use crate::usb::{self, Usb};
 use crate::video::UsbCached;
@@ -13,7 +13,7 @@ use fer_core::shell::{Shell, VidMeta};
 use fer_core::fmath::F32Ext;
 use fer_rt::sys;
 
-const CFG: &str = "/downloads/videos.cfg";
+const CFG: &str = fer_rt::paths::VIDEOS_LIB;
 const MAX_DEPTH: u8 = 6;
 const MAX_DIRS: usize = 400;
 /// Depois de cada passo espera `PACE`× o tempo que ele levou.
@@ -42,12 +42,13 @@ fn probe(s: &mut dyn Source) -> Option<(f32, u32, u32, &'static str)> {
     if let Some(m) = mp3core::mkv::probe(s) {
         let t = m.video()?;
         let codec = match t.codec.as_str() { "V_VP8" => "VP8", "V_VP9" => "VP9", "V_AV1" => "AV1", "V_MPEG4/ISO/AVC" => "H.264", "V_MPEGH/ISO/HEVC" => "HEVC", _ => "?" };
-        let secs = (m.duration as f64 * m.scale.max(1) as f64 / 1e9) as f32;
+        // C27.6: a duração já vem em nanossegundos (multiplicar pela escala outra vez dava filmes de anos)
+        let secs = (m.duration as f64 / 1e9) as f32;
         return Some((secs, t.width, t.height, codec));
     }
     let t = mp3core::mp4::open_video(s)?;
     let secs = t.duration as f32 / t.timescale.max(1) as f32;
-    Some((secs, t.width, t.height, if t.is_av1 { "AV1" } else { "H.264" }))
+    Some((secs, t.width, t.height, if !t.hevc.is_empty() { "HEVC" } else if t.is_av1 { "AV1" } else { "H.264" }))
 }
 
 /// Capa: um quadro perto de 10% do vídeo, preenchendo `POSTER_W`×`POSTER_H` (corta as sobras do meio para fora).
@@ -57,7 +58,9 @@ fn poster(s: &mut dyn Source) -> Option<(usize, usize, Vec<u32>)> {
     let free = (fer_rt::rt::heap_size() as u64).saturating_sub(live as u64);
     if mv::mem_estimate(&meta) + (64 << 20) > free { return None; }
     st.set_fast(true);
-    if meta.secs > 4.0 { st.seek(meta.secs * 0.1); }
+    // C27.6: o quadro-chave antes do ponto, não o quadro exato: num filme eram até 250 quadros decodificados (dezenas de
+    // segundos de processador cheio por capa, a tela dividindo o núcleo com isso)
+    if meta.secs > 4.0 { st.seek_key(meta.secs * 0.1); }
     let (_, f) = st.next_frame(s)?;
     let (pw, ph) = (fer_core::shell::POSTER_W, fer_core::shell::POSTER_H);
     let (fw, fh) = (f.width.max(1) as f32, f.height.max(1) as f32);

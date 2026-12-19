@@ -37,6 +37,8 @@ pub(super) struct AppRemote {
     launch: bool,
     kill: Option<u32>,
     sent_size: (usize, usize),
+    /// C32: o estilo do sistema que o app já recebeu (`EV_STYLE`; `None` = ainda nenhum).
+    sent_style: Option<u8>,
     visible: Option<bool>,
     ping_seq: u32,
     ping_at: f32,
@@ -56,6 +58,7 @@ impl AppRemote {
         self.pong_at = now;
         self.ping_at = now;
         self.sent_size = (0, 0);
+        self.sent_style = None;
         self.visible = None;
         self.starts += 1;
         self.parked_since = None;
@@ -116,6 +119,12 @@ impl AppRemote {
         if self.sent_size != (w, h) {
             self.sent_size = (w, h);
             self.out.push(ToApp::Config { w: w as u16, h: h as u16, u_milli: (u * 1000.0) as u16, net_ep: 0, unix, tz_min: 0 });
+        }
+        // C32: o estilo (paleta, fonte, cantos, controles) vai ao app ao abrir e sempre que muda
+        let st = crate::theme::get();
+        if self.sent_style != Some(st) {
+            self.sent_style = Some(st);
+            self.out.push(ToApp::Event { code: crate::webproto::EV_STYLE, arg: st as i8 });
         }
         if self.visible != Some(fg) {
             self.visible = Some(fg);

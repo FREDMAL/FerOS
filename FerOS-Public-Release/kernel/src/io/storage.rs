@@ -22,6 +22,12 @@ pub trait BlockDevice {
     fn write_sector_nf(&mut self, lba: u32, data: &[u8; SECTOR_SIZE]) -> Result<(), StorageError> { self.write_sector(lba, data) }
     /// C18: tudo o que foi gravado antes fica no meio fisico. Padrao: nada a fazer.
     fn flush(&mut self) -> Result<(), StorageError> { Ok(()) }
+    /// C22.8: tudo o que foi pedido até aqui fica no meio físico (sync, antes de desligar). Com o journal, `flush` vira
+    /// só uma barreira e este é o pedido de durabilidade de verdade. Padrão: `flush`.
+    fn durable(&mut self) -> Result<(), StorageError> { self.flush() }
+    /// C22.8: o sistema de arquivos acabou de liberar blocos (o journal não deixa reaproveitá-los antes de gravar a
+    /// transação que os liberou). Padrão: nada.
+    fn note_free(&mut self) {}
     /// C22: le `out.len() / 512` setores seguidos (o driver em Ring 3 recebe ate `MAX_BATCH` por ida). Padrao: um a um.
     fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> Result<(), StorageError> {
         for (k, c) in out.chunks_exact_mut(SECTOR_SIZE).enumerate() {
@@ -38,9 +44,10 @@ pub trait BlockDevice {
     }
 }
 
-/// C22: setores por ida ao driver de disco em Ring 3 (8 KiB). Antes cada setor era uma ida e volta (entrar no driver,
-/// tickets, copias): ler um bloco de 4 KiB custava 8 delas.
-pub const MAX_BATCH: usize = 16;
+/// C22: setores por ida ao driver de disco em Ring 3. Antes cada setor era uma ida e volta (entrar no driver,
+/// tickets, copias): ler um bloco de 4 KiB custava 8 delas. C22.8: 16 -> 128 (64 KiB; o NVMe leva o lote num comando
+/// só, com lista de PRPs; o ATA num READ/WRITE SECTORS de 128).
+pub const MAX_BATCH: usize = 128;
 
 /// Cache de leitura de setores, mapeamento direto, ESCRITA DIRETA (write-through: o disco nunca fica atras da memoria,
 /// entao a ordem das escritas do NextFS e a consistencia apos queda continuam as mesmas). Cada leitura que acerta evita

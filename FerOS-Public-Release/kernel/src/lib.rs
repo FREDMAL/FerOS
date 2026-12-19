@@ -42,5 +42,5 @@ pub mod runtime;
 pub mod init;
 
 pub const KERNEL_NAME: &str = "FerOS";
-pub const FOUNDATION_VERSION: &str = "C22.7";
+pub const FOUNDATION_VERSION: &str = "C22.8";
 pub const KERNEL_VERSION: &str = "0.25.0";

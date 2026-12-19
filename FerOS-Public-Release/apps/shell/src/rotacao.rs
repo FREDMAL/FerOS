@@ -1,12 +1,12 @@
 //! C22: **sensor de rotação pelo `input-svc`**. O driver do Intel ISH (acelerômetro) saiu da interface e roda no
-//! `input-svc` junto com o toque; aqui ficam só a preferência do usuário (`/downloads/rotacao.cfg`) e a aplicação na tela
+//! `input-svc` junto com o toque; aqui ficam só a preferência do usuário (`/config/rotacao.cfg`) e a aplicação na tela
 //! das rotações que o serviço manda. O diagnóstico (`/downloads/sensor-diag.txt`) é gravado pelo serviço.
 use crate::touch;
 use alloc::format;
 use alloc::string::String;
 use fer_core::shell::Shell;
 
-pub const CFG: &str = "/downloads/rotacao.cfg";
+pub const CFG: &str = fer_rt::paths::ROTACAO;
 
 pub struct Rotacao { changes: u32 }
 
@@ -14,7 +14,7 @@ fn cfg_get(key: &str) -> Option<String> {
     touch::load_text(CFG)?.lines().find_map(|l| l.trim().strip_prefix(key).and_then(|r| r.strip_prefix('=')).map(|v| v.trim().into()))
 }
 
-/// Grava `chave=valor` em `/downloads/rotacao.cfg` preservando as outras linhas.
+/// Grava `chave=valor` em `/config/rotacao.cfg` preservando as outras linhas.
 pub fn cfg_set(key: &str, val: &str) {
     let old = touch::load_text(CFG).unwrap_or_default();
     let mut out = String::new();

@@ -104,12 +104,19 @@ fn draw_app(cv: &mut Canvas, fonts: &mut Fonts, civil: &Civil, u: f32, kbd_on: b
     let c = chrome(w, u);
     let sh = c.header.y;
     cv.rrect(Rect::new(0.0, 0.0, w, sh + c.header.h), 0.0, Paint::VGrad(rgb(0x14, 0x14, 0x18), rgb(0x1c, 0x1c, 0x22)), 1.0);
+    if crate::theme::ferstyle() {
+        // C32: FerStyle: botões redondos (cinza volta, vermelho fecha) e a faixa de arco-íris embaixo do cabeçalho
+        super::rainbow_line(cv, Rect::new(0.0, sh + c.header.h - 1.0 * u, w, 2.0 * u));
+        super::round_button(cv, 30.0 * u, c.header.cy(), 13.0 * u, crate::theme::fs::MID_GRAY, 2, u);
+        super::round_button(cv, w - 32.0 * u, c.header.cy(), 13.0 * u, crate::theme::fs::RED, 1, u);
+    } else {
     cv.line(0.0, sh + c.header.h, w, sh + c.header.h, 1.0, argb(40, 255, 255, 255));
     let (bx, by) = (30.0 * u, c.header.cy());
     cv.polyline(&[(bx + 5.0 * u, by - 9.0 * u), (bx - 4.0 * u, by), (bx + 5.0 * u, by + 9.0 * u)], 2.6 * u, TEXT);
     let (cx, cy, k) = (w - 32.0 * u, c.header.cy(), 7.0 * u);
     cv.line(cx - k, cy - k, cx + k, cy + k, 2.4 * u, TEXT);
     cv.line(cx + k, cy - k, cx - k, cy + k, 2.4 * u, TEXT);
+    }
     super::osk::icon(cv, c.kbd.cx(), c.kbd.cy(), u, kbd_on);
     cv.text(fonts, Weight::Semi, 18.0 * u, info(app).name, w * 0.5, c.header.y + 13.0 * u, Align::Center, TEXT);
     let body = Rect::new(0.0, sh + c.header.h + 1.0, w, h - sh - c.header.h - 1.0);
@@ -386,9 +393,24 @@ impl Shell {
         self.win.wins.iter().position(|w| w.id == id && !w.closing)
     }
     pub(super) fn win_app_active(&self) -> bool { self.win.fg.is_some() }
+    /// C22.9: a janela da frente está aberta em tela cheia e parada: ela cobre a tela inteira (o `draw_app` pinta tudo).
+    pub(super) fn win_covers_screen(&self) -> bool {
+        if self.win.swipe.is_some() { return false; }
+        let Some(i) = self.win_fg_index() else { return false };
+        let wn = &self.win.wins[i];
+        (wn.t.x.clamp(0.0, 1.05) - 1.0).abs() < 0.002 && wn.t.target >= 0.5
+    }
 
     // ───────────── ações ─────────────
     pub(super) fn win_open(&mut self, app: AppId, from: Rect) {
+        // C30: ícone de um pacote .fer (GRID8): o processo é iniciado pelo laço principal; a janela é a dele
+        if let Some(path) = crate::icons::fer_package(app) {
+            let _ = from;
+            self.app_launch_request = Some(path.into());
+            self.sound(Sound::AppOpen);
+            self.dirty = true;
+            return;
+        }
         // Nunca descarte uma janela existente apenas para abrir outra: isso poderia
         // perder o estado de um app. Reabrir um app existente continua permitido.
         let already_open = self.win.wins.iter().any(|w| w.app == app && !w.closing);
@@ -633,6 +655,8 @@ impl Shell {
         let (w, h, u) = (self.w as f32, self.h as f32, self.u);
         let c = chrome(w, u);
         self.drag = Some(if y >= h - 34.0 * u { Drag::AppEdge { y0: y } }
+            // C28: vídeo em tela cheia: o cabeçalho da janela está escondido; o toque é do player
+            else if self.vids_active() && self.vids.player && self.vids.fs.on() { self.vids_press(x, y); Drag::AppBody }
             else if c.back.contains(x, y) { Drag::AppBtn(0) }
             else if c.close.contains(x, y) { Drag::AppBtn(1) }
             else if c.kbd.contains(x, y) { Drag::AppBtn(2) }
@@ -682,35 +706,40 @@ impl Shell {
             }
             Drag::AppBody => {
                 if self.foreground() == Some(AppId::Installer)
-                    && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP {
+                    && self.is_tap(x, y) {
                     self.installer_tap(x, y);
                     self.dirty = true;
                     return true;
                 }
                 if self.files_active() && self.files_release(x, y) { return true; }
-                if self.files_active() && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.files_tap(x, y); }
-                if self.photos_active() && self.photos_remote() { let tap = (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP; self.remote_pointer(super::mediaremote::RemoteApp::Photos, x, y, false, tap); }
-                else if self.photos_active() { if (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.photos_tap(x, y); } else { self.photos_release(x, y); } }
-                if self.music_active() && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.music_tap(x, y); }
-                if self.clock_active() && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.clock_tap(x, y); }
-                if self.calc_active() { if (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.calc_tap(x, y); } else { self.calc_release(); } }
-                if self.text_active() && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.text_tap(x, y); }
+                if self.files_active() && self.is_tap(x, y) { self.files_tap(x, y); }
+                if self.photos_active() && self.photos_remote() { let tap = self.is_tap(x, y); self.remote_pointer(super::mediaremote::RemoteApp::Photos, x, y, false, tap); }
+                else if self.photos_active() { if self.is_tap(x, y) { self.photos_tap(x, y); } else { self.photos_release(x, y); } }
+                if self.music_active() && self.is_tap(x, y) { self.music_tap(x, y); }
+                if self.clock_active() && self.is_tap(x, y) { self.clock_tap(x, y); }
+                // C25: o botão do testador da bateria no Monitor
+                if self.foreground() == Some(AppId::Tasks) && self.is_tap(x, y) {
+                    let body = body_rect(self.w as f32, self.h as f32, self.u);
+                    if super::perf::tester_button(body, self.u).inset(-6.0 * self.u).contains(x, y) { self.sound(Sound::Click); self.battery_test_toggle(); }
+                }
+                if self.calc_active() { if self.is_tap(x, y) { self.calc_tap(x, y); } else { self.calc_release(); } }
+                if self.text_active() && self.is_tap(x, y) { self.text_tap(x, y); }
                 if self.vids_active() && self.vids_lib_remote() && !self.vids.scrubbing {
-                    let tap = (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP;
+                    let tap = self.is_tap(x, y);
                     self.remote_pointer(super::mediaremote::RemoteApp::Videos, x, y, false, tap);
                 } else if self.vids_active() {
-                    let dragged = self.vids_release();
-                    if !dragged && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.vids_tap(x, y); }
+                    let dragged = self.vids_release(x, y);
+                    if !dragged && self.is_tap(x, y) { self.vids_tap(x, y); }
                 }
                 if self.browser_active() && self.web_remote() {
-                    let tap = (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP;
+                    let tap = self.is_tap(x, y);
                     self.web_pointer(x, y, false, tap);
                 } else if self.browser_active() {
                     let (_, vy) = trail_velocity(&self.trail);
                     let dragged = self.browser_release(vy);
-                    if !dragged && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.browser_tap(x, y); }
+                    if !dragged && self.is_tap(x, y) { self.browser_tap(x, y); }
                 }
-                if self.foreground() == Some(AppId::Settings) && (x - self.start.0).abs() < TAP_SLOP && (y - self.start.1).abs() < TAP_SLOP { self.settings_tap(x, y); } }
+                if self.foreground() == Some(AppId::Settings) && self.is_tap(x, y) { self.settings_tap(x, y); } }
             Drag::AppSlider => { self.settings_scroll_end(x, y); }
             Drag::AppSettingsScroll => { self.settings_scroll_end(x, y); }
             Drag::AppVol => {}
@@ -847,13 +876,13 @@ impl Shell {
         let (from_id, to_id, direction, offset) = (swipe.from, swipe.to, swipe.direction, swipe.offset.x);
         let Some(from_app) = self.win.wins.iter().find(|win| win.id == from_id && !win.closing).map(|win| win.app) else { return };
         let Some(to_app) = self.win.wins.iter().find(|win| win.id == to_id && !win.closing).map(|win| win.app) else { return };
-        let lv = settings::Live { brightness: self.qs.brightness, cfg: self.disp_cfg, env: self.disp_env, wall: self.wall_idx, lock: self.lock_cfg, notices: self.notices.len(), volume: self.volume, modes: self.disp_modes.clone(), mode_active: self.disp_mode_active, disp_info: self.disp_info.clone() };
+        let lv = self.settings_live();
         self.text_prepare();
         let mut a = self.win.swipe_a.take().filter(|c| c.w == self.cv.w && c.h == self.cv.h).unwrap_or_else(|| Canvas::new(self.cv.w, self.cv.h));
         let mut b = self.win.swipe_b.take().filter(|c| c.w == self.cv.w && c.h == self.cv.h).unwrap_or_else(|| Canvas::new(self.cv.w, self.cv.h));
         self.video.direct.set(false);
-        draw_app(&mut a, &mut self.fonts, &self.civil, u, self.osk.open, from_app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, self.volume, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
-        draw_app(&mut b, &mut self.fonts, &self.civil, u, self.osk.open, to_app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, self.volume, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
+        draw_app(&mut a, &mut self.fonts, &self.civil, u, self.osk.open, from_app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, lv.vol_frac, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
+        draw_app(&mut b, &mut self.fonts, &self.civil, u, self.osk.open, to_app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, lv.vol_frac, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
         let current_x = offset.round() as i32;
         let neighbor_x = (offset - direction as f32 * w).round() as i32;
         self.cv.blit_region(&a, 0, 0, current_x, 0, w as i32, h as i32);
@@ -870,24 +899,26 @@ impl Shell {
         }
         let (w, h, u) = (self.w as f32, self.h as f32, self.u);
         let full = Rect::new(0.0, 0.0, w, h);
-        let lv = settings::Live { brightness: self.qs.brightness, cfg: self.disp_cfg, env: self.disp_env, wall: self.wall_idx, lock: self.lock_cfg, notices: self.notices.len(), volume: self.volume, modes: self.disp_modes.clone(), mode_active: self.disp_mode_active, disp_info: self.disp_info.clone() };
+        let lv = self.settings_live();
         self.text_prepare();
         let fg = self.win_fg_index();
         if let Some(i) = fg { self.win.wins[i].preview = None; }
         let mut order: Vec<usize> = (0..self.win.wins.len()).collect();
         order.sort_by_key(|&i| (Some(i) == fg) as u8);
+        // C22.9: com a da frente cobrindo a tela, as de baixo não aparecem
+        if self.win_covers_screen() { order.retain(|&i| Some(i) == fg); }
         for i in order {
             let (t, target, app, from) = { let wn = &self.win.wins[i]; (wn.t.x, wn.t.target, wn.app, wn.from) };
             if t <= 0.01 && target < 0.5 { continue; }
             let tt = t.clamp(0.0, 1.05);
             if (tt - 1.0).abs() < 0.002 {
                 self.video.direct.set(true); // C3.121: so aqui o buraco do plano cai no lugar certo do canvas principal
-                draw_app(&mut self.cv, &mut self.fonts, &self.civil, u, self.osk.open, app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, self.volume, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
+                draw_app(&mut self.cv, &mut self.fonts, &self.civil, u, self.osk.open, app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, lv.vol_frac, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
                 self.video.direct.set(false);
             } else {
                 if self.win.scratch.as_ref().is_some_and(|c| c.w != self.cv.w || c.h != self.cv.h) { self.win.scratch = None; }
                 let sc = self.win.scratch.get_or_insert_with(|| Canvas::new(self.cv.w, self.cv.h));
-                draw_app(sc, &mut self.fonts, &self.civil, u, self.osk.open, app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, self.volume, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
+                draw_app(sc, &mut self.fonts, &self.civil, u, self.osk.open, app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, lv.vol_frac, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
                 let r = Rect::lerp(from, full, tt);
                 let rad = lerp(from.w * 0.225, 0.0, clamp01(tt));
                 self.cv.shadow(r, rad, 16.0 * u * tt, 8.0 * u, argb((200.0 * clamp01(tt)) as u8, 0, 0, 0));
@@ -1037,7 +1068,7 @@ impl Shell {
         let thumb_w = 144usize;
         let thumb_h = 192usize;
         let thumb_u = u * 0.22;
-        let lv = settings::Live { brightness: self.qs.brightness, cfg: self.disp_cfg, env: self.disp_env, wall: self.wall_idx, lock: self.lock_cfg, notices: self.notices.len(), volume: self.volume, modes: self.disp_modes.clone(), mode_active: self.disp_mode_active, disp_info: self.disp_info.clone() };
+        let lv = self.settings_live();
         self.text_prepare();
 
         // C3.122: a lista rola na vertical (arrastar para cima mostra as janelas de baixo). Ela passa por baixo do
@@ -1060,7 +1091,7 @@ impl Shell {
             // Gera uma prévia real do app (mesma função de desenho da janela em primeiro plano).
             if self.win.wins[i].preview.is_none() {
                 let mut preview = Canvas::new(thumb_w, thumb_h);
-                draw_app(&mut preview, &mut self.fonts, &self.civil, thumb_u, false, app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, self.volume, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
+                draw_app(&mut preview, &mut self.fonts, &self.civil, thumb_u, false, app, &self.settings, &lv, &self.files, &self.browser, &self.perf, &self.text, self.alarm_on, &self.music, lv.vol_frac, &self.photos, &self.video, &self.vids, self.time, &self.installed_apps, &self.installer, &self.calc);
                 self.win.wins[i].preview = Some(preview);
             }
 
@@ -1368,9 +1399,11 @@ mod tests {
     #[test]
     fn focus_a_tap_during_the_closing_animation_does_not_reach_the_icons_behind() {
         let mut s = home();
+        // C22.9: com o app aberto em tela cheia a home nao e desenhada por baixo: os icones vem de antes
+        let icons = s.hit_icons.clone();
         open_first(&mut s);
         let u = s.u;
-        let (r2, id2) = s.hit_icons[1];
+        let (r2, id2) = icons[1];
         tap(&mut s, 20.0 * u, 34.0 * u + 24.0 * u); // voltar: minimiza (anima)
         assert_eq!(s.foreground(), None);
         s.update(0.05); // a janela ainda cobre a home
@@ -1382,6 +1415,23 @@ mod tests {
         let (r2, _) = s.hit_icons[1];
         tap(&mut s, r2.cx(), r2.cy());
         assert_eq!(s.foreground(), Some(id2), "passada a animacao o icone volta a responder");
+    }
+
+    /// C22.9: depois de minimizar, assim que a janela encolheu e a home aparece, o primeiro toque no ícone já abre (não é
+    /// preciso esperar a animação terminar nem tocar duas vezes).
+    #[test]
+    fn c229_once_the_window_has_shrunk_the_first_tap_on_an_icon_opens_it() {
+        let mut s = home();
+        let icons = s.hit_icons.clone();
+        open_first(&mut s);
+        let u = s.u;
+        let (r2, id2) = icons[1];
+        tap(&mut s, 20.0 * u, 34.0 * u + 24.0 * u); // voltar: minimiza (anima)
+        let mut n = 0;
+        while s.win.wins[0].t.x > HOME_TAP_SHRINK - 0.05 && n < 120 { s.update(1.0 / 60.0); s.render(); n += 1; }
+        assert!(s.win.wins[0].t.x > 0.03, "a animação ainda não acabou");
+        tap(&mut s, r2.cx(), r2.cy());
+        assert!(s.win.wins.iter().any(|w| w.app == id2), "o primeiro toque no ícone abriu o app");
     }
 
     #[test]
@@ -1434,8 +1484,10 @@ mod tests {
     #[test]
     fn focus_order_cycles_and_restores_recent_minimized_window() {
         let mut s = home();
+        // C22.9: com o app aberto em tela cheia a home nao e desenhada por baixo: os icones vem de antes
+        let icons = s.hit_icons.clone();
         let first = open_first(&mut s);
-        let second = s.hit_icons[1].1;
+        let second = icons[1].1;
         let from = Rect::new(20.0, 20.0, 40.0, 40.0);
         s.win_open(second, from);
         settle(&mut s);
@@ -1454,8 +1506,10 @@ mod tests {
     #[test]
     fn window_management_api_lists_activates_minimizes_and_closes_without_layout_changes() {
         let mut s = home();
+        // C22.9: com o app aberto em tela cheia a home nao e desenhada por baixo: os icones vem de antes
+        let icons = s.hit_icons.clone();
         let first = open_first(&mut s);
-        let second = s.hit_icons[1].1;
+        let second = icons[1].1;
         let from = Rect::new(20.0, 20.0, 40.0, 40.0);
         s.win_open(second, from);
         settle(&mut s);

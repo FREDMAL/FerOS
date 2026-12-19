@@ -42,20 +42,20 @@ pub struct HostOut {
     /// Pedidos em andamento: (id, promessa, endereço).
     pub pending: Vec<(u32, crate::value::Oid, String)>,
     pub next_req: u32,
+    /// C31: os `<script type="module">` da página terminaram (o carregador avisa).
+    pub modules_done: bool,
 }
 
 /// Um `fetch`/XHR que o navegador deve fazer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FetchReq { pub id: u32, pub method: String, pub url: String, pub content_type: String, pub body: Vec<u8> }
+pub struct FetchReq { pub id: u32, pub method: String, pub url: String, pub content_type: String, pub body: Vec<u8>,
+    /// C24 (N2): cabeçalhos da página (`Range`, `Accept`...), ainda sem filtro (o `netcore::header_allowed` filtra).
+    pub headers: Vec<(String, String)> }
 /// Pedidos de rede em andamento por página e tamanho máximo do corpo enviado.
 pub const MAX_PENDING_REQUESTS: usize = 64;
 pub const MAX_REQUEST_BODY: usize = 4 << 20;
 
 const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
-const RAW: [&str; 6] = ["script", "style", "textarea", "title", "xmp", "noscript"];
-const HEAD_TAGS: [&str; 7] = ["title", "meta", "link", "base", "style", "script", "noscript"];
-/// Abrir um destes fecha um `<p>` aberto.
-const CLOSES_P: [&str; 30] = ["address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul", "dd"];
 
 impl Default for Dom { fn default() -> Self { Self::new() } }
 
@@ -173,16 +173,37 @@ impl Dom {
 
     // ───────────── HTML → árvore ─────────────
 
-    /// Monta o documento inteiro.
+    /// Monta o documento inteiro. C24 (N2½): a análise é a do crate `html5` (especificação inteira), a mesma árvore
+    /// que o desenho recebe.
     pub fn parse_document(&mut self, src: &str) {
-        let html = self.add(NodeKind::Element { tag: "html".into(), attrs: Vec::new() });
-        let head = self.add(NodeKind::Element { tag: "head".into(), attrs: Vec::new() });
-        let body = self.add(NodeKind::Element { tag: "body".into(), attrs: Vec::new() });
-        self.insert(DOC, html, None);
-        self.insert(html, head, None);
-        self.insert(html, body, None);
-        self.parse_into(src, body, Some((html, head, body)));
+        let t = html5::parse_document(src, html5::Options { scripting: true });
+        let kids = t.nodes[0].children.clone();
+        for k in kids { self.import(&t, k, DOC); }
         self.dirty = false;
+    }
+
+    /// Copia o nó `n` da árvore do `html5` (e os filhos) para debaixo de `parent`.
+    fn import(&mut self, t: &html5::Tree, n: usize, parent: u32) {
+        // pilha explícita: páginas reais passam de mil níveis
+        let mut st = vec![(n, parent)];
+        while let Some((n, parent)) = st.pop() {
+            let kind = match &t.nodes[n].kind {
+                html5::Kind::Element { name, attrs, .. } => NodeKind::Element { tag: name.clone(),
+                    attrs: attrs.iter().map(|a| (match a.prefix { Some(p) => format!("{}:{}", p, a.name), None => a.name.clone() }, a.value.clone())).collect() },
+                html5::Kind::Text(x) => NodeKind::Text(x.clone()),
+                html5::Kind::Comment(x) => NodeKind::Comment(x.clone()),
+                html5::Kind::Fragment => NodeKind::Fragment,
+                html5::Kind::Doctype { .. } | html5::Kind::Document => continue,
+            };
+            let me = self.add(kind);
+            self.insert(parent, me, None);
+            if let Some(tc) = t.nodes[n].template {
+                let f = self.add(NodeKind::Fragment);
+                self.contents.push((me, f));
+                for &c in t.nodes[tc].children.iter().rev() { st.push((c, f)); }
+            }
+            for &c in t.nodes[n].children.iter().rev() { st.push((c, me)); }
+        }
     }
 
     /// Fragmento do `.content` de um `<template>` (os filhos saem da árvore e vão para ele, como no navegador).
@@ -195,115 +216,18 @@ impl Dom {
         self.dirty = was;
         f
     }
-    /// Lacra os `<template>` dentro de `root` (scripts não devem achar o conteúdo deles com querySelector).
-    fn seal_templates(&mut self, root: u32) {
-        let t: Vec<u32> = self.descendants(root).into_iter().filter(|x| self.tag(*x) == "template").collect();
-        for n in t { self.template_content(n); }
-    }
 
-    /// Monta `src` como filhos de `parent` (innerHTML, document.write). `doc` = (html, head, body) no documento inteiro.
-    pub fn parse_into(&mut self, src: &str, parent: u32, doc: Option<(u32, u32, u32)>) {
-        self.parse_raw(src, parent, doc);
-        self.seal_templates(parent);
-    }
-    fn parse_raw(&mut self, src: &str, parent: u32, doc: Option<(u32, u32, u32)>) {
-        let b = src.as_bytes();
-        let mut stack: Vec<u32> = vec![parent];
-        let mut in_body = doc.is_none();
-        let mut i = 0;
-        let mut text = String::new();
-        let flush = |dom: &mut Dom, stack: &Vec<u32>, text: &mut String, in_body: bool, doc: Option<(u32, u32, u32)>| {
-            if text.is_empty() { return; }
-            let t = core::mem::take(text);
-            let mut target = *stack.last().unwrap();
-            if !in_body { if t.trim().is_empty() { return; } if let Some((_, _, body)) = doc { target = body; } }
-            // junta com o texto anterior
-            if let Some(&last) = dom.nodes[target as usize].children.last() { if let NodeKind::Text(x) = &mut dom.nodes[last as usize].kind { x.push_str(&decode_entities(&t)); return; } }
-            let n = dom.add(NodeKind::Text(decode_entities(&t)));
-            dom.insert(target, n, None);
+    /// Monta `src` como filhos de `parent` (innerHTML, document.write): análise de fragmento do `html5` no contexto
+    /// do próprio `parent` (um `<tr>` recebe `<td>`, um `<template>` recebe qualquer coisa, um `<svg>` recebe SVG).
+    pub fn parse_into(&mut self, src: &str, parent: u32, _doc: Option<(u32, u32, u32)>) {
+        let ctx = match &self.nodes[parent as usize].kind {
+            NodeKind::Element { tag, .. } => match tag.as_str() { "svg" => String::from("svg svg"), "math" => String::from("math math"), t => t.to_ascii_lowercase() },
+            NodeKind::Fragment if self.contents.iter().any(|c| c.1 == parent) => String::from("template"),
+            _ => String::from("body"),
         };
-        while i < b.len() {
-            if b[i] == b'<' {
-                if b[i..].starts_with(b"<!--") {
-                    flush(self, &stack, &mut text, in_body, doc);
-                    let end = find(b, i + 4, b"-->").unwrap_or(b.len());
-                    let c = self.add(NodeKind::Comment(String::from_utf8_lossy(&b[i + 4..end]).into()));
-                    let p = *stack.last().unwrap();
-                    self.insert(p, c, None);
-                    i = (end + 3).min(b.len());
-                    continue;
-                }
-                if b.get(i + 1).is_some_and(|c| *c == b'!' || *c == b'?') {
-                    flush(self, &stack, &mut text, in_body, doc);
-                    i = find(b, i, b">").map_or(b.len(), |j| j + 1);
-                    continue;
-                }
-                let closing = b.get(i + 1) == Some(&b'/');
-                let ns = i + 1 + closing as usize;
-                if !b.get(ns).is_some_and(|c| c.is_ascii_alphabetic()) { text.push('<'); i += 1; continue; }
-                flush(self, &stack, &mut text, in_body, doc);
-                // fim da tag respeitando aspas
-                let mut j = ns;
-                let mut q = 0u8;
-                while j < b.len() { let c = b[j]; if q != 0 { if c == q { q = 0; } } else if c == b'"' || c == b'\'' { q = c; } else if c == b'>' { break; } j += 1; }
-                let inner = String::from_utf8_lossy(&b[ns..j.min(b.len())]).into_owned();
-                i = (j + 1).min(b.len());
-                let name: String = inner.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':').collect::<String>().to_ascii_lowercase();
-                if closing {
-                    if let Some(pos) = stack.iter().rposition(|n| self.tag(*n) == name) { if pos > 0 { stack.truncate(pos); } }
-                    else if name == "p" { let p = self.add(NodeKind::Element { tag: "p".into(), attrs: Vec::new() }); let top = *stack.last().unwrap(); self.insert(top, p, None); }
-                    continue;
-                }
-                let attrs = parse_attrs(&inner[name.len()..]);
-                let self_closing = inner.trim_end().ends_with('/');
-                // html/head/body do documento: só junta atributos
-                if let Some((html, head, body)) = doc {
-                    match name.as_str() {
-                        "html" => { for (k, v) in attrs { if self.attr(html, &k).is_none() { self.set_attr(html, &k, &v); } } continue; }
-                        "head" => continue,
-                        "body" => { in_body = true; stack = vec![body]; for (k, v) in attrs { if self.attr(body, &k).is_none() { self.set_attr(body, &k, &v); } } continue; }
-                        _ => {}
-                    }
-                    if !in_body && !HEAD_TAGS.contains(&name.as_str()) { in_body = true; }
-                    if !in_body && stack.len() == 1 { stack = vec![head]; }
-                    if in_body && stack.first() == Some(&head) { stack = vec![body]; }
-                }
-                // fechamentos implícitos
-                let top_tag = |dom: &Dom, s: &Vec<u32>| String::from(dom.tag(*s.last().unwrap()));
-                if CLOSES_P.contains(&name.as_str()) { if let Some(pos) = stack.iter().rposition(|n| self.tag(*n) == "p") { if pos > 0 && !stack[pos..].iter().any(|n| matches!(self.tag(*n), "button" | "td" | "th" | "li")) { stack.truncate(pos); } } }
-                match name.as_str() {
-                    "li" => if let Some(pos) = stack.iter().rposition(|n| self.tag(*n) == "li") { if !stack[pos..].iter().any(|n| matches!(self.tag(*n), "ul" | "ol")) && pos > 0 { stack.truncate(pos); } },
-                    "dt" | "dd" => if let Some(pos) = stack.iter().rposition(|n| matches!(self.tag(*n), "dt" | "dd")) { if pos > 0 { stack.truncate(pos); } },
-                    "option" => if top_tag(self, &stack) == "option" { stack.pop(); },
-                    "tr" => if let Some(pos) = stack.iter().rposition(|n| self.tag(*n) == "tr") { if !stack[pos..].iter().any(|n| self.tag(*n) == "table") && pos > 0 { stack.truncate(pos); } },
-                    "td" | "th" => if let Some(pos) = stack.iter().rposition(|n| matches!(self.tag(*n), "td" | "th")) { if !stack[pos..].iter().any(|n| self.tag(*n) == "table") && pos > 0 { stack.truncate(pos); } },
-                    "thead" | "tbody" | "tfoot" => if let Some(pos) = stack.iter().rposition(|n| matches!(self.tag(*n), "thead" | "tbody" | "tfoot")) { if pos > 0 { stack.truncate(pos); } },
-                    "a" => if let Some(pos) = stack.iter().rposition(|n| self.tag(*n) == "a") { if pos > 0 { stack.truncate(pos); } },
-                    _ => {}
-                }
-                let el = self.add(NodeKind::Element { tag: name.clone(), attrs });
-                let top = *stack.last().unwrap();
-                self.insert(top, el, None);
-                if RAW.contains(&name.as_str()) {
-                    let close = format!("</{name}");
-                    let end = find_ci(b, i, close.as_bytes()).unwrap_or(b.len());
-                    let raw = String::from_utf8_lossy(&b[i..end]).into_owned();
-                    if !raw.is_empty() {
-                        let t = if matches!(name.as_str(), "textarea" | "title") { decode_entities(&raw) } else { raw };
-                        let tn = self.add(NodeKind::Text(t));
-                        self.insert(el, tn, None);
-                    }
-                    i = find(b, end, b">").map_or(b.len(), |g| g + 1);
-                    continue;
-                }
-                if !VOID.contains(&name.as_str()) && !self_closing && stack.len() < 512 { stack.push(el); }
-            } else {
-                let st = i;
-                while i < b.len() && b[i] != b'<' { i += 1; }
-                text.push_str(&String::from_utf8_lossy(&b[st..i]));
-            }
-        }
-        flush(self, &stack, &mut text, in_body, doc);
+        let t = html5::parse_fragment(src, &ctx, html5::Options { scripting: true });
+        let kids = t.nodes[0].children.clone();
+        for k in kids { self.import(&t, k, parent); }
         self.dirty = true;
     }
 
@@ -349,6 +273,48 @@ impl Dom {
             }
         }
     }
+    /// C24 (N2½, um DOM só): a árvore do script entregue direto ao motor de CSS, sem virar HTML e ser analisada de
+    /// novo. Mesmas regras de [`Dom::serialize`]: quem tem ouvinte de clique ganha um link `fer-js:N`, os campos levam
+    /// `data-njs`.
+    pub fn to_tree(&self, clicks: &[u32]) -> html5::Tree {
+        use html5::{Attr, Kind, Node as TNode, Ns};
+        let mut t = html5::Tree { nodes: vec![TNode { kind: Kind::Document, parent: None, children: Vec::new(), template: None }], quirks: html5::Quirks::No, errors: 0 };
+        fn push(t: &mut html5::Tree, kind: html5::Kind, parent: usize) -> usize {
+            t.nodes.push(html5::Node { kind, parent: Some(parent), children: Vec::new(), template: None });
+            let id = t.nodes.len() - 1;
+            t.nodes[parent].children.push(id);
+            id
+        }
+        let at = |k: &str, v: &str| Attr { prefix: None, name: k.into(), value: v.into() };
+        // (nó do script, pai na árvore nova, espaço de nomes herdado, profundidade)
+        let mut st: Vec<(u32, usize, Ns, usize)> = self.nodes[DOC as usize].children.iter().rev().map(|&c| (c, 0, Ns::Html, 0)).collect();
+        while let Some((n, parent, ns, depth)) = st.pop() {
+            if depth > 600 || t.nodes.len() >= html5::MAX_NODES { continue; }
+            match &self.nodes[n as usize].kind {
+                NodeKind::Text(x) => {
+                    // texto vizinho vira um nó só (como o analisador faria)
+                    if let Some(&l) = t.nodes[parent].children.last() { if let Kind::Text(y) = &mut t.nodes[l].kind { y.push_str(x); continue; } }
+                    push(&mut t, Kind::Text(x.clone()), parent);
+                }
+                NodeKind::Comment(x) => { push(&mut t, Kind::Comment(x.clone()), parent); }
+                NodeKind::Document | NodeKind::Fragment => for &c in self.nodes[n as usize].children.iter().rev() { st.push((c, parent, ns, depth + 1)); },
+                NodeKind::Element { tag, attrs } => {
+                    let ns = match (ns, tag.as_str()) { (_, "svg") => Ns::Svg, (_, "math") => Ns::MathMl, (Ns::Svg, _) if t.name(parent) == "foreignObject" => Ns::Html, (x, _) => x };
+                    let field = matches!(tag.as_str(), "input" | "button" | "textarea" | "select" | "form");
+                    let click = !field && clicks.contains(&n);
+                    let mut a: Vec<Attr> = attrs.iter().filter(|(k, _)| k != "data-njs" && !(click && tag == "a" && k == "href")).map(|(k, v)| at(k, v)).collect();
+                    if field { a.push(at("data-njs", &n.to_string())); }
+                    if click && tag == "a" { a.insert(0, at("href", &format!("fer-js:{n}"))); }
+                    let me = push(&mut t, Kind::Element { ns, name: tag.clone(), attrs: a }, parent);
+                    if VOID.contains(&tag.as_str()) && ns == Ns::Html { continue; }
+                    let inner = if click && tag != "a" { push(&mut t, Kind::Element { ns: Ns::Html, name: "a".into(), attrs: vec![at("href", &format!("fer-js:{n}"))] }, me) } else { me };
+                    for &c in self.nodes[n as usize].children.iter().rev() { st.push((c, inner, ns, depth + 1)); }
+                }
+            }
+        }
+        t
+    }
+
     pub fn to_html(&self, clicks: &[u32]) -> String { let mut s = String::new(); s.push_str("<!DOCTYPE html>"); self.serialize(DOC, true, clicks, &mut s); s }
 
     // ───────────── seletores CSS ─────────────
@@ -530,8 +496,6 @@ fn parse_nth(s: &str) -> Option<(i32, i32)> {
 
 // ───────────── utilidades de texto ─────────────
 
-fn find(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> { if from > b.len() { return None; } b[from..].windows(pat.len()).position(|w| w == pat).map(|p| p + from) }
-fn find_ci(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> { if from > b.len() || pat.len() > b.len() { return None; } (from..=b.len() - pat.len()).find(|&i| b[i..i + pat.len()].iter().zip(pat).all(|(x, y)| x.to_ascii_lowercase() == *y)) }
 
 pub fn parse_attrs(s: &str) -> Vec<(String, String)> {
     let c: Vec<char> = s.chars().collect();
@@ -1218,6 +1182,7 @@ fn install_window(rt: &mut Rt) {
         let url = crate::page::resolve_url(&rt.host.url, rel.trim());
         let content_type = match arg(a, 2) { Value::Undef | Value::Null => String::new(), v => rt.to_string_lossy(&v) };
         let body = match arg(a, 3) { Value::Undef | Value::Null => String::new(), v => rt.to_string_lossy(&v) };
+        let headers: Vec<(String, String)> = match arg(a, 4) { Value::Undef | Value::Null => Vec::new(), v => rt.to_string_lossy(&v).split('\u{1e}').filter_map(|l| l.split_once(':')).map(|(k, v)| (String::from(k.trim()), String::from(v.trim()))).take(32).collect() };
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             let e = rt.error_obj(rt.protos.type_error, &format!("fetch: endereço não suportado ({url})"));
             return crate::builtins::promise_rejected(rt, e);
@@ -1230,9 +1195,9 @@ fn install_window(rt: &mut Rt) {
         let id = rt.host.next_req;
         let p = crate::builtins::promise_new(rt)?;
         rt.host.pending.push((id, p, url.clone()));
-        rt.host.requests.push(FetchReq { id, method, url, content_type, body: body.into_bytes() });
+        rt.host.requests.push(FetchReq { id, method, url, content_type, body: body.into_bytes(), headers });
         Ok(Value::Obj(p))
-    }, 4);
+    }, 5);
     rt.method(g, "__fer_resolve", |rt, _, a, _| { let b = rt.to_string_lossy(&arg(a, 0)); let r = rt.to_string_lossy(&arg(a, 1)); Ok(Value::Str(Rc::from(crate::page::resolve_url(&b, &r).as_str()))) }, 2);
     for name in ["MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver"] {
         let c = rt.native(name, |rt, this, _, _| { if let Value::Obj(o) = &this { for m in ["observe", "unobserve", "disconnect", "takeRecords"] { rt.method(*o, m, |rt, _, _, _| rt.new_array(Vec::new()), 0); } } Ok(this) }, 1);

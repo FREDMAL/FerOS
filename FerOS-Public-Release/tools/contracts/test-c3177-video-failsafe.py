@@ -8,7 +8,7 @@ rd = lambda p: (R / p).read_text()
 pres, svc, gvid = rd("system/services/media-svc/src/present.rs"), rd("system/services/media-svc/src/main.rs"), rd("apps/shell/src/video.rs")
 mkf = (R / "Makefile").read_text()
 checks = {
-    "nenhum quadro espera mais que MAX_HOLD_US no no": "const MAX_HOLD_US: u64 = 400_000;" in pres and "r > now + MAX_HOLD_US + GUI_LEAD_US" in pres and "CLOCK_BAD.fetch_add" in pres,
+    "nenhum quadro espera mais que MAX_HOLD_US no no": "const MAX_HOLD_US: u64 = 900_000;" in pres and "r > now + MAX_HOLD_US + GUI_LEAD_US" in pres and "CLOCK_BAD.fetch_add" in pres,
     "descartes seguidos suspendem o descarte": "MAX_DROPS_IN_A_ROW" in pres and "looper.policy = LatePolicy::Present;" in pres and "RELAXED.fetch_add" in pres,
     "erro na porta nao derruba a thread de saida": "PORT_ERRORS.fetch_add" in pres and "Err(_) => break" not in pres,
     "pular devolve as superficies da fila (mesmo grupo)": "pub fn flush_pool(" in pres and "p.flush_pool(Some(t), false)" in svc,

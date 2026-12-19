@@ -361,7 +361,7 @@ uprog_fault_div0:
 .global uprog_rm_gui
 uprog_rm_gui:
     mov $PROG_FER, %edi
-    mov $4031, %esi                 /* capabilities existentes (959) + APP_SURFACE (1024) + BLOCK (2048) */
+    mov $12223, %esi                /* capabilities existentes (959) + APP_SURFACE (1024) + BLOCK (2048) + SANDBOX (8192, C22.8: para delegar ao navegador) */
     mov $1, %edx
     SYS SYS_SPAWN
     test %rax, %rax

@@ -13,7 +13,7 @@
 # Toolchain: o build bare-metal usa -Z build-std (rust-src). Com stable, os scripts
 # ligam RUSTC_BOOTSTRAP=1; FER_TOOLCHAIN=nightly usa o nightly. Veja docs/BUILD.md.
 
-.PHONY: public-release test-video-disco test-video-disco-vp8 test-persist test-persist-nvme test-selfheal test-disk-batch test-iommu test-toque test-install-nvme test-install-sd atualizacao proteger-chave test-freeze help check fmt test test-kernel test-userland kernel userland iso update serve-update test-install run build-x86_64 build-arm64 build-arm32 \
+.PHONY: test-grid8 test-surface test-uefi-loader test-compositor test-iommu-isolamento test-video-disco test-video-disco-vp8 test-persist test-persist-nvme test-selfheal test-disk-batch test-iommu test-toque test-install-nvme test-install-sd atualizacao proteger-chave test-freeze help check fmt test test-kernel test-userland kernel userland iso update serve-update test-install run build-x86_64 build-arm64 build-arm32 \
 	contracts contracts-all validate demo test-qemu test-disks test-gui test-net test-tls test-gpucore test-wifi \
 	h1-contracts h1-report-tests c3-preflight c3-preflight-build c3-setup-help c3-setup-build-help c3-build \
 	c3-build-capture c3-build-inputs test-c3-contracts full-check clean reset-disk
@@ -42,7 +42,7 @@ test-userland:
 		--exclude fer-kernel --exclude feros-x86_64-boot \
 		--exclude fer-gui --exclude disk-svc --exclude net-svc --exclude media-svc --exclude fer-demo \
 		--exclude display-svc --exclude web-app --exclude files-app --exclude photos-app --exclude vids-app \
-		--exclude wifi-diag --exclude acpi-svc --exclude input-svc --exclude audio-svc --exclude usb-svc
+		--exclude wifi-diag --exclude acpi-svc --exclude input-svc --exclude audio-svc --exclude usb-svc --exclude grid8
 
 kernel:
 	bash tools/build/build-kernel.sh
@@ -61,10 +61,6 @@ userland:
 
 iso: userland
 	bash tools/build/build-iso.sh
-
-# Release público isolado: sem URLs locais/QEMU e sem atualização automática.
-public-release:
-	FER_PUBLIC_RELEASE=1 $(MAKE) iso
 
 # C17: repositorio de atualizacao a partir da ultima ISO (build/update) e servidor HTTP na porta 8090
 update:
@@ -186,6 +182,8 @@ contracts test-c3-contracts:
 	python3 tools/contracts/test-c3135-travas-finas.py
 	python3 tools/contracts/test-c31351-botao-acpi.py
 	python3 tools/contracts/test-c3196-video-reliability.py
+	python3 tools/contracts/test-c27-duas-rodovias.py
+	python3 tools/contracts/test-c27-4-boot-surface.py
 	python3 tools/contracts/test-c3197-async-gpu-watchdog.py
 	python3 tools/contracts/test-c3198-vdbox-state-machine.py
 	python3 tools/contracts/test-c3199-async-seek.py
@@ -244,6 +242,10 @@ test-disks:
 test-gui:
 	python3 tools/qemu/test-gui.py
 
+# C30: GRID8 (sinuca) como app .fer nativo: abre do modulo, tela cheia, banco de sons, janela, SAIR
+test-grid8:
+	python3 tools/qemu/test-grid8.py
+
 # C17: instala pela ISO num disco de 2 GiB, sobe esse disco por UEFI (OVMF), atualiza pela rede e testa a volta automatica
 test-install:
 	python3 tools/qemu/test-install.py
@@ -279,6 +281,21 @@ test-disk-batch:
 	python3 tools/qemu/test-disk-batch.py
 
 # C22: o kernel le a DMAR (IOMMU VT-d) numa q35 com intel-iommu (so leitura)
+# C22.8: carregador UEFI do FerOS (depois do test-install) e compositor no boot
+test-uefi-loader:
+	python3 tools/qemu/test-uefi-loader.py
+
+# C27.4: o que o Surface Go tem de diferente, imitado no QEMU (UEFI, 4 processadores, 4 GB, PIT mudo, relogio TSC)
+test-surface:
+	python3 tools/qemu/test-surface.py
+
+test-compositor:
+	python3 tools/qemu/test-compositor.py
+
+# C22.8: IOMMU ligado (fer.iommu=1): NVMe e xHCI em dominios proprios
+test-iommu-isolamento:
+	python3 tools/qemu/test-iommu-isolamento.py
+
 test-iommu:
 	python3 tools/qemu/test-iommu.py
 

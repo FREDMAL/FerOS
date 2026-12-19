@@ -175,8 +175,14 @@ pub const AUTO_EVERY_MS: u64 = 6 * 3600 * 1000;
 /// Depois de uma procura/download automático que falhou, tenta de novo neste prazo.
 const AUTO_RETRY_MS: u64 = 30 * 60 * 1000;
 /// Em segundo plano: E/S por volta (bem menos que `BUDGET`) e só com a pessoa parada há este tempo.
-const BG_BUDGET: usize = 64 * 1024;
+// C22.9: 16 KiB por volta (era 64 KiB: no Surface cada volta do download em segundo plano parava a interface 25-27 ms,
+// visto no `travadas-curtas.txt`; o toque que caía ali demorava a responder)
+const BG_BUDGET: usize = 16 * 1024;
 const BG_QUIET_S: f32 = 1.5;
+
+/// C22.8: um bloco que falhou (conexão cortada, tempo esgotado, Wi-Fi caiu) é pedido de novo depois destas esperas,
+/// antes de a atualização desistir (antes desistia na 1ª falha e recomeçava tudo do zero).
+pub const RETRY_WAIT_MS: [u64; 5] = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 /// Pedido de rede pendente / resposta que chegou.
 #[derive(Default)]
@@ -185,27 +191,80 @@ struct NetState {
     out: Vec<NetRequest>,
     waiting: Option<(u32, String)>,
     ready: Option<(String, Result<Vec<u8>, String>)>,
+    /// C22.8: (url, tentativas que falharam, pedir de novo a partir de) e o relógio (ms) da volta atual.
+    retry: Option<(String, usize, u64)>,
+    now: u64,
+    /// C22.8: quando o pedido em andamento saiu (para o log: quanto cada bloco demorou).
+    sent_at: u64,
+    pub log: Vec<String>,
 }
 impl NetState {
     fn get(&mut self, url: &str) -> Poll<Result<Vec<u8>, String>> {
-        if self.ready.as_ref().is_some_and(|(u, _)| u == url) { return Poll::Ready(self.ready.take().unwrap().1); }
+        if self.ready.as_ref().is_some_and(|(u, _)| u == url) {
+            let (_, r) = self.ready.take().unwrap();
+            let short = url.rsplit('/').next().unwrap_or(url);
+            let short = &short[..short.len().min(12)];
+            let ms = self.now.saturating_sub(self.sent_at);
+            match r {
+                Ok(v) => {
+                    if self.retry.as_ref().is_some_and(|(u, _, _)| u == url) { self.log.push(alloc::format!("bloco {}: veio na nova tentativa ({} KiB em {} ms)", short, v.len() / 1024, ms)); }
+                    self.retry = None;
+                    return Poll::Ready(Ok(v));
+                }
+                // o manifesto nao tenta de novo aqui: quem procura ja passa para o proximo servidor da lista
+                Err(e) if url.ends_with("manifest.txt") => { self.retry = None; return Poll::Ready(Err(e)); }
+                Err(e) => return self.fail(url, e, ms),
+            }
+        }
         if self.waiting.as_ref().is_some_and(|(_, u)| u == url) { return Poll::Pending; }
+        if self.retry.as_ref().is_some_and(|(u, _, at)| u == url && self.now < *at) { return Poll::Pending; }
+        self.sent_at = self.now;
         let id = NET_ID_BASE + (self.next & 0x00FF_FFFF);
         self.next = self.next.wrapping_add(1);
-        let spec = netcore::FetchSpec { method: "GET".into(), content_type: String::new(), url: url.into() };
+        let spec = netcore::FetchSpec::get(url);
         self.out.push(NetRequest { id, mode: netcore::proto::MODE_FETCH, url: spec.encode(), body: Vec::new() });
         self.waiting = Some((id, url.into()));
+        Poll::Pending
+    }
+
+    /// Um bloco que falhou (rede ou conteúdo errado): pede de novo depois de `RETRY_WAIT_MS`; desiste depois de 6 falhas.
+    fn fail(&mut self, url: &str, e: String, ms: u64) -> Poll<Result<Vec<u8>, String>> {
+        let short = url.rsplit('/').next().unwrap_or(url);
+        let short = &short[..short.len().min(12)];
+        let tries = self.retry.as_ref().filter(|(u, _, _)| u == url).map_or(0, |r| r.1);
+        if tries >= RETRY_WAIT_MS.len() {
+            self.log.push(alloc::format!("bloco {}: falhou {} vezes ({}); desisto por agora", short, tries + 1, e));
+            self.retry = None;
+            return Poll::Ready(Err(e));
+        }
+        let wait = RETRY_WAIT_MS[tries];
+        self.log.push(alloc::format!("bloco {}: {} depois de {} ms; tento de novo em {} s ({}a tentativa)", short, e, ms, wait / 1000, tries + 2));
+        self.retry = Some((url.into(), tries + 1, self.now + wait));
         Poll::Pending
     }
 }
 
 struct NetFetch<'a> { net: &'a mut NetState, base: &'a str }
 impl Fetch for NetFetch<'_> {
-    fn chunk(&mut self, file: &FileEntry, index: usize, _chunk: u64) -> Poll<Result<Vec<u8>, String>> {
+    fn chunk(&mut self, file: &FileEntry, index: usize, chunk: u64) -> Poll<Result<Vec<u8>, String>> {
         // blocos endereçados pelo conteúdo (o SHA-256 do bloco): o servidor guarda cada bloco uma vez para todas as versões
         let Some(h) = file.parts.get(index) else { return Poll::Ready(Err("manifesto sem os blocos deste arquivo".into())) };
         let url = alloc::format!("{}blocks/{}", self.base, h);
-        self.net.get(&url)
+        match self.net.get(&url) {
+            // C22.8: confere tamanho e SHA aqui, antes do instalador: um bloco curto (conexão caída no meio, servidor sem
+            // Content-Length) ou errado é pedido de novo em vez de derrubar a atualização inteira
+            Poll::Ready(Ok(v)) => {
+                let off = index as u64 * chunk;
+                let want = file.size.saturating_sub(off).min(chunk) as usize;
+                let bad = if v.len() != want { Some(alloc::format!("veio com {} KiB de {} KiB", v.len() / 1024, want / 1024)) }
+                    else if &fer_install::sha256_hex(&v) != h { Some("SHA-256 não confere".into()) } else { None };
+                match bad {
+                    Some(e) => { let ms = self.net.now.saturating_sub(self.net.sent_at); self.net.fail(&url, e, ms) }
+                    None => Poll::Ready(Ok(v)),
+                }
+            }
+            r => r,
+        }
     }
 }
 
@@ -251,6 +310,10 @@ pub struct InstallerUi {
     pub log: Vec<String>,
     /// Foco do teclado: (tela em que foi posto, índice em `hits`). Setas/Tab movem, Enter aciona.
     focus: Option<(u32, usize)>,
+    /// C22.9: último quadro pedido pelo anel girando do passo atual (no máximo 20 por segundo).
+    spin_t: f32,
+    /// C22.9: em segundo plano, a próxima volta (relógio do host, ms) em que o trabalho pode rodar de novo.
+    bg_next_ms: u64,
 }
 
 impl Default for InstallerUi {
@@ -261,7 +324,7 @@ impl Default for InstallerUi {
             upd: UpdScreen::Idle, step: 0, fraction: 0.0, installed: None, found: Vec::new(), server: String::new(),
             servers: Vec::new(), srv_idx: 0, auto: true, auto_every_ms: AUTO_EVERY_MS, next_auto_ms: AUTO_FIRST_MS, background: false, staged: None,
             build: String::new(), version: String::new(), pubkey: [0; 32], committed: None, error: None, started_ms: 0,
-            reqs: alloc::vec![Req::Refresh], job: None, found_text: None, net: NetState::default(), log: Vec::new(), focus: None,
+            reqs: alloc::vec![Req::Refresh], job: None, found_text: None, net: NetState::default(), log: Vec::new(), focus: None, spin_t: 0.0, bg_next_ms: 0,
         }
     }
 }
@@ -677,6 +740,13 @@ impl Shell {
         self.installer.busy() || self.installer.scanning || !self.installer.reqs.is_empty() || self.installer_commit_due()
             || self.installer.upd == UpdScreen::Checking || self.installer_auto_due()
     }
+    #[cfg(test)]
+    pub(crate) fn installer_drain_for_test(&mut self) { self.installer.reqs.clear(); }
+    /// C26: atualização trabalhando agora (baixando, conferindo, instalando, procurando): segura o sono profundo. A hora
+    /// da procura automática não conta (ela espera o aparelho acordar).
+    pub fn installer_working(&self) -> bool {
+        self.installer.busy() || self.installer.scanning || !self.installer.reqs.is_empty() || self.installer_commit_due() || self.installer.upd == UpdScreen::Checking
+    }
     /// C18: hora da procura automática (com o app fechado também: é o que faz a atualização chegar sozinha).
     fn installer_auto_due(&self) -> bool {
         let i = &self.installer;
@@ -700,7 +770,10 @@ impl Shell {
     pub(super) fn installer_owns(&self, id: u32) -> bool { self.installer.net.waiting.as_ref().is_some_and(|(w, _)| *w == id) }
     pub(super) fn installer_net_done(&mut self, d: &netcore::proto::Done, body: Option<&[u8]>) {
         let Some((_, url)) = self.installer.net.waiting.take() else { return };
-        let r = if d.error != 0 && d.error != netcore::proto::E_TRUNCATED { Err(net_err(d.error)) }
+        // C22.8: o erro diz também quanto chegou (para o log de /downloads/atualizacao.txt)
+        // um bloco tem tamanho exato: resposta cortada (/cache cheio, teto do net-svc) também é erro, e o bloco vem de novo
+        let r = if d.error == netcore::proto::E_TRUNCATED { Err(alloc::format!("resposta cortada em {} KiB (a conexão caiu antes do fim, ou faltou espaço em /cache)", d.size / 1024)) }
+            else if d.error != 0 { Err(alloc::format!("{} (erro {} da rede, {} KiB recebidos)", net_err(d.error), d.error, d.size / 1024)) }
             else if d.status != 200 { Err(alloc::format!("o servidor respondeu {}", d.status)) }
             else { body.map(|b| b.to_vec()).ok_or_else(|| "resposta vazia".into()) };
         self.installer.net.ready = Some((url, r));
@@ -1029,10 +1102,14 @@ impl Shell {
                 // C18: em segundo plano, pouca E/S por volta e só com a pessoa parada (o disco e o laço são da interface)
                 let bg = *mode == UpdMode::Stage;
                 if bg && self.time - self.input_t < BG_QUIET_S { self.installer.job = Some(job); return; }
+                // C22.9: em segundo plano, no máximo ~1/3 do tempo: depois de uma volta de trabalho de T ms, espera 2T
+                let clock = host.clock();
+                let t_start = clock();
+                if bg && t_start != 0 && t_start < self.installer.bg_next_ms { self.installer.job = Some(job); return; }
                 let budget = if bg { BG_BUDGET } else { BUDGET };
+                let now = self.now_ms();
                 let net = &mut self.installer.net;
                 if from_media {
-                    let clock = host.clock();
                     host.with_disk(id, &mut |b, m| {
                         let t0 = clock();
                         let mut spent = 0usize;
@@ -1045,23 +1122,36 @@ impl Shell {
                         }
                     });
                 } else {
+                    net.now = now;
                     host.with_disk(id, &mut |b, _| { result = Some(upd.work(b, &mut NetFetch { net, base: &base }, budget)); });
+                    let l = core::mem::take(&mut net.log);
+                    self.installer.log.extend(l);
                 }
                 if matches!(result, Some(Ok(Progress::Done))) { host.flush(id); }
+                if bg && t_start != 0 { let t_end = clock(); self.installer.bg_next_ms = t_end + 2 * t_end.saturating_sub(t_start); }
             }
         }
         self.installer_finish(job, result);
     }
 
     fn installer_finish(&mut self, job: Job, result: Option<Result<Progress, fer_install::install::InstallError>>) {
+        let visible = self.foreground() == Some(AppId::Installer);
+        let now_t = self.time;
         let i = &mut self.installer;
         let before = i.step;
+        let frac_before = i.fraction;
         match &job {
             Job::Install { inst, .. } => { i.step = inst.step(); i.fraction = inst.fraction(); if i.step != before { i.log.push(alloc::format!("passo {}: {}", i.step + 1, fer_install::install::STEPS[i.step])); } }
             Job::Update { upd, .. } => { i.step = upd.step(); i.fraction = upd.fraction(); if i.step != before { i.log.push(alloc::format!("passo {}: {}", i.step + 1, upd.steps()[i.step])); } }
             Job::Background { .. } => {}
         }
-        self.dirty = true;
+        // C22.9: antes pedia um quadro INTEIRO a cada volta enquanto houvesse trabalho (até baixando em segundo plano,
+        // com o Instalador fechado). Agora só quando ele está na tela e a barra andou o bastante para se ver, ou mudou de
+        // passo, ou terminou.
+        let spin = now_t - i.spin_t >= 0.05;
+        let moved = i.step != before || (i.fraction - frac_before).abs() >= 0.004 || spin || !matches!(result, Some(Ok(Progress::Working)) | None);
+        if visible && moved { i.spin_t = now_t; }
+        if visible && moved { self.dirty = true; } else if !visible && !matches!(result, Some(Ok(Progress::Working)) | None) { self.dirty = true; }
         match result {
             Some(Ok(Progress::Working)) | None => { self.installer.job = Some(job); }
             Some(Ok(Progress::Done)) => match job {
@@ -1561,6 +1651,59 @@ pub(crate) mod tests {
         assert_eq!(s.installer.committed, Some(true));
         let fin = fer_install::update::read_installed(&mut host3.disks[0].1).unwrap();
         assert_eq!((fin.slot, fin.env.get("fer_trying")), ('B', ""));
+    }
+
+    #[test]
+    fn c228_bloco_cortado_ou_com_erro_e_pedido_de_novo_e_a_atualizacao_termina() {
+        let mut host = installed_host();
+        let mut s = open_installer("20261203.1530", "http://10.0.2.2:8090/feros/stable/");
+        run(&mut s, &mut host, 5);
+        s.render();
+        tap_hit(&mut s, Hit::Check);
+        s.installer_tick(&mut host);
+        let req = s.take_installer_net_request().expect("pede o manifesto");
+        let (new_text, new_media) = media("20261210.0900", 1_600_000);
+        let done = |id, n: usize, status: u16, error: i16| netcore::proto::Done { id, status, error, size: n as u32, name: String::new() };
+        s.installer_net_done(&done(req.id, new_text.len(), 200, 0), Some(new_text.as_bytes()));
+        s.installer_tick(&mut host);
+        assert!(matches!(s.installer.upd, UpdScreen::Found { .. }), "{:?}", s.installer.upd);
+        s.render();
+        tap_hit(&mut s, Hit::Update);
+        let m = Manifest::parse(&new_text).unwrap();
+        let mut asked = 0usize;
+        let mut log = Vec::new();
+        // 1o pedido: so 256 KiB e "ok" (servidor sem Content-Length); 2o: cortado (E_TRUNCATED); 3o: tempo esgotado;
+        // 4o em diante: o bloco certo
+        for _ in 0..(200 * 20) {
+            s.update(0.05);
+            s.installer_tick(&mut host);
+            log.extend(s.take_installer_log());
+            while let Some(r) = s.take_installer_net_request() {
+                let h = String::from(r.url.rsplit('/').next().unwrap());
+                let f = m.files.iter().find(|f| f.parts.contains(&h)).expect("bloco do manifesto");
+                let idx = f.parts.iter().position(|p| *p == h).unwrap();
+                let data = new_media.files.iter().find(|(n, _)| *n == f.file).unwrap().1.clone();
+                let a = idx * (1 << 20); let z = ((idx + 1) * (1 << 20)).min(data.len());
+                asked += 1;
+                match asked {
+                    1 => s.installer_net_done(&done(r.id, 256 << 10, 200, 0), Some(&data[a..a + (256 << 10)])),
+                    2 => s.installer_net_done(&done(r.id, 300 << 10, 200, netcore::proto::E_TRUNCATED), Some(&data[a..a + (300 << 10)])),
+                    3 => s.installer_net_done(&done(r.id, 0, 0, netcore::proto::E_TIMEOUT), None),
+                    _ => s.installer_net_done(&done(r.id, z - a, 200, 0), Some(&data[a..z])),
+                }
+            }
+            if matches!(s.installer.upd, UpdScreen::Finished { .. }) { break; }
+        }
+        let UpdScreen::Finished { ok, msg } = s.installer.upd.clone() else { panic!("{:?} {log:?}", s.installer.upd) };
+        assert!(ok, "{msg} {log:?}");
+        assert_eq!(asked, 4, "3 falhas no mesmo bloco, depois o certo: {log:?}");
+        let retries: Vec<_> = log.iter().filter(|l| l.contains("tento de novo")).collect();
+        assert_eq!(retries.len(), 3, "{log:?}");
+        assert!(retries[0].contains("veio com 256 KiB de "), "{}", retries[0]);
+        assert!(retries[1].contains("cortada"), "{}", retries[1]);
+        assert!(log.iter().any(|l| l.contains("veio na nova tentativa")), "{log:?}");
+        let inst = fer_install::update::read_installed(&mut host.disks[0].1).unwrap();
+        assert_eq!(inst.env.slot_var("fer_try"), Some('B'));
     }
 
     #[test]

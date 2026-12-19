@@ -15,3 +15,7 @@ pub mod preemption;
 #[cfg(any(target_os = "none", test))]
 pub mod engine;
 pub mod smp;
+/// C22.9: dica do MWAIT para o repouso fundo dos processadores.
+pub mod cstate;
+/// C25: regras de economia de energia (dica da interface, EPP, acordadas alinhadas).
+pub mod energia;

@@ -47,6 +47,8 @@ pub(super) struct JsTab {
     pub resume: bool,
     /// C3.183: digitação ainda não avisada ao script: (campo, primeira tecla, última tecla).
     pub typed: Option<(usize, f32, f32)>,
+    /// C24: hora (ms da página) do último quadro de `requestAnimationFrame`.
+    raf_at: f64,
 }
 impl JsTab {
     /// Ainda baixando ou rodando os scripts da carga?
@@ -88,7 +90,7 @@ impl BrowserState {
         let serial = self.next_serial;
         self.next_serial = self.next_serial.wrapping_add(1).max(1);
         let t = &mut self.tabs[ti];
-        t.js = Some(Box::new(JsTab { page, t0: self.now, want: None, wait: None, origin: org, rendered_at: self.now, pending: false, first: true, static_chars, log: Vec::new(), serial, resume: false, typed: None }));
+        t.js = Some(Box::new(JsTab { page, t0: self.now, want: None, wait: None, origin: org, rendered_at: self.now, pending: false, first: true, static_chars, log: Vec::new(), serial, resume: false, typed: None, raf_at: -1.0 }));
         self.js_drive(ti);
     }
 
@@ -134,7 +136,7 @@ impl BrowserState {
                 self.deliver_fetch(serial, r.id, 0, "", &[]);
                 continue;
             }
-            let spec = netcore::FetchSpec { method: r.method, content_type: r.content_type, url: r.url }.encode();
+            let spec = netcore::FetchSpec { method: r.method, content_type: r.content_type, url: r.url, headers: r.headers }.encode();
             let id = self.send(np::MODE_FETCH, spec, r.body);
             self.fetch_map.push((id, serial, r.id));
         }
@@ -217,6 +219,7 @@ impl BrowserState {
         let Some(js) = t.js.as_mut() else { return false };
         js.pending = false;
         js.rendered_at = now;
+        let tree = big(|| js.page.tree());
         let src = big(|| js.page.html());
         let mut doc = html::parse(src.as_bytes());
         if let Some(tt) = js.page.title() { doc.title = tt; }
@@ -224,6 +227,7 @@ impl BrowserState {
         if js.first && !js.loading() && js.static_chars > 2000 && text_chars(&doc) * 4 < js.static_chars {
             js.log.push("[aviso] os scripts esconderam quase toda a página: mostrando a versão sem JavaScript".into());
             t.js = None;
+            t.tree = None;
             return false;
         }
         let Load::Page { doc: old, .. } = &mut t.load else { return false };
@@ -235,21 +239,31 @@ impl BrowserState {
         *t.wrap.borrow_mut() = None;
         // C3.193: o motor de CSS desenha o DOM dos scripts (mesmas folhas de estilo, estilo refeito)
         t.src = Some(alloc::rc::Rc::new(src.into_bytes()));
+        t.tree = Some(alloc::rc::Rc::new(tree));
         t.src_ver = t.src_ver.wrapping_add(1);
         t.img_ver = t.img_ver.wrapping_add(1);
         true
     }
 
     /// Timers da aba atual (chamado a cada quadro com o navegador na frente).
-    pub(super) fn js_tick(&mut self) -> Fx {
+    /// A aba da frente pediu `requestAnimationFrame` (e a carga já terminou).
+    pub(super) fn wants_frame(&self) -> bool { self.tabs.get(self.cur).and_then(|t| t.js.as_ref()).is_some_and(|js| !js.loading() && js.page.wants_frame()) }
+
+    /// `frame`: esta volta é um quadro do Compasso; `self.now` é então a hora em que ele aparece na tela, e é com ela
+    /// que os `requestAnimationFrame` rodam (C24, N2½; antes eram um timer de 16 ms fora de fase com a tela).
+    pub(super) fn js_tick(&mut self, frame: bool) -> Fx {
         let ti = self.cur;
         let now = self.now;
         let Some(js) = self.tabs.get_mut(ti).and_then(|t| t.js.as_mut()) else { return Fx::default() };
         if js.loading() { return Fx::default(); }
-        let ms = ((now - js.t0).max(0.0) * 1000.0) as u64;
+        let t_ms = ((now - js.t0).max(0.0) * 1000.0) as f64;
+        let ms = t_ms as u64;
         let due = js.page.next_timer().is_some_and(|d| d <= ms);
         if due { big(|| js.page.tick(ms)); }
-        if due || js.pending { self.js_effects(ti, false) } else { Fx::default() }
+        // um quadro só por instante (o mesmo alvo duas vezes não roda de novo)
+        let raf = frame && js.page.wants_frame() && t_ms > js.raf_at;
+        if raf { js.raf_at = t_ms; big(|| js.page.frame(t_ms)); }
+        if due || raf || js.pending { self.js_effects(ti, false) } else { Fx::default() }
     }
 
     /// Toque num elemento com ouvinte (`fer-js:N`).

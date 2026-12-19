@@ -120,6 +120,9 @@ pub struct Driver<H: Hw> {
     /// Quadros Ethernet recebidos, para a pilha TCP/IP.
     pub rx_frames: VecDeque<Vec<u8>>,
     pub stats: Stats,
+    /// C25: economia de energia da estação depois de conectar (o rádio dorme entre beacons; o AP guarda os pacotes).
+    /// Ligada por padrão, como no Linux; o `net-svc` desliga se existir `/downloads/sem-economia-wifi.txt`.
+    pub power_save: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,7 +151,7 @@ impl<H: Hw> Driver<H> {
             hw, ce, htc: Htc::new(), eid_htt: 0, eid_wmi: 0, ids, chip_id: 0, mac: [0; 6], svc: Default::default(), htt_version: (0, 0), state: State::Off,
             rx, in_ord: false, tx_off, tx_free: (0..TX_SLOTS as u16).rev().collect(), host_mem_off, ctrl: VecDeque::new(), waited: VecDeque::new(),
             wmi_queue: VecDeque::new(), peers_mapped: Vec::new(), scanning: None, results: Vec::new(), conn: None, notices: VecDeque::new(),
-            rx_frames: VecDeque::new(), stats: Stats::default(),
+            rx_frames: VecDeque::new(), stats: Stats::default(), power_save: true,
         })
     }
 
@@ -714,7 +717,20 @@ impl<H: Hw> Driver<H> {
         self.wmi(WMI_TLV_PEER_SET_PARAM_CMDID, wmi::peer_set_param(VDEV, &bssid, WMI_TLV_PEER_AUTHORIZE, 1));
         self.state = State::Connected;
         self.log(&format!("conectado a \"{}\"", ssid));
+        self.setup_ps();
         self.notices.push_back(Notice::Connected { ssid, bssid });
+    }
+
+    /// C25: `ath10k_mac_vif_setup_ps` + os parâmetros de `ath10k_add_interface`: com a economia ligada, o rádio dorme
+    /// entre os beacons e acorda para buscar o que o AP guardou (ou na hora em que há o que enviar). Sem isso o QCA6174
+    /// ficava escutando o canal o tempo todo. 200 ms sem tráfego antes de voltar a dormir (dois intervalos de beacon).
+    fn setup_ps(&mut self) {
+        if !self.power_save { self.wmi(WMI_TLV_STA_POWERSAVE_MODE_CMDID, wmi::sta_ps_mode(VDEV, wmi::STA_PS_MODE_DISABLED)); self.log("economia do Wi-Fi desligada (sem-economia-wifi.txt)"); return; }
+        self.wmi(WMI_TLV_STA_POWERSAVE_PARAM_CMDID, wmi::sta_ps_param(VDEV, wmi::STA_PS_PARAM_TX_WAKE_THRESHOLD, wmi::STA_PS_TX_WAKE_THRESHOLD_ALWAYS));
+        self.wmi(WMI_TLV_STA_POWERSAVE_PARAM_CMDID, wmi::sta_ps_param(VDEV, wmi::STA_PS_PARAM_PSPOLL_COUNT, wmi::STA_PS_PSPOLL_COUNT_NO_MAX));
+        self.wmi(WMI_TLV_STA_POWERSAVE_PARAM_CMDID, wmi::sta_ps_param(VDEV, wmi::STA_PS_PARAM_INACTIVITY_TIME, 200));
+        self.wmi(WMI_TLV_STA_POWERSAVE_MODE_CMDID, wmi::sta_ps_mode(VDEV, wmi::STA_PS_MODE_ENABLED));
+        self.log("economia do Wi-Fi ligada (o rádio dorme entre beacons; 200 ms de inatividade)");
     }
 
     /// Desfaz a associacao no firmware (`ath10k_bss_disassoc` + `ath10k_sta_state` -> NOTEXIST + `ath10k_vdev_stop`).

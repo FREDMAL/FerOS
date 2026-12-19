@@ -20,7 +20,7 @@ use crate::boot::mbinfo::FbInfo;
 use crate::proc::task::{build_address_space, build_image_space, build_image_space_from_user, ProcState, Process, RunResult, UserCtx, RAW_BLOCKED, RAW_DRV, RAW_FS, RAW_PREEMPT, RAW_SLEEP, RAW_THREAD_EXIT, RAW_TREE, RAW_DRV_IRQ_WAIT, USER_CODE, USER_STACK_TOP};
 use crate::sched::engine::{should_preempt, watchdog_deadline, watchdog_left, ContextPick, Sched, SchedulerIrqState, TaskState, DEADLOCK_VECTOR, LIVELOCK_VECTOR, MAX_PROCS, MAX_SWITCHES, ORPHAN_VECTOR, IRQ_STATES, PREEMPT_ENABLED, MAX_PROCESSES};
 use crate::proc::tree::{self, Node};
-use crate::io::storage::{wire, BlockDevice, CachedDisk, StorageError, MAX_BATCH, SECTOR_SIZE};
+use crate::io::storage::{wire, BlockDevice, StorageError, MAX_BATCH, SECTOR_SIZE};
 use crate::syscall::{dispatch, is_fs_call, Console, Devices, FbDesc, SysCtx, SysResult, TreeReq, CAP_FB, CAP_FS, CAP_IO, CAP_IPC, CAP_DMA, CAP_APP_SURFACE};
 use crate::mem::uaccess::{UserMem, UserSpace, USER_BASE, USER_END};
 use crate::fs::vfs::ramfs::{RamFs, RootRamFs};
@@ -43,6 +43,15 @@ mod power;
 mod syscall_entry;
 mod exceptions;
 mod bootinfo;
+/// C22.8: IOMMU (VT-d) ligado: um domínio de DMA por dispositivo com driver em Ring 3.
+mod iommu;
+pub fn iommu_init() { iommu::init() }
+/// C22.9: desempenho do processador (HWP / EIST) e leitura de frequência e temperatura para o Monitor.
+pub mod cpufreq;
+pub mod cidle;
+/// C25: estado de energia (dica da interface, PS/2, acordadas, RAPL).
+pub mod energy;
+pub fn iommu_enabled() -> bool { iommu::enabled() }
 pub use bootinfo::{record as record_boot, BOOT_LIVE, BOOT_SLOT, BOOT_TRIAL};
 
 /// C18: as ultimas linhas `[LAT]` (a interface as grava em `/downloads/latencias.txt`; ver `SYS_LAT_READ`).
@@ -93,8 +102,47 @@ impl core::ops::Deref for CurIrq {
 }
 static IRQ_STATE: CurIrq = CurIrq;
 
-static CACHE: Global<crate::io::storage::CacheStore> = Global::new(crate::io::storage::CacheStore::new());
-static NEXTFS: Global<Option<NextFs<CachedDisk<RemoteDisk>>>> = Global::new(None);
+/// C22.8: cache write-back com journal (antes `CachedDisk`, 32 setores write-through).
+type RootDisk = crate::io::journal::JDisk<RemoteDisk>;
+static JSTORE: Global<crate::io::journal::JStore> = Global::new(crate::io::journal::JStore::new());
+static NEXTFS: Global<Option<NextFs<RootDisk>>> = Global::new(None);
+/// C22.8: `fer.disk.journal=0` monta o NextFS do disco como na C22.7 (escrita direta).
+static JOURNAL_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+pub fn set_journal_enabled(on: bool) { JOURNAL_ON.store(on, Ordering::Relaxed); }
+fn root_disk(d: RemoteDisk) -> RootDisk { crate::io::journal::JDisk::new(d, unsafe { JSTORE.get() }) }
+fn log_journal(info: &crate::fs::nextfs::JournalInfo) {
+    match info.region {
+        Some((lba, n)) => kprintln!("[NEXTFS] journal: {} KiB em LBA {} ({}{}); metadados com write-back de ate {} ms",
+            n / 2, lba, if info.created { "criado agora" } else { "existente" },
+            if info.replayed > 0 { ", transacao pendente reaplicada" } else { "" }, crate::io::journal::WRITEBACK_MS),
+        None => kprintln!("[NEXTFS] journal: nao ({}); escrita direta como antes", info.why_off),
+    }
+    if info.replayed > 0 { kprintln!("[NEXTFS] journal: {} setores reaplicados depois de uma queda", info.replayed); }
+}
+/// C22.8: grava a transação pendente do disco raiz se o prazo venceu (trabalhador de E/S, sem pedido na fila).
+pub(super) fn root_writeback_tick() {
+    // C22.8: falhas de DMA do IOMMU (no máximo a cada 500 ms)
+    static LAST_FAULT_POLL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let now = now_ms();
+    if now.saturating_sub(LAST_FAULT_POLL.load(Ordering::Relaxed)) >= 500 { LAST_FAULT_POLL.store(now, Ordering::Relaxed); iommu::poll_faults(); }
+    let Some(fs) = (unsafe { NEXTFS.get().as_mut() }) else { return };
+    // Só no processador 0: a IRQ do disco chega nele (e o relógio dele sempre anda). Num processador auxiliar ocioso,
+    // sem relógio armado, a espera pela IRQ dormia sem acordar e prendia o trabalhador de E/S (a interface parava).
+    if arch::cpu() != 0 { return; }
+    if let Some(Err(e)) = fs.device_mut().tick(now) { kprintln!("[NEXTFS] journal: transacao falhou ({:?}); tento de novo", e); }
+}
+/// C22.8: tudo o que está no cache do disco `dev` vai ao meio físico (antes do FLUSH pedido pelo `SYS_BLK_IO`).
+pub(super) fn root_durable(dev: u32) -> Result<(), StorageError> {
+    match (unsafe { NEXTFS.get().as_mut() }, unsafe { *ROOT_RANGE.get() }) {
+        (Some(fs), Some((rdev, _, _))) if rdev == dev => fs.device_mut().durable(),
+        _ => Ok(()),
+    }
+}
+/// C22.8: números do journal para o log (transações, setores, flushes, barreiras que não foram ao disco).
+pub fn journal_stats() -> Option<crate::io::journal::JStats> {
+    let d = unsafe { NEXTFS.get().as_mut() }?.device_mut();
+    d.journal().map(|_| d.stats)
+}
 static RAMFS_ROOT: Global<RootRamFs> = Global::new(RootRamFs::new());
 /// C20: raiz do modo live (sem disco): NextFS v3 num disco esparso em memória do tamanho de metade da RAM livre no
 /// boot (antes: o `PoolFs` de 32 MiB, que agora fica só para o `/cache`).
@@ -115,6 +163,8 @@ static PENDING_TREE: PerCpu<Option<TreeReq>> = PerCpu::new([const { None }; MAX_
 /// Relogio do PIT (so o BSP conta) e prazo (watchdog) do processo em execucao em cada processador.
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static DEADLINE: PerCpu<u64> = PerCpu::new([u64::MAX; MAX_CPUS]);
+/// C27.4: interrupcoes do PIT contadas (so para saber se ele esta vivo).
+pub fn pit_ticks() -> u64 { TICKS.load(Ordering::Relaxed) }
 /// Ticks do relogio (1 tick = 1 ms). C3.130: PIT a 1000 Hz. C3.133: com o relogio sob demanda, vem do TSC (sem tique).
 #[inline]
 pub fn ticks() -> u64 { if crate::arch::x86_64::smp_hw::tickless() { crate::arch::x86_64::smp_hw::now_ms_tsc() } else { TICKS.load(Ordering::Relaxed) } }
@@ -137,7 +187,8 @@ fn arm_timer() {
     at = at.min(QUANTUM_END[me].load(Ordering::Relaxed));
     let d = unsafe { *DEADLINE.get() };
     if d != u64::MAX { at = at.min(d); }
-    if me == 0 { at = at.min(now + if GROUP_ACTIVE.load(Ordering::Relaxed) { 10 } else { 100 }); }
+    // C25: a conferência do processador 0 só é de 10 ms com teclado PS/2 de verdade (`energy::bsp_period_ms`)
+    if me == 0 { at = at.min(now + energy::bsp_period_ms(GROUP_ACTIVE.load(Ordering::Relaxed)) * TIMER_HZ as u64 / 1000); }
     crate::arch::x86_64::smp_hw::arm_at_ms(at);
 }
 
@@ -145,15 +196,65 @@ fn arm_timer() {
 pub unsafe fn init_tickless(info: Option<&'static [u8]>) { unsafe {
     let has = |w: &str| info.is_some_and(|m| crate::boot::mbinfo::cmdline_has(m, w));
     let (dl, inv) = crate::arch::x86_64::smp_hw::tsc_deadline_caps();
-    if has("fer.tickless=0") { kprintln!("[TEMPO] relogio sob demanda desligado (fer.tickless=0): PIT a {} Hz", TIMER_HZ); return; }
+    let pit = crate::arch::x86_64::smp_hw::pit_alive();
+    if has("fer.tickless=0") && !pit { kprintln!("[TEMPO] fer.tickless=0 ignorado: o PIT nao interrompe neste aparelho"); }
+    if has("fer.tickless=0") && pit { kprintln!("[TEMPO] relogio sob demanda desligado (fer.tickless=0): PIT a {} Hz", TIMER_HZ); return; }
     match crate::arch::x86_64::smp_hw::enable_tickless(TICKS.load(Ordering::Relaxed), has("fer.tickless=1")) {
-        Ok(()) => { arm_timer(); kprintln!("[TEMPO] relogio sob demanda: TSC ({} kHz) + disparo unico por processador ({}); PIT desligado", crate::arch::x86_64::smp_hw::tsc_per_ms(), crate::arch::x86_64::smp_hw::tick_mode_name()); }
-        Err(e) => kprintln!("[TEMPO] relogio sob demanda indisponivel ({}; TSC-deadline={} TSC invariante={}): PIT a {} Hz", e, dl, inv, TIMER_HZ),
+        Ok(()) => {
+            // C27.4: so segue neste relogio se o disparo chega mesmo
+            if let Err(e) = crate::arch::x86_64::smp_hw::verify_tickless() {
+                kprintln!("[TEMPO] relogio sob demanda recusado: {}", e);
+                if !pit { crate::platform::tela::fatal("SEM RELOGIO: NENHUM TIMER INTERROMPE"); arch::halt_forever(); }
+                return;
+            }
+            arm_timer(); kprintln!("[TEMPO] relogio sob demanda: TSC ({} kHz) + disparo unico por processador ({}); PIT desligado", crate::arch::x86_64::smp_hw::tsc_per_ms(), crate::arch::x86_64::smp_hw::tick_mode_name()); }
+        Err(e) => {
+            kprintln!("[TEMPO] relogio sob demanda indisponivel ({}; TSC-deadline={} TSC invariante={}): PIT a {} Hz", e, dl, inv, TIMER_HZ);
+            // sem APIC local a calibracao nao rodou: confere o PIT aqui, para nao seguir sem relogio nenhum
+            if !pit && !crate::arch::x86_64::smp_hw::recheck_pit() {
+                crate::platform::tela::fatal("SEM RELOGIO: NENHUM TIMER INTERROMPE");
+                arch::halt_forever();
+            }
+        }
     }
 }}
 /// C3.129: pedido de morte para um processo que esta rodando em OUTRO processador (o pai morreu, livelock): o vetor
 /// sintetico. O processador dono o mata no proximo tick ou na proxima syscall.
 static KILL_REQ: [AtomicU8; MAX_PROCS] = [const { AtomicU8::new(0) }; MAX_PROCS];
+/// C22.9: tempo de processador (µs) de cada processo, somado no slot da thread principal, e o pid de quem o slot conta
+/// (um slot reaproveitado por outro processo recomeça do zero). Lido pelo `SYS_PROC_CPU` (o Monitor mostra quem gasta).
+pub(super) static SLOT_CPU_US: [AtomicU64; MAX_PROCS] = [const { AtomicU64::new(0) }; MAX_PROCS];
+pub(super) static SLOT_CPU_PID: [core::sync::atomic::AtomicU32; MAX_PROCS] = [const { core::sync::atomic::AtomicU32::new(0) }; MAX_PROCS];
+
+/// C22.9: soma `us` ao processo dono do slot `i` (chamado ao fim de cada vez que ele roda).
+pub(super) fn account_cpu(i: usize, us: u64) {
+    let o = owner_of(i);
+    if o >= MAX_PROCS { return; }
+    let pid = unsafe { (*core::ptr::addr_of!((*PROCS.get())[o])).as_ref().map_or(0, |p| p.pid) };
+    if SLOT_CPU_PID[o].load(Ordering::Relaxed) != pid { SLOT_CPU_PID[o].store(pid, Ordering::Relaxed); SLOT_CPU_US[o].store(0, Ordering::Relaxed); }
+    SLOT_CPU_US[o].fetch_add(us, Ordering::Relaxed);
+}
+
+/// C22.9: tabela para o `SYS_PROC_CPU`: por processo vivo (só a thread principal), 32 bytes: pid u32, 0 u32, µs de
+/// processador u64, nome (16 bytes, cortado). Devolve quantos couberam. Roda com a trava global (dentro da syscall).
+pub fn proc_cpu_table(out: &mut [u8]) -> usize {
+    let mut n = 0;
+    for k in 0..MAX_PROCS {
+        if (n + 1) * 32 > out.len() { break; }
+        let Some(p) = (unsafe { (*core::ptr::addr_of!((*PROCS.get())[k])).as_ref() }) else { continue };
+        if owner_of(k) != k { continue; }
+        let us = if SLOT_CPU_PID[k].load(Ordering::Relaxed) == p.pid { SLOT_CPU_US[k].load(Ordering::Relaxed) } else { 0 };
+        let e = &mut out[n * 32..(n + 1) * 32];
+        e.fill(0);
+        e[0..4].copy_from_slice(&p.pid.to_le_bytes());
+        e[8..16].copy_from_slice(&us.to_le_bytes());
+        let nb = p.name.as_bytes();
+        let l = nb.len().min(16);
+        e[16..16 + l].copy_from_slice(&nb[..l]);
+        n += 1;
+    }
+    n
+}
 /// C3.130: interrupcao de dispositivo (MSI). Um dono por vez: (bdf, pid). O tratador so mexe nos atomicos.
 static IRQ_BIND: Global<Option<(u16, u32)>> = Global::new(None);
 static IRQ_PENDING: AtomicBool = AtomicBool::new(false);
@@ -182,7 +283,11 @@ pub fn framebuffer() -> Option<FbInfo> { unsafe { *FB.get() } }
 
 
 /// Habilita e esvazia o 8042; devolve se o mouse respondeu.
-pub fn init_input() -> bool { unsafe { crate::io::input::hw::init() } }
+pub fn init_input() -> bool {
+    // C25: sem 8042 (o Surface Go não tem), o processador 0 não precisa acordar a cada 10 ms para drená-lo
+    energy::set_ps2(unsafe { crate::io::input::hw::present() });
+    unsafe { crate::io::input::hw::init() }
+}
 
 /// Le o 8042 e deixa os eventos decodificados na fila.
 /// C3.135: a fila de entrada tem trava propria: `input_poll` (a cada quadro da GUI) roda sem a trava global.
@@ -239,33 +344,28 @@ pub enum RootKind { NextFsDisk, RamFallback }
 #[inline(never)]
 pub fn init_filesystems() -> RootKind {
     let mut kind = RootKind::RamFallback;
-    // Modo live: a raiz e SEMPRE volátil e os discos ficam exclusivamente para o Instalador.
-    // Importante: sair ANTES de procurar GPT ou anexar o ATA. A sondagem antiga lia o LBA 1 mesmo
-    // em live e, sem uma particao FerOS, ainda podia tentar montar/formatar o disco inteiro de teste.
-    // Alem de desnecessario, isso podia prender o boot na espera da IRQ14 e oferecia risco de escrita.
-    if BOOT_LIVE.load(Ordering::Relaxed) {
-        let (d, n) = disks_seen();
-        kprintln!("[NEXTFS] modo live: ignorando leitura GPT/ATA; raiz na memoria; discos reservados ao Instalador ({}).",
-            core::str::from_utf8(&d[..n]).unwrap_or("nenhum"));
-        set_root_note(format_args!("modo live: raiz na memoria; discos reservados ao Instalador ({})",
-            core::str::from_utf8(&d[..n]).unwrap_or("nenhum")));
-        return finish_mounts(kind);
-    }
-    // Em boot instalado/desenvolvimento, procurar a particao de dados FerOS no GPT.
+    // C17: disco com FerOS instalado (GPT com a particao de dados): a raiz e essa particao. No modo live (midia de
+    // instalacao) o sistema instalado nao e montado: a raiz fica na memoria e o Instalador cuida do disco.
     if let Some((dev, start, len)) = find_feros_partition() {
-        match RemoteDisk::attach_part(dev, start, len).and_then(|d| NextFs::mount(CachedDisk::new(d, unsafe { CACHE.get() }))) {
-            Ok(fs) => unsafe {
-                kprintln!("[NEXTFS] particao FerOS (GPT) montada: setores {}..{} do disco {} (NextFS v{}).", start, start + len, dev, fs.version());
-                *NEXTFS.get() = Some(fs);
-                let fsr = NEXTFS.get().as_mut().unwrap() as *mut NextFs<CachedDisk<RemoteDisk>>;
-                vfs().mount("/", &mut *fsr).expect("mount /");
-                *ROOT_RANGE.get() = Some((dev, start as u64, len as u64));
-                *ROOT_DESC.get() = "nextfs-gpt";
-                kind = RootKind::NextFsDisk;
-            },
-            Err(e) => {
-                kprintln!("[NEXTFS] particao FerOS (GPT) nao montou ({:?}); raiz na memoria.", e);
-                set_root_note(format_args!("a particao do FerOS no disco {} nao montou ({:?})", dev, e));
+        if BOOT_LIVE.load(Ordering::Relaxed) {
+            kprintln!("[NEXTFS] disco {} com FerOS instalado (particao em {}); modo live: nao montado, raiz na memoria.", dev, start);
+            set_root_note(format_args!("modo live: o FerOS instalado no disco {} nao e montado", dev));
+        } else {
+            match RemoteDisk::attach_part(dev, start, len).and_then(|d| NextFs::mount_journaled(root_disk(d), JOURNAL_ON.load(Ordering::Relaxed))) {
+                Ok((fs, jinfo)) => unsafe {
+                    log_journal(&jinfo);
+                    kprintln!("[NEXTFS] particao FerOS (GPT) montada: setores {}..{} do disco {} (NextFS v{}).", start, start + len, dev, fs.version());
+                    *NEXTFS.get() = Some(fs);
+                    let fsr = NEXTFS.get().as_mut().unwrap() as *mut NextFs<RootDisk>;
+                    vfs().mount("/", &mut *fsr).expect("mount /");
+                    *ROOT_RANGE.get() = Some((dev, start as u64, len as u64));
+                    *ROOT_DESC.get() = "nextfs-gpt";
+                    kind = RootKind::NextFsDisk;
+                },
+                Err(e) => {
+                    kprintln!("[NEXTFS] particao FerOS (GPT) nao montou ({:?}); raiz na memoria.", e);
+                    set_root_note(format_args!("a particao do FerOS no disco {} nao montou ({:?})", dev, e));
+                }
             }
         }
         return finish_mounts(kind);
@@ -280,14 +380,14 @@ pub fn init_filesystems() -> RootKind {
         Err(_) => kprintln!("[DISK] Sem disco ATA de teste nem FerOS instalado; raiz sera RamFs (volatil)."),
         Ok(disk) => {
             kprintln!("[DISK] Disco via driver Ring 3; setores LBA28: {}", disk.sector_count_pub());
-            let mounted = match NextFs::mount(CachedDisk::new(disk, unsafe { CACHE.get() })) {
-                Ok(fs) => { kprintln!("[NEXTFS] Volume v{} montado.", fs.version()); Some(fs) }
+            let mounted = match NextFs::mount_journaled(root_disk(disk), JOURNAL_ON.load(Ordering::Relaxed)) {
+                Ok((fs, jinfo)) => { kprintln!("[NEXTFS] Volume v{} montado.", fs.version()); log_journal(&jinfo); Some(fs) }
                 Err(StorageError::InvalidFilesystem) => {
                     // Politica de seguranca: so formata disco VIRGEM (setor 1 todo zero).
                     let blank = RemoteDisk::attach().and_then(|mut d| NextFs::is_blank(&mut d)).unwrap_or(false);
                     if blank {
                         kprintln!("[NEXTFS] Disco virgem; formatando disco de teste QEMU...");
-                        match RemoteDisk::attach().and_then(|d| NextFs::format(CachedDisk::new(d, unsafe { CACHE.get() }))) {
+                        match RemoteDisk::attach().and_then(|d| NextFs::format(root_disk(d))) {
                             Ok(fs) => { kprintln!("[NEXTFS] Formatacao concluida."); Some(fs) }
                             Err(e) => { kprintln!("[NEXTFS] ERRO ao formatar: {:?}", e); None }
                         }
@@ -302,7 +402,7 @@ pub fn init_filesystems() -> RootKind {
             if let Some(fs) = mounted {
                 unsafe {
                     *NEXTFS.get() = Some(fs);
-                    let fsr = NEXTFS.get().as_mut().unwrap() as *mut NextFs<CachedDisk<RemoteDisk>>;
+                    let fsr = NEXTFS.get().as_mut().unwrap() as *mut NextFs<RootDisk>;
                     vfs().mount("/", &mut *fsr).expect("mount /");
                 }
                 kind = RootKind::NextFsDisk;

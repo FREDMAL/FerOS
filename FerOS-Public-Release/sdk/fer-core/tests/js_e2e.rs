@@ -117,3 +117,55 @@ fn a_page_with_scripts_timers_and_css_selectors_renders_in_the_browser() {
         e.write_header().unwrap().write_image_data(&d).unwrap();
     }
 }
+
+/// C24 (N2½): `requestAnimationFrame` preso ao quadro. Roda só nas voltas que desenham, uma vez por quadro, com a hora
+/// do quadro; enquanto a página pede, a interface pede quadros (`is_animating`); quando para, a interface volta a dormir.
+#[test]
+fn request_animation_frame_runs_once_per_planned_frame_with_the_frame_time() {
+    const RAF: &str = r#"<!DOCTYPE html><html><body><p id=o>0</p><script>
+        let n = 0, t0 = -1, ultimo = -1, iguais = 0;
+        function q(t) {
+            if (t0 < 0) t0 = t;
+            if (t === ultimo) iguais++;
+            ultimo = t;
+            n++;
+            document.getElementById('o').textContent = n;
+            if (n < 30) requestAnimationFrame(q); else console.log('fim ' + n + ' ' + Math.round(t - t0) + ' ' + iguais);
+        }
+        requestAnimationFrame(q);
+    </script></body></html>"#;
+    let mut s = Shell::new(1024, 768);
+    s.set_unix_time(1_793_795_415);
+    s.key(Key::Enter);
+    for _ in 0..400 { s.update(1.0 / 60.0); }
+    for c in "naveg".chars() { s.key(Key::Char(c)); }
+    s.update(0.3);
+    s.key(Key::Enter);
+    for _ in 0..200 { s.update(1.0 / 60.0); s.render(); }
+    s.net_state(2, [10, 0, 2, 15], [1; 6], true);
+    if let Some(g) = s.take_net_request() { s.net_done(&np::Done { id: g.id, status: 0, error: np::E_TLS, size: 0, name: String::new() }, None); }
+    for c in "http://10.0.2.2/raf/".chars() { s.key(Key::Char(c)); }
+    s.key(Key::Enter);
+    let r = s.take_net_request().expect("pedido da página");
+    let d = done(r.id, 200, RAF.len() as u32);
+    assert!(s.net_wants_body(&d));
+    s.net_done(&d, Some(RAF.as_bytes()));
+    s.render();
+    assert!(s.is_animating(), "a página pediu quadros");
+    // voltas sem quadro (o Compasso ainda não chegou ao início do próximo): o rAF não anda
+    s.set_frame_planned(false);
+    for _ in 0..20 { s.update(0.002); }
+    assert!(s.take_js_console().is_none_or(|c| !c.contains("fim")));
+    // 30 quadros de 1/60 s: os 30 rAF rodam, um por quadro, cada um com a hora do seu
+    s.set_frame_planned(true);
+    for _ in 0..30 { s.update(1.0 / 60.0); s.render(); }
+    let log = s.take_js_console().unwrap_or_default();
+    let fim = log.lines().find(|l| l.contains("fim ")).unwrap_or_else(|| panic!("o rAF não terminou: {log}"));
+    let v: Vec<i64> = fim.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    assert_eq!(v[0], 30);
+    // 29 intervalos de 16,7 ms entre o primeiro e o último quadro (+ os 40 ms das voltas sem quadro, que não contam)
+    assert!((v[1] - 483).abs() <= 2, "duração {} ms", v[1]);
+    assert_eq!(v[2], 0, "nenhum quadro repetiu a hora");
+    for _ in 0..3 { s.update(1.0 / 60.0); }
+    assert!(!s.is_animating(), "sem pedido, a interface volta a dormir");
+}

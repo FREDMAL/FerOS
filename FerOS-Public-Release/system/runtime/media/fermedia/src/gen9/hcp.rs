@@ -22,6 +22,8 @@ pub const HCP_VP9_SEGMENT_STATE: u32 = hcp(0x32);
 pub const HCP_CODEC_HEVC: u32 = 0;
 pub const HCP_CODEC_VP9: u32 = 1;
 pub const SURFACE_FORMAT_PLANAR_420_8: u32 = 4;
+/// C27.6: NV12 de 16 bits por amostra (os 10 bits de cima valem).
+pub const SURFACE_FORMAT_P010: u32 = 13;
 
 fn addr(b: &mut Vec<u32>, a: Option<u64>) { let a = a.unwrap_or(0); b.push(a as u32); b.push((a >> 32) as u32); }
 /// Endereço + atributos de memória (3 dwords).
@@ -38,10 +40,11 @@ pub fn pipe_mode_select(b: &mut Vec<u32>, codec: u32) {
 }
 
 /// `id` 0 = destino; no VP9, 2..=4 = referências LAST/GOLDEN/ALTREF.
-pub fn surface_state(b: &mut Vec<u32>, id: u32, pitch: u32, y_cb_rows: u32) {
+pub fn surface_state(b: &mut Vec<u32>, id: u32, pitch: u32, y_cb_rows: u32) { surface_state_fmt(b, id, pitch, y_cb_rows, SURFACE_FORMAT_PLANAR_420_8); }
+pub fn surface_state_fmt(b: &mut Vec<u32>, id: u32, pitch: u32, y_cb_rows: u32, formato: u32) {
     b.push(HCP_SURFACE_STATE | len_field(3));
     b.push((id << 28) | (pitch - 1));
-    b.push((SURFACE_FORMAT_PLANAR_420_8 << 28) | y_cb_rows);
+    b.push((formato << 28) | y_cb_rows);
 }
 
 /// Buffers do HCP (95 dwords). Os campos que o VP9 não usa (SAO) ficam vazios; os de HEVC também cabem aqui.

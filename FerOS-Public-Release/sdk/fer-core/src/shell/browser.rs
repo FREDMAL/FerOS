@@ -126,9 +126,13 @@ pub(super) struct BTab {
     metrics: Cell<(f32, f32)>,
     /// Página com scripts rodando (o desenho vem do DOM dela).
     js: Option<alloc::boxed::Box<js::JsTab>>,
+    /// C23: `<meta http-equiv=refresh>` da página: quando (relógio do navegador) e para onde.
+    refresh: Option<(f32, String)>,
     /// C3.193: HTML de onde a página saiu (o do servidor ou o DOM dos scripts) e a versão dele, as folhas de estilo
     /// externas e o desenho do motor de CSS.
     src: Option<alloc::rc::Rc<Vec<u8>>>,
+    /// C24 (um DOM só): com scripts, a árvore do DOM deles; o motor de CSS a usa direto (o `src` fica só para o `Doc`).
+    tree: Option<alloc::rc::Rc<netcore::html5::Tree>>,
     src_ver: u32,
     css: Vec<(String, webview::CssState)>,
     css_ver: u32,
@@ -138,9 +142,9 @@ pub(super) struct BTab {
     extra: RefCell<Vec<(String, ImgState)>>,
 }
 impl BTab {
-    fn new(url: &str) -> BTab { BTab { url: url.into(), hist: alloc::vec![url.into()], hpos: 0, load: Load::Fresh(np::MODE_PAGE), scroll: 0.0, vel: 0.0, wrap: RefCell::new(None), hits: RefCell::new(Vec::new()), fhits: RefCell::new(Vec::new()), vals: Vec::new(), imgs: Vec::new(), img_ver: 0, wrap_at: Cell::new(f32::NEG_INFINITY), relayouts: Cell::new(0), pending: RefCell::new(None), focus: None, notice: None, metrics: Cell::new((0.0, 0.0)), js: None, src: None, src_ver: 0, css: Vec::new(), css_ver: 0, web: RefCell::new(None), extra: RefCell::new(Vec::new()) } }
+    fn new(url: &str) -> BTab { BTab { url: url.into(), hist: alloc::vec![url.into()], hpos: 0, load: Load::Fresh(np::MODE_PAGE), scroll: 0.0, vel: 0.0, wrap: RefCell::new(None), hits: RefCell::new(Vec::new()), fhits: RefCell::new(Vec::new()), vals: Vec::new(), imgs: Vec::new(), img_ver: 0, wrap_at: Cell::new(f32::NEG_INFINITY), relayouts: Cell::new(0), pending: RefCell::new(None), focus: None, notice: None, metrics: Cell::new((0.0, 0.0)), js: None, refresh: None, src: None, tree: None, src_ver: 0, css: Vec::new(), css_ver: 0, web: RefCell::new(None), extra: RefCell::new(Vec::new()) } }
     fn max_scroll(&self) -> f32 { let (total, view) = self.metrics.get(); (total - view).max(0.0) }
-    fn reset_load(&mut self, mode: u8) { self.load = Load::Fresh(mode); self.scroll = 0.0; self.vel = 0.0; *self.wrap.borrow_mut() = None; *self.pending.borrow_mut() = None; self.focus = None; self.notice = None; self.vals.clear(); self.imgs.clear(); self.img_ver = self.img_ver.wrapping_add(1); self.js = None; self.src = None; self.src_ver = self.src_ver.wrapping_add(1); self.css.clear(); self.css_ver = self.css_ver.wrapping_add(1); *self.web.borrow_mut() = None; self.extra.borrow_mut().clear(); }
+    fn reset_load(&mut self, mode: u8) { self.refresh = None; self.load = Load::Fresh(mode); self.scroll = 0.0; self.vel = 0.0; *self.wrap.borrow_mut() = None; *self.pending.borrow_mut() = None; self.focus = None; self.notice = None; self.vals.clear(); self.imgs.clear(); self.img_ver = self.img_ver.wrapping_add(1); self.js = None; self.src = None; self.tree = None; self.src_ver = self.src_ver.wrapping_add(1); self.css.clear(); self.css_ver = self.css_ver.wrapping_add(1); *self.web.borrow_mut() = None; self.extra.borrow_mut().clear(); }
     #[cfg(test)]
     fn title(&self) -> String {
         match self.url.as_str() {
@@ -204,8 +208,10 @@ pub(super) struct BrowserState {
     /// C3.184: o navegador roda num processo próprio (`webremote`): esta cópia fica parada.
     pub remote: super::webremote::WebRemote,
     /// C3.193: desenhar as páginas com o motor de CSS (`netcore::web`). Ligado no navegador em processo próprio
-    /// (`web-app`); `css=0` em `/downloads/navegador.cfg` volta ao desenho antigo.
+    /// (`web-app`); `css=0` em `/config/navegador.cfg` volta ao desenho antigo.
     pub css_engine: bool,
+    /// C23: endereços finais (depois de redirecionamento) de pedidos que acabaram de voltar.
+    final_urls: Vec<(u32, String)>,
 }
 
 /// Arraste dentro da página.
@@ -228,12 +234,20 @@ fn scrollbar(page: Rect, u: f32, total: f32, view: f32, scroll: f32) -> Option<(
 }
 
 /// Transforma o que foi digitado em um endereço.
+/// C23: palavras viram BUSCA (antes viravam `fer://palavras`, uma página interna que não existe: nada acontecia).
+/// Endereço = tem `://`, ou é uma palavra só com ponto (`site.com.br`, `site.com/caminho`), ou `localhost`/IP com
+/// porta. As páginas internas continuam pelo nome (`sobre`, `rede`, `inicio`).
 pub(super) fn normalize(s: &str) -> String {
     let t = s.trim();
     if t.is_empty() { return HOME.into(); }
     if t.contains("://") { return t.into(); }
-    if t.contains(' ') || !t.contains('.') { return format!("fer://{}", t); }
-    format!("https://{}", t)
+    if matches!(t.to_ascii_lowercase().as_str(), "inicio" | "início" | "sobre" | "rede") { return format!("fer://{}", t.to_ascii_lowercase().replace('í', "i")); }
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    let looks_like_host = !t.contains(' ') && !host.is_empty()
+        && (host.contains('.') || host.starts_with("localhost"))
+        && !host.starts_with('.') && !host.ends_with('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':');
+    if looks_like_host { format!("https://{}", t) } else { netcore::search_url(t) }
 }
 fn host(u: &str) -> &str {
     let r = u.split("://").nth(1).unwrap_or(u);
@@ -243,7 +257,7 @@ fn host(u: &str) -> &str {
 impl BrowserState {
     pub fn new() -> BrowserState {
         BrowserState { tabs: alloc::vec![BTab::new(START_URL)], net: NetInfo { state: 255, ip: [0; 4], mac: [0; 6], tls: false }, outbox: Vec::new(), inflight: Vec::new(), fetch_q: Vec::new(), fetch_map: Vec::new(), next_serial: 1, next_id: 1,
-            cur: 0, editing: false, input: String::new(), fresh: false, menu: false, media: None, now: 0.0, epoch_ms: 0, storage: Vec::new(), alerts: Vec::new(), console_dirty: false, drag: None, was_fg: false, net_ready: false, remote: Default::default(), css_engine: false }
+            cur: 0, editing: false, input: String::new(), fresh: false, menu: false, media: None, now: 0.0, epoch_ms: 0, storage: Vec::new(), alerts: Vec::new(), console_dirty: false, drag: None, was_fg: false, net_ready: false, remote: Default::default(), css_engine: false, final_urls: Vec::new() }
     }
     pub fn tab(&self) -> &BTab { &self.tabs[self.cur] }
     pub fn can_back(&self) -> bool { self.tab().hpos > 0 }
@@ -389,6 +403,15 @@ impl BrowserState {
             return;
         }
         let Some(ti) = self.tabs.iter().position(|t| matches!(t.load, Load::Wait(id) if id == d.id)) else { return };
+        let now = self.now;
+        // C23: houve redirecionamento: a aba passa a mostrar (e resolver links a partir de) o endereço final
+        if let Some(k) = self.final_urls.iter().position(|x| x.0 == d.id) {
+            let (_, u) = self.final_urls.swap_remove(k);
+            let t = &mut self.tabs[ti];
+            if let Some(h) = t.hist.get_mut(t.hpos) { *h = u.clone(); }
+            t.url = u;
+        }
+        self.final_urls.clear();
         let t = &mut self.tabs[ti];
         t.scroll = 0.0;
         t.vel = 0.0;
@@ -404,6 +427,7 @@ impl BrowserState {
                 t.img_ver = t.img_ver.wrapping_add(1);
                 if html::looks_like_html(b) {
                     t.src = Some(alloc::rc::Rc::new(b.to_vec()));
+                    t.tree = None;
                     t.src_ver = t.src_ver.wrapping_add(1);
                     t.css = if self.css_engine { webview::scan_sheets(b, &t.url) } else { Vec::new() };
                     t.css_ver = t.css_ver.wrapping_add(1);
@@ -411,6 +435,13 @@ impl BrowserState {
                 *t.web.borrow_mut() = None;
                 Load::Page { doc, status: d.status, cut: d.error == np::E_TRUNCATED }
             } else { Load::Err { code: 0, status: d.status } };
+        // C23: `<meta http-equiv=refresh>` (até 10 s; recarga periódica de página de notícias fica de fora)
+        if let (Load::Page { .. }, Some(b)) = (&t.load, body) {
+            if let Some((secs, to)) = netcore::html::meta_refresh(b).filter(|r| r.0 <= 10) {
+                let dest = if to.is_empty() { Ok(t.url.clone()) } else { netcore::Url::parse(&t.url).and_then(|base| netcore::resolve(&base, &to)).map(|u| u.to_string()) };
+                if let Ok(dest) = dest { if dest != t.url || secs > 0 { t.refresh = Some((now + secs as f32, dest)); } }
+            }
+        }
         // página com scripts: o motor de JavaScript assume (a versão sem scripts já aparece enquanto isso)
         if let (Load::Page { .. }, Some(b)) = (&t.load, body) {
             if html::looks_like_html(b) && js::wants_js(b) { self.js_start(ti, b); }
@@ -587,8 +618,9 @@ pub(super) fn draw(cv: &mut Canvas, fonts: &mut Fonts, u: f32, body: Rect, st: &
         }
         "fer://sobre" => lines(cv, fonts, u, cx, y, "Sobre o navegador", &[
             "Interface igual à do Fer original: barra única, abas em bolinhas, menu.",
-            "Carrega http:// e https:// pelo serviço de rede (Ring 3) e mostra o HTML como texto.",
-            "Ainda não há CSS, JavaScript, imagens nem vídeo.",
+            "Motor próprio: HTML, CSS (caixas, flex, grid), JavaScript (jscore), imagens, áudio e vídeo baixado.",
+            "Rede: HTTP/1.1 com gzip, cookies e TLS pelo serviço de rede (Ring 3). Busca pela barra: DuckDuckGo.",
+            "Plano até o YouTube: docs/ROADMAP-NAVEGADOR.md.",
             "Não contém código do Chromium.",
         ]),
         "fer://rede" => {
@@ -1060,6 +1092,8 @@ fn draw_video(cv: &mut Canvas, fonts: &mut Fonts, u: f32, page: Rect, name: &str
     let pos = if mine { vs.shown.max(0.0).min(secs) } else { 0.0 };
     let frac = if secs > 0.0 { (pos / secs).clamp(0.0, 1.0) } else { 0.0 };
     let b = vl.bar;
+    // C22.9: só a faixa da barra e do tempo muda com o segundo (redesenho parcial, fora do plano do vídeo)
+    if mine { vs.pos_rect.set(Some(Rect::new(b.x - 10.0 * u, b.cy() - 13.0 * u, page.x + page.w - (b.x - 10.0 * u), 26.0 * u))); }
     cv.rrect(Rect::new(b.x, b.cy() - 2.5 * u, b.w, 5.0 * u), 2.5 * u, Paint::Solid(rgb(0x44, 0x48, 0x56)), 1.0);
     cv.rrect(Rect::new(b.x, b.cy() - 2.5 * u, b.w * frac, 5.0 * u), 2.5 * u, Paint::Solid(ACCENT), 1.0);
     cv.circle(b.x + b.w * frac, b.cy(), 8.0 * u, Paint::Solid(WHITE), 1.0);
@@ -1198,6 +1232,11 @@ impl Shell {
     pub fn net_wants_body(&self, d: &np::Done) -> bool {
         self.browser.is_inflight(d.id, np::MODE_PAGE) && d.name.is_empty() && (d.error == 0 || d.error == np::E_TRUNCATED) && d.status != 0
     }
+    /// C23: o `net-svc` avisou que o pedido `id` terminou em outro endereço (redirecionamento). Chamado antes de
+    /// `net_done` por quem leu `np::url_path(id)`.
+    pub fn net_final_url(&mut self, id: u32, url: &str) {
+        if url.len() <= netcore::MAX_URL && netcore::Url::parse(url).is_ok() { self.browser.final_urls.push((id, url.into())); if self.browser.final_urls.len() > 16 { self.browser.final_urls.remove(0); } }
+    }
     pub fn net_done(&mut self, d: &np::Done, body: Option<&[u8]>) {
         if self.installer_owns(d.id) { self.installer_net_done(d, body); return; }
         let waiting = self.browser.tabs.iter().position(|t| matches!(t.load, Load::Wait(id) if id == d.id));
@@ -1239,6 +1278,14 @@ impl Shell {
         // abriu (ou voltou para) o navegador: aba que não mostra a página (erro de rede, nada carregado) recarrega sozinha
         let fg = self.browser_active();
         if fg && !self.browser.was_fg { self.browser.reload_if_missing(self.browser.cur); self.browser.ensure_loaded(); self.dirty = true; }
+        // C23: o `meta refresh` da aba atual venceu
+        let now = self.browser.now;
+        if let Some(to) = self.browser.tab().refresh.as_ref().filter(|r| r.0 <= now).map(|r| r.1.clone()) {
+            self.browser.tabs[self.browser.cur].refresh = None;
+            self.browser.go(&to);
+            self.browser.ensure_loaded();
+            self.dirty = true;
+        }
         self.browser.was_fg = fg;
         // C3.195: o desenho pelo motor achou imagens que só o CSS pede: entram na fila de pedidos
         if fg && self.browser.tab().extra.borrow().iter().any(|e| matches!(e.1, ImgState::Pending)) && self.browser.has_slot() { self.browser.ensure_loaded(); }
@@ -1248,7 +1295,7 @@ impl Shell {
         // C3.183: digitação que pausou vai para o script
         let cur = self.browser.cur;
         if self.browser.js_typed_flush(cur, false) { self.browser_js_flush(); }
-        let fx = self.browser.js_tick();
+        let fx = self.browser.js_tick(self.frame_planned);
         if fx.redrawn || fx.navigated || !self.browser.alerts.is_empty() || !self.browser.fetch_q.is_empty() { self.browser_js_flush(); }
     }
     /// Texto novo do console JavaScript (o laço principal grava em `/downloads/js-console.txt`).
@@ -1269,6 +1316,8 @@ impl Shell {
 // ───────────── entrada ─────────────
 impl Shell {
     pub(super) fn browser_active(&self) -> bool { self.foreground() == Some(AppId::Web) }
+    /// C24 (N2½): a página da frente pediu `requestAnimationFrame`: a interface pede quadros ao Compasso.
+    pub(super) fn browser_wants_frames(&self) -> bool { !self.web_remote() && self.browser_active() && self.browser.wants_frame() }
 
     pub(super) fn browser_tap(&mut self, x: f32, y: f32) {
         // C3.183: toque em qualquer lugar: o script recebe antes a digitação que ainda não tinha visto
@@ -1654,7 +1703,13 @@ mod tests {
         assert_eq!(normalize("example.com"), "https://example.com");
         assert_eq!(normalize("http://a.b/c"), "http://a.b/c");
         assert_eq!(normalize("sobre"), "fer://sobre");
-        assert_eq!(normalize("duas palavras"), "fer://duas palavras");
+        // C23: palavras viram busca (antes, "fer://duas palavras": nada acontecia)
+        assert_eq!(normalize("duas palavras"), "https://html.duckduckgo.com/html/?q=duas+palavras");
+        assert_eq!(normalize("gatos"), "https://html.duckduckgo.com/html/?q=gatos");
+        assert_eq!(normalize("youtube.com/watch?v=x"), "https://youtube.com/watch?v=x");
+        assert_eq!(normalize("localhost:8080/a"), "https://localhost:8080/a");
+        assert_eq!(normalize("o que é rust?"), "https://html.duckduckgo.com/html/?q=o+que+%C3%A9+rust%3F");
+        assert_eq!(normalize("fim."), "https://html.duckduckgo.com/html/?q=fim.");
     }
 
     #[test]
@@ -2047,6 +2102,32 @@ mod tests {
         assert!(s.browser.tab().js.is_none());
     }
 
+    /// C31: `<script type="module">` baixa o que importa pela rede da página e muda o DOM.
+    #[test]
+    fn c31_modulos_es_baixam_pela_rede_e_rodam() {
+        let mut s = open();
+        ready(&mut s);
+        go_to(&mut s, "http://m.test/p.html");
+        let r = s.take_net_request().unwrap();
+        // a mesma página do `tools/qemu/test-net.py --modulos`
+        let html = br##"<html><head><title>Modulos</title></head><body><h1 id=t>esperando</h1><script>const _ce = console.error; console.error = function (m) { fetch('/console?' + encodeURIComponent(String(m))); };</script><script nomodule>fetch('/nomodule-nao-devia')</script><script type=module src=app.js></script><script type=module>import { fat } from './lib.js'; import { marca } from './app.js'; const dv = new DataView(new ArrayBuffer(4)); dv.setUint16(0, 513); const r = [String(fat(25n)), new Intl.NumberFormat('pt-BR').format(1234.5), dv.getUint8(1), marca].join('_'); document.getElementById('t').textContent = 'MODULOS ' + r; fetch('/fim?' + encodeURIComponent(r));</script></body></html>"##;
+        s.net_done(&done(r.id, 200, 0, html.len() as u32, ""), Some(html));
+        let files: [(&str, &str); 3] = [("http://m.test/app.js", "import { dobro } from './dep.js'; export const marca = dobro(21);"), ("http://m.test/dep.js", "export const dobro = (x) => x * 2;"), ("http://m.test/lib.js", "export function fat(n) { return n <= 1n ? 1n : n * fat(n - 1n); }")];
+        for _ in 0..10 {
+            let reqs: Vec<_> = core::iter::from_fn(|| s.take_net_request()).collect();
+            if reqs.is_empty() { for _ in 0..5 { s.update(0.05); } if s.take_net_request().is_none() { break; } }
+            for q in reqs {
+                let url = netcore::FetchSpec::decode(&q.url).map(|f| f.url).unwrap_or_default();
+                let body = files.iter().find(|(u, _)| *u == url).map(|x| x.1).unwrap_or("");
+                s.net_done(&done(q.id, if body.is_empty() { 404 } else { 200 }, 0, body.len() as u32, "text/javascript"), Some(body.as_bytes()));
+                for _ in 0..3 { s.update(0.05); }
+            }
+        }
+        for _ in 0..10 { s.update(0.05); }
+        let log = s.browser.tab().js.as_ref().map(|j| j.log.join(" | ")).unwrap_or_default();
+        assert!(page_text(&s).contains("MODULOS 15511210043330985984000000_1.234,5_1_42"), "{} / console: {log}", page_text(&s));
+    }
+
     #[test]
     fn fetch_and_xhr_from_a_page_go_to_the_network_service_and_update_the_page() {
         let mut s = open();
@@ -2158,6 +2239,52 @@ mod tests {
         s.render();
     }
     fn link_rect(s: &Shell, n: usize) -> Rect { s.browser.tab().hits.borrow()[n].0 }
+
+    /// C23: palavras na barra vão para a busca, e a página de resultados chega e aparece.
+    #[test]
+    fn c23_palavras_na_barra_viram_busca_e_o_resultado_aparece() {
+        let mut s = open();
+        ready(&mut s);
+        go_to(&mut s, "receita de bolo");
+        let r = s.take_net_request().expect("a busca sai para a rede");
+        assert_eq!(r.url, "https://html.duckduckgo.com/html/?q=receita+de+bolo");
+        let html = "<html><body><div class=result><a class=result__a href='https://bolo.example/receita'>Bolo de cenoura</a><p>Receita fácil</p></div></body></html>";
+        s.net_done(&done(r.id, 200, 0, html.len() as u32, ""), Some(html.as_bytes()));
+        s.render();
+        match &s.browser.tab().load { Load::Page { doc, .. } => assert!(doc.blocks.iter().flat_map(|b| b.runs.iter()).any(|r| r.text.contains("Bolo de cenoura")), "resultado na página"), _ => panic!("não carregou") }
+    }
+
+    /// C23: depois de um redirecionamento a aba fica no endereço final, e os links relativos partem dele.
+    #[test]
+    fn c23_redirecionamento_troca_o_endereco_da_aba_e_a_base_dos_links() {
+        let mut s = open();
+        ready(&mut s);
+        go_to(&mut s, "https://exemplo.com/");
+        let r = s.take_net_request().unwrap();
+        s.net_final_url(r.id, "https://www.exemplo.com.br/inicio/");
+        let html = "<a href='pagina2.html'>seguinte</a>";
+        s.net_done(&done(r.id, 200, 0, html.len() as u32, ""), Some(html.as_bytes()));
+        s.render();
+        assert_eq!(s.browser.tab().url, "https://www.exemplo.com.br/inicio/");
+        let lr = link_rect(&s, 0);
+        s.pointer_down(lr.cx(), lr.cy()); s.pointer_up(lr.cx(), lr.cy());
+        assert_eq!(s.take_net_request().unwrap().url, "https://www.exemplo.com.br/inicio/pagina2.html");
+    }
+
+    /// C23: `meta refresh` leva à página nova (o do `<noscript>` não: o Fer roda JavaScript).
+    #[test]
+    fn c23_meta_refresh_navega_e_o_do_noscript_nao() {
+        let mut s = open();
+        ready(&mut s);
+        page_with(&mut s, "https://a.com/", "<html><head><meta http-equiv=refresh content='1;url=/novo'></head><body>espere</body></html>");
+        for _ in 0..30 { s.update(1.0 / 60.0); }
+        assert!(s.take_net_request().is_none(), "ainda não deu 1 s");
+        for _ in 0..40 { s.update(1.0 / 60.0); }
+        assert_eq!(s.take_net_request().map(|r| r.url).as_deref(), Some("https://a.com/novo"));
+        page_with(&mut s, "https://b.com/", "<html><head><noscript><meta content='0;url=/sem-js' http-equiv=refresh></noscript></head><body>x</body></html>");
+        for _ in 0..120 { s.update(1.0 / 60.0); }
+        assert!(s.take_net_request().is_none());
+    }
 
     /// C3.193: com o motor de CSS, a página aparece com as caixas e as cores dela, os links e campos continuam
     /// funcionando, e a folha externa é baixada e aplicada.
@@ -2874,7 +3001,13 @@ mod tests {
         s.video_plane_frame("/downloads/clipe.mp4", 0.04);
         assert!(!s.dirty, "quadro de vídeo no plano não redesenha a tela inteira");
         s.video_plane_frame("/downloads/clipe.mp4", 1.0);
-        assert!(s.dirty, "o segundo mudou: relógio da barra");
+        // C22.9: o segundo mudou: só a faixa da barra/relógio é redesenhada (parcial, fora do plano), e o plano fica
+        assert!(!s.dirty && s.needs_redraw(), "o segundo mudou: redesenho parcial da barra, não da tela inteira");
+        s.render();
+        let (_, y0, _, y1) = s.last_damage().expect("redesenho parcial");
+        assert!(y1 - y0 < 80 && y0 as usize >= pr.1 + pr.3, "só a faixa da barra, abaixo do vídeo: {y0}..{y1}");
+        assert_eq!(s.video_plane(), Some(pr), "o plano continua ativo depois do parcial");
+        assert!(s.cv.all_eq(pr, PLANE_KEY));
         // algo cobre o vídeo (a cortina das configurações rápidas escurece a tela): plano recusado, pede o RGB
         s.qs.p.x = 1.0;
         s.render();
